@@ -146,6 +146,10 @@ class StaticHttpClient implements HttpClient {
 
 class SetExclusion implements RepositoryExclusion {
   public readonly excluded = new Set<string>();
+  public listExcluded(paths: readonly string[]): Promise<string[]> {
+    return Promise.resolve(paths.filter((p) => this.excluded.has(p)));
+  }
+
   public add(paths: readonly string[]): Promise<void> {
     for (const p of paths) {
       this.excluded.add(p);
@@ -193,6 +197,8 @@ describe('port conformance', () => {
   it('RepositoryExclusion: a set-backed double adds idempotently and removes', async () => {
     const exclusion = new SetExclusion();
     await exclusion.add(['/repo/.github/a.md', '/repo/.github/a.md', '/repo/.github/b.md']);
+    expect(await exclusion.listExcluded(['/repo/.github/a.md', '/repo/.github/missing.md']))
+      .toEqual(['/repo/.github/a.md']);
     await exclusion.remove(['/repo/.github/a.md', '/repo/.github/missing.md']);
     expect([...exclusion.excluded]).toEqual(['/repo/.github/b.md']);
   });

@@ -591,15 +591,17 @@ export const prepareUserRecord = async (
 };
 
 /**
- * Record a repository install, then remove the files it superseded. On failure
- * the written files stay and the error lists them.
+ * Record a repository install, then remove the files it superseded. A supplied
+ * rollback runs only when recording fails, before the new entry is committed.
  * @param prepared - From {@link prepareRepositoryRecord}.
  * @param install - What was installed.
+ * @param rollback - Restore files written by this install if record persistence fails.
  * @throws {RegistryError} A `RECORD.*` error naming the file and the written files.
  */
 export const recordRepositoryInstall = async (
   prepared: PreparedRepositoryRecord,
-  install: RepositoryInstallToRecord
+  install: RepositoryInstallToRecord,
+  rollback?: () => Promise<void>
 ): Promise<RecordedRepositoryInstall> => {
   let change;
   const mcpWarnings: string[] = [];
@@ -624,7 +626,10 @@ export const recordRepositoryInstall = async (
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers })
     });
   } catch (error) {
-    throw isRecordError(error) ? toInstallRecordError(error, install.writtenPaths) : error;
+    await rollback?.();
+    throw isRecordError(error)
+      ? toInstallRecordError(error, rollback === undefined ? install.writtenPaths : undefined)
+      : error;
   }
   const removal = await prepared.service.deleteSuperseded(change);
   return {

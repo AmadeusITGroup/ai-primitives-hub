@@ -283,24 +283,93 @@ describe('manifest-driven placement of a Copilot-layout bundle', () => {
   /**
    * Seed version 1.0.0 of `sample-prompts` as an earlier release installed
    * it: path-routed, so its lockfile entry has no `installedPath`.
+   * @param source
+   * @param source.type
+   * @param source.url
+   * @param version
    */
-  const seedPathRoutedPrompts = async (): Promise<void> => {
+  const seedPathRoutedPrompts = async (
+    source?: { type: 'github' | 'local'; url: string },
+    version = '1.0.0'
+  ): Promise<void> => {
+    const selectedSource = source ?? { type: 'github', url: 'https://github.com/acme-org/sample-prompts' };
     await mkdir(path.join(kiroDir, 'steering'), { recursive: true });
     await writeFile(path.join(kiroDir, 'steering', 'x.md'), '# X v1\n');
     await writeFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), '# Keep v1\n');
     let lock = upsertBundleEntry(emptyLockfile('test'), 'sample-prompts', {
-      version: '1.0.0',
+      version,
       sourceId: 'sample-prompts-source',
-      sourceType: 'github',
+      sourceType: selectedSource.type,
       installedAt: '2026-01-01T00:00:00Z',
       files: [
         { path: 'prompts/x.md', checksum: 'a'.repeat(64) },
         { path: 'prompts/keep.prompt.md', checksum: 'b'.repeat(64) }
       ]
     });
-    lock = upsertSource(lock, 'sample-prompts-source', { type: 'github', url: 'https://github.com/acme-org/sample-prompts' });
+    lock = upsertSource(lock, 'sample-prompts-source', selectedSource);
     await writeLockfile(resolveUserConfigPaths(env()).userLockfile, lock, new NodeFileSystem());
   };
+
+  const installPromptDestinationOwner = async (): Promise<void> => {
+    const ownerDir = path.join(workspace, 'prompt-owner');
+    const ownerFiles: Record<string, string> = {
+      'deployment-manifest.yml': `id: prompt-owner
+version: 1.0.0
+name: Prompt Owner
+prompts:
+  - id: x
+    name: X
+    file: prompts/x.md
+    type: prompt
+`,
+      'prompts/x.md': '# Owned prompt\n'
+    };
+    for (const [filePath, content] of Object.entries(ownerFiles)) {
+      await mkdir(path.dirname(path.join(ownerDir, filePath)), { recursive: true });
+      await writeFile(path.join(ownerDir, filePath), content);
+    }
+
+    const installed = await run(['install', '--from', ownerDir, '--target', 'kiro-ide', '-o', 'json']);
+    expect(installed.exitCode, installed.stdout).toBe(0);
+    expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
+  };
+
+  it('does not let --force legacy lockfile replay overwrite another recorded bundle', async () => {
+    await installPromptDestinationOwner();
+    const promptsDir = path.join(workspace, 'prompt-bundle');
+    for (const [filePath, content] of Object.entries(PROMPT_BUNDLE_FILES)) {
+      await mkdir(path.dirname(path.join(promptsDir, filePath)), { recursive: true });
+      await writeFile(path.join(promptsDir, filePath), content);
+    }
+    await seedPathRoutedPrompts({ type: 'local', url: promptsDir }, '2.0.0');
+
+    const result = await run([
+      'install', '--lockfile', resolveUserConfigPaths(env()).userLockfile,
+      '--target', 'kiro-ide', '--force', '-o', 'json'
+    ]);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(result.stdout).toContain('owned');
+    expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
+    expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).toBe('# Keep v1\n');
+    expect((await readUserLock()).bundles['sample-prompts'].version).toBe('2.0.0');
+  });
+
+  it('does not let --force legacy update overwrite another recorded bundle', async () => {
+    await installPromptDestinationOwner();
+    await seedPathRoutedPrompts();
+
+    const result = await run([
+      'update', '--target', 'kiro-ide', '--lockfile', resolveUserConfigPaths(env()).userLockfile,
+      '--no-hub-sync', '--force', '-o', 'json'
+    ]);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(result.stdout).toContain('owned');
+    expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
+    expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).toBe('# Keep v1\n');
+    expect((await readUserLock()).bundles['sample-prompts'].version).toBe('1.0.0');
+  });
 
   it('update removes a path-routed file the new version places under a new name', async () => {
     await seedPathRoutedPrompts();

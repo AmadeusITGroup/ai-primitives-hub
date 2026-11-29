@@ -101,6 +101,7 @@ import {
   type PreparedRecordSelection,
   prepareOldFileOnly,
   prepareRecordDecision,
+  prepareRecordForTarget,
   readTargetsSafely,
   type RecordDecision,
   recordOutputFields,
@@ -667,7 +668,13 @@ function writerFor(ctx: Context, target: Target, scope: string, commitMode: Repo
   }
   const transformer = TransformerRegistry.withBuiltIns().getTransformer(target.type);
   const layoutLoader = createLayoutLoader(ctx);
-  return new FileTreeTargetWriter({ fs: ctx.fs, env: writerEnv(ctx.env, effectiveScope), transformer, layoutLoader });
+  return new FileTreeTargetWriter({
+    fs: ctx.fs,
+    env: writerEnv(ctx.env, effectiveScope),
+    cwd: ctx.cwd(),
+    transformer,
+    layoutLoader
+  });
 }
 
 async function applyUpdates(
@@ -730,6 +737,15 @@ async function applyUpdate(
 ): Promise<void> {
   const { dl, files, manifest } = await downloadCandidate(candidate, http, tokens);
   const isArtifactory = candidate.source.type === 'artifactory';
+  const lock = await readLockfile(lockPath, ctx.fs);
+  if (lock === null) {
+    return;
+  }
+  const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
+  const prepared = await prepareRecordForTarget(ctx, target);
+  const conflictPolicy = prepared === undefined
+    ? unrecordedDestinationWritePolicy(lockKey, manifest.version, force)
+    : await installDestinationWritePolicy(prepared.service, prepared.locations, lockKey, manifest.version, force);
 
   const writer = writerFor(ctx, target, scope, commitMode);
   const { installableFiles: targetFiles, result } = await writeBundleSafely(
@@ -737,7 +753,7 @@ async function applyUpdate(
     target,
     files,
     manifest,
-    unrecordedDestinationWritePolicy(candidate.bundleId, manifest.version, force)
+    conflictPolicy
   );
 
   const entry: LockfileBundleEntry = {
@@ -752,15 +768,15 @@ async function applyUpdate(
     entry.commitMode = commitMode;
   }
 
-  const lock = await readLockfile(lockPath, ctx.fs);
-  if (lock === null) {
-    return;
-  }
-  const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
   const previousFiles = lock.bundles[lockKey]?.files;
   let nextLock = upsertBundleEntry(lock, lockKey, entry);
   nextLock = upsertSource(nextLock, candidate.entry.sourceId, candidate.source);
-  await writeLockfile(lockPath, nextLock, ctx.fs);
+  try {
+    await writeLockfile(lockPath, nextLock, ctx.fs);
+  } catch (cause) {
+    await writer.rollback?.(target, result.written, result.rollbackSnapshots);
+    throw cause;
+  }
   await removeSupersededFiles(writer, target, previousFiles, entry.files);
 }
 

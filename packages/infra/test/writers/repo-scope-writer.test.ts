@@ -366,6 +366,44 @@ prompts:
     expect(await fs.readFile(excludePath)).toContain('# Prompt Registry (local)');
   });
 
+  it('keeps existing local-only exclusions for files restored by rollback', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'local-only' });
+    const filePath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'test.md');
+    const excludePath = path.join(WORKSPACE_ROOT, '.git', 'info', 'exclude');
+    fs.seed(filePath, '# Original prompt\n');
+    fs.seed(excludePath, '# Prompt Registry (local)\n.github/prompts/test.md\n');
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    const result = await writer.write(files);
+    expect(result.written).toContain(filePath);
+    await writer.rollback(result.written, result.rollbackSnapshots);
+
+    expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
+    expect(await fs.readFile(excludePath)).toContain('.github/prompts/test.md');
+  });
+
+  it('removes a newly added local-only exclusion when rollback restores an existing file', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'local-only' });
+    const filePath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'test.md');
+    const excludePath = path.join(WORKSPACE_ROOT, '.git', 'info', 'exclude');
+    fs.seed(filePath, '# Original prompt\n');
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    const result = await writer.write(files);
+    await writer.rollback(result.written, result.rollbackSnapshots);
+
+    expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
+    expect(await fs.readFile(excludePath)).not.toContain('.github/prompts/test.md');
+  });
+
   it('does not add files to .git/info/exclude in commit mode', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });

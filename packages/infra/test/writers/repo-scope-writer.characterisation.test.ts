@@ -181,7 +181,11 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
         const write = {
           ...result,
           written: result.written.map((filePath) => toPosix(filePath)),
-          skillDirs: result.skillDirs.map((dir) => toPosix(dir))
+          skillDirs: result.skillDirs.map((dir) => toPosix(dir)),
+          rollbackSnapshots: result.rollbackSnapshots.map((snapshot) => ({
+            ...snapshot,
+            path: toPosix(snapshot.path)
+          }))
         };
         const disk = await listFiles(fs, WORKSPACE_ROOT);
         await expect(`${JSON.stringify({ preflight, write, disk }, null, 2)}\n`).toMatchFileSnapshot(

@@ -194,6 +194,8 @@ export interface FileTreeTargetWriterOptions {
   fs: WriterFs;
   /** Process env, used for ${VAR} expansion. */
   env: Record<string, string | undefined>;
+  /** Working directory used to resolve relative layout base directories. */
+  cwd?: string;
   /** Optional resource transformer for target-specific content transformations. */
   transformer?: ResourceTransformer;
   /** Optional hierarchical layout loader; built-in defaults are used when omitted. */
@@ -250,7 +252,7 @@ export class FileTreeTargetWriter implements TargetWriter {
       writable.push(bundlePath);
     }
 
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const conflicts = await this.findConflicts(
       writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes)),
       conflictPolicy
@@ -277,7 +279,7 @@ export class FileTreeTargetWriter implements TargetWriter {
       throw new InstallDestinationConflictError(plan.conflicts ?? []);
     }
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const skip = new Set(layout.skipPaths);
     const allowed = target.allowedKinds === undefined
       ? null
@@ -343,7 +345,12 @@ export class FileTreeTargetWriter implements TargetWriter {
     written: readonly string[],
     snapshots: readonly TargetWriteSnapshot[] = []
   ): Promise<void> {
-    const snapshotByPath = new Map(snapshots.map((snapshot) => [snapshot.path, snapshot]));
+    const snapshotByPath = new Map<string, TargetWriteSnapshot>();
+    for (const snapshot of snapshots) {
+      if (!snapshotByPath.has(snapshot.path)) {
+        snapshotByPath.set(snapshot.path, snapshot);
+      }
+    }
     for (const filePath of [...written].reverse()) {
       try {
         const snapshot = snapshotByPath.get(filePath);
@@ -453,7 +460,7 @@ export class FileTreeTargetWriter implements TargetWriter {
       throw new InstallDestinationConflictError(plan.conflicts ?? []);
     }
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const allowed = allowedKindSet(target);
     const written: string[] = [];
     const writtenBundlePaths: string[] = [];
@@ -531,7 +538,7 @@ export class FileTreeTargetWriter implements TargetWriter {
     conflictPolicy?: InstallDestinationWritePolicy
   ): Promise<TargetWritePlan> {
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const allowed = allowedKindSet(target);
     const writable: string[] = [];
     const skipped: string[] = [];
@@ -641,6 +648,10 @@ export class FileTreeTargetWriter implements TargetWriter {
     return await resolveLayoutAsync(target, this.opts.layoutLoader);
   }
 
+  private resolveBaseDir(layout: TargetLayout): string {
+    return path.resolve(this.opts.cwd ?? '.', expandPath(layout.baseDir, this.opts.env));
+  }
+
   /**
    * Compute, without touching the filesystem, where each recorded file
    * lives relative to the target's base directory: its `installedPath`
@@ -678,7 +689,7 @@ export class FileTreeTargetWriter implements TargetWriter {
    */
   public async remove(target: Target, filePath: string, installedPath?: string): Promise<void> {
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     if (installedPath !== undefined) {
       await this.opts.fs.remove(resolveInstalledPath(baseDir, installedPath));
       return;

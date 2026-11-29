@@ -761,16 +761,18 @@ async function lookupHubSource(
  * @param prepared The prepared record, or `undefined` for the old lockfile.
  * @param record What the install record gets.
  * @param legacy Writes the old lockfile entry and returns its path.
+ * @param rollback
  */
 const persistInstall = async (
   prepared: PreparedRepositoryRecord | undefined,
   record: RepositoryInstallToRecord,
-  legacy: () => Promise<string>
+  legacy: () => Promise<string>,
+  rollback?: () => Promise<void>
 ): Promise<{ lockPath: string; warnings: string[] }> => {
   if (prepared === undefined) {
     return { lockPath: await legacy(), warnings: [] };
   }
-  const recorded = await recordRepositoryInstall(prepared, record);
+  const recorded = await recordRepositoryInstall(prepared, record, rollback);
   return { lockPath: recorded.lockfile, warnings: recorded.warnings };
 };
 
@@ -816,6 +818,7 @@ export const createWriterFactory = (
     return new FileTreeTargetWriter({
       fs: ctx.fs,
       env: writerEnv(ctx.env, scope),
+      cwd: ctx.cwd(),
       transformer,
       layoutLoader
     });
@@ -1174,6 +1177,9 @@ async function performLocalInstall(
 
     const localSourceId = `local-${path.basename(opts.from as string)}`;
     const localSourceUrl = path.resolve(ctx.cwd(), opts.from as string);
+    const rollbackWritten = async (): Promise<void> => {
+      await writer.rollback?.(effectiveTarget, result.written, result.rollbackSnapshots);
+    };
     const { lockPath, warnings } = await persistInstall(prepared, {
       bundleId: manifest.id,
       version: manifest.version,
@@ -1198,10 +1204,15 @@ async function performLocalInstall(
         type: 'local',
         url: localSourceUrl
       });
-      await writeLockfile(legacyLockPath, nextLock, ctx.fs);
+      try {
+        await writeLockfile(legacyLockPath, nextLock, ctx.fs);
+      } catch (cause) {
+        await rollbackWritten();
+        throw cause;
+      }
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
-    });
+    }, rollbackWritten);
 
     formatOutput({
       ctx,
@@ -1271,6 +1282,7 @@ async function performLockfileInstall(
     ? lockfile
     : path.join(ctx.cwd(), lockfile);
   const lock = await readLockfile(lockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
+  const prepared = await prepareRecordForTarget(ctx, effectiveTarget);
   const bundleIds = Object.keys(lock.bundles);
   const http = opts.http ?? new NodeHttpClient();
   const tokens = opts.tokens ?? defaultTokenProvider(ctx.env);
@@ -1290,6 +1302,7 @@ async function performLockfileInstall(
     ctx,
     verbose: opts.verbose ?? false,
     force: opts.force === true,
+    prepared,
     sourceAwareDependencyCache
   });
 
@@ -1527,6 +1540,7 @@ async function replayOldFileOnly(
     return { lockfile: lockPath, replayPlanned: bundleIds.length, replayed: [], failures: bundleIds.map((bundleId) => ({ bundleId, reason: old.reason })) };
   }
   const { target } = old;
+  const targetRecord = await prepareRecordForTarget(ctx, target);
   const { replayed, failures } = await replayLockfileEntries({
     bundleIds,
     lock,
@@ -1537,6 +1551,7 @@ async function replayOldFileOnly(
     ctx,
     verbose: opts.verbose ?? false,
     force: opts.force === true,
+    prepared: targetRecord,
     sourceAwareDependencyCache: fetch.cache
   });
   return { lockfile: lockPath, target: target.name, replayPlanned: bundleIds.length, replayed, failures };
@@ -1695,6 +1710,9 @@ async function performRemoteInstall(
     );
     // The old lockfile never kept a branch.
     const { branch: _branch, ...sourceDetails } = toLockfileSourceEntry(recordSource);
+    const rollbackWritten = async (): Promise<void> => {
+      await writer.rollback?.(effectiveTarget, result.written, result.rollbackSnapshots);
+    };
     const { lockPath, warnings } = await persistInstall(prepared, {
       bundleId: lockKey,
       version: manifest.version,
@@ -1718,10 +1736,15 @@ async function performRemoteInstall(
       const previousFiles = existing.bundles[lockKey]?.files;
       let nextLock = upsertBundleEntry(existing, lockKey, entry);
       nextLock = upsertSource(nextLock, installable.ref.sourceId, sourceDetails);
-      await writeLockfile(legacyLockPath, nextLock, ctx.fs);
+      try {
+        await writeLockfile(legacyLockPath, nextLock, ctx.fs);
+      } catch (cause) {
+        await rollbackWritten();
+        throw cause;
+      }
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
-    });
+    }, rollbackWritten);
 
     if (opts.onInstalled !== undefined) {
       opts.onInstalled({ version: manifest.version });
@@ -1817,6 +1840,7 @@ interface ReplayLockfileEntriesOptions {
   ctx: Context;
   verbose: boolean;
   force: boolean;
+  prepared?: PreparedRepositoryRecord;
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache;
 }
 
@@ -1833,6 +1857,7 @@ async function replayLockfileEntries(
     ctx,
     verbose,
     force,
+    prepared,
     sourceAwareDependencyCache
   } = opts;
   const replayed: string[] = [];
@@ -1855,6 +1880,7 @@ async function replayLockfileEntries(
       ctx,
       verbose,
       force,
+      prepared,
       sourceAwareDependencyCache
     });
     if (result.success) {
@@ -1878,6 +1904,7 @@ interface ReplaySingleEntryOptions {
   ctx: Context;
   verbose: boolean;
   force: boolean;
+  prepared?: PreparedRepositoryRecord;
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache;
 }
 
@@ -1895,6 +1922,7 @@ async function replaySingleEntry(
     ctx,
     verbose,
     force,
+    prepared,
     sourceAwareDependencyCache
   } = opts;
   const src = sources[entry.sourceId];
@@ -1916,7 +1944,7 @@ async function replaySingleEntry(
     if (files === null) {
       return handleFetchFailure(bundleId, src, verbose, ctx);
     }
-    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force);
+    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force, prepared);
     return { success: true, reason: '' };
   } catch (cause) {
     return handleInstallError(bundleId, cause, verbose, ctx);
@@ -1932,7 +1960,8 @@ async function validateAndWrite(
   ctx: Context,
   verbose: boolean,
   src: LockfileSourceEntry,
-  force: boolean
+  force: boolean,
+  prepared?: PreparedRepositoryRecord
 ): Promise<void> {
   const manifest = validateManifest(files, {
     expectedId: src.type === 'artifactory' ? undefined : bundleId,
@@ -1941,12 +1970,15 @@ async function validateAndWrite(
     // `{owner}-{repo}-{manifestId}` id; match it against the source repo.
     sourceRepoSlug: githubRepoSlugForSource(src)
   });
+  const conflictPolicy = prepared === undefined
+    ? unrecordedDestinationWritePolicy(bundleId, manifest.version, force)
+    : await installDestinationWritePolicy(prepared.service, prepared.locations, bundleId, manifest.version, force);
   await writeBundleSafely(
     writer,
     target,
     files,
     manifest,
-    unrecordedDestinationWritePolicy(bundleId, manifest.version, force)
+    conflictPolicy
   );
   if (verbose) {
     ctx.stdout.write(`[verbose] Successfully installed ${bundleId}\n`);

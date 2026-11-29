@@ -21,6 +21,7 @@ import type {
   Target,
 } from '@ai-primitives-hub/core';
 import {
+  checksumBytes,
   withFileMode,
 } from '@ai-primitives-hub/core';
 import {
@@ -173,6 +174,48 @@ describe('expandPath', () => {
 
 describe('FileTreeTargetWriter', () => {
   const target: Target = { name: 'test', type: 'vscode', scope: 'user', path: '/out' };
+
+  it('matches recorded owners for relative layout base directories', async () => {
+    const fs = new InMemoryFileSystem();
+    const absoluteBase = path.resolve('relative-layout-base');
+    const relativeBase = path.relative(process.cwd(), absoluteBase);
+    const destination = path.join(absoluteBase, 'custom-prompts', 'known.md');
+    const relativeDestination = path.join(relativeBase, 'custom-prompts', 'known.md');
+    const bytes = new TextEncoder().encode('# Existing prompt\n');
+    fs.seed(relativeDestination, bytes);
+    fs.seed(destination, bytes);
+    const loader = {
+      load: async () => [{
+        layouts: {
+          vscode: {
+            user: {
+              baseDir: relativeBase,
+              kindRoutes: { 'prompts/': 'custom-prompts/' },
+              skipPaths: []
+            }
+          }
+        }
+      }]
+    };
+    const writer = new FileTreeTargetWriter({ fs, env: {}, layoutLoader: loader });
+    const relativeTarget: Target = { name: 'test', type: 'vscode', scope: 'user' };
+    const plan = await writer.preflight(relativeTarget, new Map([
+      ['prompts/known.md', bytes]
+    ]), {
+      bundleId: 'known-bundle',
+      owners: [{
+        path: destination,
+        bundleId: 'known-bundle',
+        checksum: checksumBytes(bytes)
+      }]
+    });
+
+    expect(plan.conflicts).toEqual([]);
+    const result = await writer.write(relativeTarget, new Map([
+      ['prompts/known.md', bytes]
+    ]));
+    expect(result.written).toEqual([destination]);
+  });
 
   it('writes routed files into the resolved layout', async () => {
     const fs = new InMemoryFileSystem();

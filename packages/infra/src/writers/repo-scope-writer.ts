@@ -129,6 +129,27 @@ export class RepositoryScopeWriter {
     this.exclusion = opts.exclusion ?? new GitInfoExclude({ fs: opts.fs, workspaceRoot: opts.workspaceRoot });
   }
 
+  private async restoreFiles(
+    written: readonly string[],
+    snapshotByPath: ReadonlyMap<string, TargetWriteSnapshot>
+  ): Promise<void> {
+    for (const targetPath of [...written].reverse()) {
+      try {
+        const snapshot = snapshotByPath.get(targetPath);
+        if (snapshot?.bytes !== undefined && snapshot.bytes !== null) {
+          await this.fs.writeFileBytes(targetPath, snapshot.bytes);
+          if (snapshot.executable !== undefined) {
+            await this.fs.setExecutable?.(targetPath, snapshot.executable);
+          }
+        } else {
+          await this.fs.remove(targetPath);
+        }
+      } catch {
+        // Rollback is best effort; preserve the original install failure.
+      }
+    }
+  }
+
   // eslint-disable-next-line @typescript-eslint/require-await -- Intentionally async for interface compatibility
   private async parseManifest(manifestBytes: Uint8Array): Promise<DeploymentManifest> {
     const text = new TextDecoder().decode(manifestBytes);
@@ -575,6 +596,7 @@ export class RepositoryScopeWriter {
     const installedPaths: Record<string, string> = {};
     const snapshots = new Map<string, TargetWriteSnapshot>();
     const allowed = allowedKinds === undefined ? null : new Set(allowedKinds);
+    let previouslyExcluded: Set<string> | undefined;
 
     const manifestBytes = files.get('deployment-manifest.yml');
     if (!manifestBytes) {
@@ -604,10 +626,19 @@ export class RepositoryScopeWriter {
       );
 
       if (this.commitMode === 'local-only') {
+        previouslyExcluded = new Set(await this.exclusion.listExcluded(written));
+        for (const snapshot of snapshots.values()) {
+          snapshot.previouslyExcluded = previouslyExcluded.has(snapshot.path);
+        }
         await this.exclusion.add(written);
       }
     } catch (cause) {
-      await this.rollback([...snapshots.keys()], [...snapshots.values()]);
+      const snapshotList = [...snapshots.values()];
+      await this.restoreFiles([...snapshots.keys()], new Map(snapshotList.map((snapshot) => [snapshot.path, snapshot])));
+      const excludedBeforeWrite = previouslyExcluded;
+      if (excludedBeforeWrite !== undefined) {
+        await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
+      }
       throw cause;
     }
 
@@ -631,23 +662,10 @@ export class RepositoryScopeWriter {
     snapshots: readonly TargetWriteSnapshot[] = []
   ): Promise<void> {
     const snapshotByPath = new Map(snapshots.map((snapshot) => [snapshot.path, snapshot]));
-    for (const targetPath of [...written].reverse()) {
-      try {
-        const snapshot = snapshotByPath.get(targetPath);
-        if (snapshot?.bytes !== undefined && snapshot.bytes !== null) {
-          await this.fs.writeFileBytes(targetPath, snapshot.bytes);
-          if (snapshot.executable !== undefined) {
-            await this.fs.setExecutable?.(targetPath, snapshot.executable);
-          }
-        } else {
-          await this.fs.remove(targetPath);
-        }
-      } catch {
-        // Rollback is best effort; preserve the original install failure.
-      }
-    }
+    await this.restoreFiles(written, snapshotByPath);
     if (this.commitMode === 'local-only') {
-      await this.exclusion.remove([...written]);
+      const newlyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded !== true);
+      await this.exclusion.remove(newlyExcluded);
     }
   }
 

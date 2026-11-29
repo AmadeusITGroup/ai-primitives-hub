@@ -1357,12 +1357,14 @@ async function runProfileInstall(
       const uninstall = await prepareUninstallForTarget(ctx, target);
       for (const [bundleId] of drop) {
         if (uninstall !== undefined) {
-          await recordRepositoryUninstall(uninstall, bundleId);
+          const restored = (addedSnapshots.get(target.name)?.get(bundleId) ?? [])
+            .filter((snapshot) => snapshot.bytes !== undefined && snapshot.bytes !== null)
+            .map((snapshot) => path.relative(uninstall.location.root, snapshot.path).split(path.sep).join('/'))
+            .filter((relative) => relative !== '..' && !relative.startsWith('../') && !path.isAbsolute(relative));
+          const keepPaths = new Map(uninstall.keepPaths);
+          keepPaths.set(bundleId, new Set([...(keepPaths.get(bundleId) ?? []), ...restored]));
+          await recordRepositoryUninstall({ ...uninstall, keepPaths }, bundleId);
         }
-      }
-      const written = drop.flatMap(([bundleId]) => addedFiles.get(target.name)?.get(bundleId) ?? []);
-      if (target.scope === 'repository' && target.commitMode === 'local-only' && written.length > 0) {
-        await uninstall?.exclusion?.remove(written);
       }
       return;
     }

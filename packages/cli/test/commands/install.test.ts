@@ -179,6 +179,55 @@ describe('install command (local --from mode)', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores overwritten files when install record persistence fails', async () => {
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Original prompt\n');
+    const recordDirectory = path.dirname(userRecordPath(workspaceEnv(workspace)));
+    await mkdir(recordDirectory, { recursive: true });
+    class TrackingFileSystem extends NodeFileSystem {
+      public targetWrites = 0;
+
+      public override async writeFile(filePath: string, contents: string): Promise<void> {
+        if (filePath === prompt) {
+          this.targetWrites += 1;
+        }
+        await super.writeFile(filePath, contents);
+        if (filePath === prompt) {
+          await chmod(recordDirectory, 0o555);
+        }
+      }
+
+      public override async writeFileBytes(filePath: string, contents: Uint8Array): Promise<void> {
+        if (filePath === prompt) {
+          this.targetWrites += 1;
+        }
+        await super.writeFileBytes(filePath, contents);
+        if (filePath === prompt) {
+          await chmod(recordDirectory, 0o555);
+        }
+      }
+    }
+    const fs = new TrackingFileSystem();
+    let result: Awaited<ReturnType<typeof run>>;
+    try {
+      result = await runCommand([
+        'install', 'local-foo', '--from', bundleDir, '--target', 'copilot', '--force', '-o', 'json'
+      ], {
+        commandClasses: COMMAND_CLASSES,
+        context: { cwd: workspace, fs, env: workspaceEnv(workspace) }
+      });
+    } finally {
+      await chmod(recordDirectory, 0o755);
+    }
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('RECORD.WRITE_FAILED');
+    expect(result.stdout).not.toContain('These files were written but are not recorded');
+    expect(fs.targetWrites).toBeGreaterThan(0);
+    expect(await readFile(prompt, 'utf8')).toBe('# Original prompt\n');
+  });
+
   const artifactoryFixture = () => {
     const catalogId = 'owner-repo-bundle';
     const root = 'https://artifactory.example/repo/source';

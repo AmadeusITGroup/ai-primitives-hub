@@ -774,6 +774,23 @@ profiles:
       expect(await recordedBundleIds()).toEqual([]);
     });
 
+    it('keeps a restored original file when its bytes match the installed bundle', async () => {
+      expect((await run(['profile', 'install', 'install-only', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      const originalBytes = await readFile(prompt);
+      const userRecord = userRecordPath(env());
+      const record = await readInstallRecord(userRecord);
+      delete record.bundles?.[bundleId];
+      await writeFile(userRecord, JSON.stringify(record, null, 2));
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(await readFile(prompt)).toEqual(originalBytes);
+      expect(await recordedBundleIds()).toEqual([]);
+    });
+
     it('refuses two targets that record the same tool at one level, writing nothing', async () => {
       const secondDir = path.join(workspace, 'second-target');
       await mkdir(secondDir, { recursive: true });

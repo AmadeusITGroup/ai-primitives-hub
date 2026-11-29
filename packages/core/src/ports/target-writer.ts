@@ -53,6 +53,8 @@ export interface TargetWriteSnapshot {
   path: string;
   bytes: Uint8Array | null;
   executable?: boolean;
+  /** Whether this path was already excluded before a repository local-only write. */
+  previouslyExcluded?: boolean;
 }
 
 /**
