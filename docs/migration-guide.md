@@ -91,6 +91,12 @@ Release `0.3.0` of the `@ai-primitives-hub/*` packages (CLI included) and the ex
 
 CLI `0.2.x` and earlier extension releases do not see the new files. A teammate on an older release creates a new `prompt-registry.lock.json`; the next change with `0.3.0` merges it in as `unknown` entries.
 
+### Files left by CLI `0.2.1` uninstall
+
+CLI `0.2.1` recorded the path a file had in the bundle instead of where it was installed. For prompts, instructions and agents kept in a subfolder of the collection (for example `prompts/team/demo.prompt.md`, installed as `.github/prompts/demo.prompt.md`), `uninstall` reported the files as removed but left them on disk ([#727](https://github.com/AmadeusITGroup/ai-primitives-hub/issues/727)). With `0.3.0`, such a bundle migrates as an `unknown` entry without files, so `uninstall` does not remove them either.
+
+To clean up, install the bundle again with `0.3.0` for the same target, then uninstall it: the new entry lists the installed files and `uninstall` removes them. This works whether or not the bundle was already uninstalled with `0.2.1`.
+
 ### CLI target selection and `init`
 
 - `.ai-primitives-hub/target-state.json` (the last used target) is no longer read or written and can be deleted.
