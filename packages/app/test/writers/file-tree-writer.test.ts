@@ -48,7 +48,7 @@ import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 
-const localPath = (...segments: string[]): string => path.join(...segments);
+const localPath = (...segments: string[]): string => path.resolve(...segments);
 
 class FailAfterFirstWriteFileSystem extends InMemoryFileSystem {
   private writeCount = 0;

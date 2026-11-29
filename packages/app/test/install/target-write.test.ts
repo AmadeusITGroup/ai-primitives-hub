@@ -34,7 +34,7 @@ import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 
-const localPath = (...segments: string[]): string => path.join(...segments);
+const localPath = (...segments: string[]): string => path.resolve(...segments);
 const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 const env = { HOME: '/home/u' };
 
