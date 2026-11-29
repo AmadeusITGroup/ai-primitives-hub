@@ -2054,6 +2054,7 @@ export async function fetchFilesForSource(
       const acResolver = new AwesomeCopilotBundleResolver({
         repoSlug,
         githubApi,
+        branch: src.branch,
         collectionsPath: src.collectionsPath
       });
       const acInstallable = await acResolver.resolve({ bundleId, bundleVersion: entry.version });
