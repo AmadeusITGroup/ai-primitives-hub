@@ -7,6 +7,7 @@
  * `install` and `uninstall` use the install record (`framework/install-record.ts`).
  * @module framework/target
  */
+import * as path from 'node:path';
 import {
   findLockfile,
   getLockfilePathForMode,
@@ -64,12 +65,15 @@ export const resolveEffectiveTarget = (
   const rootPath = target.rootPath === undefined || target.rootPath.length === 0
     ? (scope === 'repository' ? ctx.cwd() : target.rootPath)
     : target.rootPath;
+  const resolvedRootPath = rootPath === undefined || rootPath.length === 0
+    ? rootPath
+    : path.resolve(ctx.cwd(), rootPath);
 
   return {
     ...target,
     ...(overrides.scope === undefined ? {} : { scope: overrides.scope }),
     ...(overrides.commitMode === undefined ? {} : { commitMode: overrides.commitMode }),
-    ...(rootPath === undefined ? {} : { rootPath })
+    ...(resolvedRootPath === undefined ? {} : { rootPath: resolvedRootPath })
   };
 };
 

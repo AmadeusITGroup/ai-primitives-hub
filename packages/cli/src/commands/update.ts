@@ -913,10 +913,18 @@ async function writeForTarget(
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
   conflictPolicy?: InstallDestinationWritePolicy
-): Promise<string[]> {
+): Promise<{ written: string[]; rollback: () => Promise<void> }> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
   const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
-  return [...result.written];
+  return {
+    written: [...result.written],
+    rollback: async () => {
+      if (writer.rollback === undefined) {
+        throw new Error('target writer does not support rollback after record persistence fails');
+      }
+      await writer.rollback(target, result.written, result.rollbackSnapshots);
+    }
+  };
 }
 
 /**
@@ -1006,9 +1014,10 @@ async function applyRecordUpdate(
       run.force,
       releasedOwners
     );
+    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy), syncSiblings, { name: manifest.id, files }, mcp
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback
     );
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
       path.resolve(recordResult.location.root, ...file.split('/'))

@@ -220,12 +220,14 @@ export class FileTreeTargetWriter implements TargetWriter {
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
    * @param conflictPolicy
+   * @param alreadyWrittenPaths - Destinations written earlier in the same bundle operation.
    * @returns Deterministic writable/skipped bundle-relative paths.
    */
   public async preflight(
     target: Target,
     files: ExtractedFiles,
-    conflictPolicy?: InstallDestinationWritePolicy
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
   ): Promise<TargetWritePlan> {
     const layout = await this.resolveLayout(target);
     const skip = new Set(layout.skipPaths);
@@ -255,7 +257,8 @@ export class FileTreeTargetWriter implements TargetWriter {
     const baseDir = this.resolveBaseDir(layout);
     const conflicts = await this.findConflicts(
       writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes)),
-      conflictPolicy
+      conflictPolicy,
+      alreadyWrittenPaths
     );
     return conflictPolicy === undefined
       ? { writable, skipped }
@@ -267,14 +270,16 @@ export class FileTreeTargetWriter implements TargetWriter {
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
    * @param conflictPolicy
+   * @param alreadyWrittenPaths - Destinations written earlier in the same bundle operation.
    * @returns TargetWriteResult.
    */
   public async write(
     target: Target,
     files: ExtractedFiles,
-    conflictPolicy?: InstallDestinationWritePolicy
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
   ): Promise<TargetWriteResult> {
-    const plan = await this.preflight(target, files, conflictPolicy);
+    const plan = await this.preflight(target, files, conflictPolicy, alreadyWrittenPaths);
     if ((plan.conflicts?.length ?? 0) > 0) {
       throw new InstallDestinationConflictError(plan.conflicts ?? []);
     }
@@ -575,14 +580,19 @@ export class FileTreeTargetWriter implements TargetWriter {
 
   private async findConflicts(
     outputPaths: readonly string[],
-    conflictPolicy?: InstallDestinationWritePolicy
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
   ): Promise<InstallDestinationConflict[]> {
     if (conflictPolicy === undefined) {
       return [];
     }
 
     const conflicts: InstallDestinationConflict[] = [];
+    const previouslyWritten = new Set(alreadyWrittenPaths);
     for (const outputPath of new Set(outputPaths)) {
+      if (previouslyWritten.has(outputPath)) {
+        continue;
+      }
       const exists = await this.opts.fs.exists(outputPath);
       let observedChecksum: string | undefined;
       if (exists && (

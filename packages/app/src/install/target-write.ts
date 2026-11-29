@@ -264,7 +264,7 @@ export async function writeBundleSafely(
   const itemResult = await writer.writeManifestItems(target, installableFiles, items, conflictPolicy);
   let restResult: TargetWriteResult;
   try {
-    restResult = await writer.write(target, rest, conflictPolicy);
+    restResult = await writer.write(target, rest, conflictPolicy, itemResult.written);
   } catch (cause) {
     await writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots);
     throw cause;

@@ -1450,6 +1450,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
     const source = toLockfileSourceEntry(item.source);
     const target = resolveEffectiveTarget(ctx, item.target);
     let written: string[] = [];
+    let rollbackCompleted = false;
     try {
       // No archive checksum in a record entry; recordInstall re-checksums the written files.
       const files = await fetchFilesForSource(
@@ -1474,16 +1475,23 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
         manifest.version,
         opts.force === true
       );
-      const { result } = await writeBundleSafely(writerFactory(target), target, files, manifest, conflictPolicy);
+      const writer = writerFactory(target);
+      const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
       written = [...result.written];
       changes.push(await recordPlannedInstall(
         service, { ...item, sourceId: entry.sourceId, source, sourceType: source.type, hubId: item.source.hubId }, target, ctx, manifest.version, written, false,
-        { name: manifest.id, files }, mcp
+        { name: manifest.id, files }, mcp, async () => {
+          if (writer.rollback === undefined) {
+            throw new Error('target writer does not support rollback after record persistence fails');
+          }
+          await writer.rollback(target, result.written, result.rollbackSnapshots);
+          rollbackCompleted = true;
+        }
       ));
       data.replayed.push({ bundleId, tool, version: manifest.version, target: target.name });
     } catch (cause) {
       if (isRecordError(cause)) {
-        throw toCommandRecordError('install', cause, written);
+        throw toCommandRecordError('install', cause, rollbackCompleted ? undefined : written);
       }
       data.failures.push({ bundleId, tool, reason: cause instanceof Error ? cause.message : String(cause) });
     }

@@ -576,6 +576,30 @@ describe('install command (local --from mode)', () => {
     await expect(readFile(path.join(targetDir, 'README.md'), 'utf8')).rejects.toThrow();
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores replayed files when record persistence fails', async () => {
+    const firstInstall = await run([
+      'install', 'local-foo', '--from', bundleDir, '--target', 'copilot', '-o', 'json'
+    ]);
+    expect(firstInstall.exitCode, firstInstall.stdout).toBe(0);
+    const record = parseJson<{ lockfile: string }>(firstInstall.stdout).data.lockfile;
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await rm(prompt);
+    const recordDirectory = path.dirname(record);
+    await chmod(recordDirectory, 0o555);
+
+    let replay: Awaited<ReturnType<typeof run>>;
+    try {
+      replay = await run(['install', '--lockfile', record, '--target', 'copilot', '-o', 'json']);
+    } finally {
+      await chmod(recordDirectory, 0o755);
+    }
+
+    expect(replay.exitCode).toBe(1);
+    expect(replay.stdout).toContain('RECORD.WRITE_FAILED');
+    expect(replay.stdout).not.toContain('These files were written but are not recorded');
+    await expect(readFile(prompt, 'utf8')).rejects.toThrow();
+  });
+
   it('dry-run: reports the plan but writes nothing', async () => {
     const result = await run([
       'install', 'local-foo', '--from', bundleDir, '--target', 'copilot', '--dry-run', '-o', 'json'

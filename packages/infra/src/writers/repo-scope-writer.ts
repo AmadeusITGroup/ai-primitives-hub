@@ -637,7 +637,15 @@ export class RepositoryScopeWriter {
       await this.restoreFiles([...snapshots.keys()], new Map(snapshotList.map((snapshot) => [snapshot.path, snapshot])));
       const excludedBeforeWrite = previouslyExcluded;
       if (excludedBeforeWrite !== undefined) {
-        await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
+        try {
+          await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
+        } catch (cleanupError) {
+          const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
+          throw new Error(
+            `${errorMessage(cause)}; removing newly added repository exclusions also failed: ${errorMessage(cleanupError)}`,
+            { cause }
+          );
+        }
       }
       throw cause;
     }

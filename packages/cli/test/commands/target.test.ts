@@ -34,6 +34,9 @@ import {
   TargetTypesCommand,
 } from '../../src/commands/target-types';
 import {
+  createTestContext,
+  loadTargets,
+  resolveEffectiveTarget,
   runCommand,
 } from '../../src/framework';
 
@@ -118,6 +121,23 @@ describe('target commands', () => {
       const envelope = parseJson<{ target: { scope: string; rootPath?: string } }>(result.stdout);
       expect(envelope.data.target.scope).toBe('repository');
       expect(envelope.data.target.rootPath).toBe(workspace);
+    });
+
+    it('resolves a relative repository root against the command working directory', async () => {
+      const relativeRoot = 'relative-repo';
+      const result = await run([
+        'target', 'add', 'relative-vscode', '--type', 'vscode', '--scope', 'repository',
+        '--workspace-root', relativeRoot, '-o', 'json'
+      ]);
+      expect(result.exitCode, result.stdout).toBe(0);
+
+      const ctx = createTestContext({ cwd: workspace, fs: new NodeFileSystem() });
+      const target = (await loadTargets(ctx)).find(({ name }) => name === 'relative-vscode');
+
+      if (target === undefined) {
+        throw new Error('relative target was not persisted');
+      }
+      expect(resolveEffectiveTarget(ctx, target).rootPath).toBe(path.join(workspace, relativeRoot));
     });
 
     it('fails with exit 1 for an unknown --type', async () => {

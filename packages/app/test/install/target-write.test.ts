@@ -9,6 +9,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   applyReleaseLayout,
+  checksumBytes,
   isReleaseDeploymentManifest,
   serializeReleaseManifest,
   validateManifest,
@@ -168,10 +169,9 @@ describe('writeBundleSafely', () => {
     expect(await fs.exists(secondPath)).toBe(false);
   });
 
-  it('keeps the first snapshot when multiple write phases target the same destination', async () => {
+  it('allows a fresh install to route the same destination in both write phases', async () => {
     const destination = localPath('/home/u', '.copilot', 'prompts', 'shared.prompt.md');
     const fs = new InMemoryFileSystem();
-    fs.seed(destination, '# Original prompt\n');
     const writer = new FileTreeTargetWriter({ fs, env });
     const target: Target = { name: 'vsc', type: 'vscode', scope: 'user' };
     const files = new Map([
@@ -187,17 +187,46 @@ describe('writeBundleSafely', () => {
     };
     const { result } = await writeBundleSafely(writer, target, files, manifest, {
       bundleId: 'duplicate-write',
-      force: true,
+      force: false,
       owners: []
     });
 
     expect(result.written).toEqual([destination, destination]);
     expect(result.rollbackSnapshots).toHaveLength(2);
-    expect(new TextDecoder().decode(result.rollbackSnapshots[0]?.bytes)).toBe('# Original prompt\n');
+    expect(result.rollbackSnapshots[0]?.bytes).toBeNull();
     expect(new TextDecoder().decode(result.rollbackSnapshots[1]?.bytes)).toBe('# Manifest placement\n');
     await writer.rollback(target, result.written, result.rollbackSnapshots);
 
-    expect(await fs.readFile(destination)).toBe('# Original prompt\n');
+    expect(await fs.exists(destination)).toBe(false);
+  });
+
+  it('allows a managed destination written in the manifest phase to be routed again', async () => {
+    const destination = localPath('/home/u', '.copilot', 'prompts', 'shared.prompt.md');
+    const original = text('# Original prompt\n');
+    const fs = new InMemoryFileSystem();
+    fs.seed(destination, original);
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: duplicate-write\n')],
+      ['prompts/alias.prompt.md', text('# Manifest placement\n')],
+      ['prompts/shared.prompt.md', text('# Path-routed write\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'duplicate-write',
+      version: '1.0.0',
+      name: 'Duplicate Write',
+      prompts: [{ id: 'shared', file: 'prompts/alias.prompt.md', type: 'prompt' }]
+    };
+
+    const { result } = await writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'duplicate-write',
+      force: false,
+      owners: [{ path: destination, bundleId: 'duplicate-write', checksum: checksumBytes(original) }]
+    });
+
+    expect(result.written).toEqual([destination, destination]);
+    expect(await fs.readFile(destination)).toBe('# Path-routed write\n');
   });
 
   it('does not remove an existing destination when snapshot capture fails', async () => {

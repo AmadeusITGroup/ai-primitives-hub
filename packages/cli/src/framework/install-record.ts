@@ -1267,6 +1267,7 @@ export const checkPlannedInstallMcp = async (
  * @param syncSiblings - Which sibling entries to sync.
  * @param bundle - The installed bundle's manifest id and files.
  * @param mcp
+ * @param rollback - Restore payload files when writing MCP configuration or the record fails.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 export const recordPlannedInstall = async (
@@ -1278,28 +1279,42 @@ export const recordPlannedInstall = async (
   written: readonly string[],
   syncSiblings: RecordInstallInput['syncSiblings'],
   bundle?: InstalledBundleContent,
-  mcp?: BundleMcpServers
+  mcp?: BundleMcpServers,
+  rollback?: () => Promise<void>
 ): Promise<RecordInstallResult & { mcpWarnings: string[] }> => {
   // User level: home is the workspace root, as the user-scope install records it.
   const workspaceRoot = item.location.level === 'user' ? item.location.root : (target.rootPath ?? ctx.cwd());
-  const mcpWrite = mcp === undefined
-    ? undefined
-    : await writeBundleMcpServers(service, item.location, { tool: item.tool, workspaceRoot, bundleId: item.bundleId, version, mcp }, await loadLayoutLayers(ctx));
-  const change = await service.recordInstall({
-    location: item.location,
-    bundleId: item.bundleId,
-    version,
-    tool: item.tool,
-    source: { sourceId: item.sourceId, ...item.source, ...(item.hubId === undefined ? {} : { hubId: item.hubId }) },
-    ...(item.hub === undefined ? {} : { hub: item.hub }),
-    sourceType: item.sourceType,
-    writtenPaths: written,
-    workspaceRoot,
-    syncSiblings,
-    ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
-    ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers })
-  });
-  return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
+  try {
+    const mcpWrite = mcp === undefined
+      ? undefined
+      : await writeBundleMcpServers(service, item.location, { tool: item.tool, workspaceRoot, bundleId: item.bundleId, version, mcp }, await loadLayoutLayers(ctx));
+    const change = await service.recordInstall({
+      location: item.location,
+      bundleId: item.bundleId,
+      version,
+      tool: item.tool,
+      source: { sourceId: item.sourceId, ...item.source, ...(item.hubId === undefined ? {} : { hubId: item.hubId }) },
+      ...(item.hub === undefined ? {} : { hub: item.hub }),
+      sourceType: item.sourceType,
+      writtenPaths: written,
+      workspaceRoot,
+      syncSiblings,
+      ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
+      ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers })
+    });
+    return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
+  } catch (error) {
+    try {
+      await rollback?.();
+    } catch (rollbackError) {
+      const errorMessage = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        `${errorMessage(error)}; rolling back bundle files also failed: ${errorMessage(rollbackError)}; files may remain: ${written.join(', ')}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
 };
 
 /**

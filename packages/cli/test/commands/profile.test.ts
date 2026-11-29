@@ -958,6 +958,72 @@ profiles:
       await expect(readFile(path.join(repo2, '.github', 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
     });
 
+    it.each([
+      { description: 'an existing personal file', original: '# Personal prompt\n' },
+      { description: 'an initially absent file', original: undefined }
+    ])('restores $description shared by repository targets after a failed batch', async ({ original }) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      class TrackingFileSystem extends NodeFileSystem {
+        public bundleWrites = 0;
+
+        public override async writeFileBytes(filePath: string, bytes: Uint8Array): Promise<void> {
+          if (filePath === prompt && new TextDecoder().decode(bytes) === '# Hello Prompt\n') {
+            this.bundleWrites += 1;
+          }
+          await super.writeFileBytes(filePath, bytes);
+        }
+      }
+      const fs = new TrackingFileSystem();
+      if (original !== undefined) {
+        await mkdir(path.dirname(prompt), { recursive: true });
+        await writeFile(prompt, original);
+      }
+
+      const result = await run(
+        ['profile', 'install', 'partial-required', '--target', 'repo-vscode,repo-insiders', '--force', '-o', 'json'],
+        fs
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(fs.bundleWrites).toBe(2);
+      await (original === undefined ? expect(readFile(prompt, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' }) : expect(readFile(prompt, 'utf8')).resolves.toBe(original));
+    });
+
+    it('keeps an updated shared destination when removing a newly added target entry', async () => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const seeded = await run(['profile', 'install', 'organization-sample-developer', '--target', 'repo-insiders', '-o', 'json']);
+      expect(seeded.exitCode, seeded.stdout).toBe(0);
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      const original = '# Older prompt\n';
+      await writeFile(prompt, original);
+      await editRecord(recordPathIn(repoDir), (record) => {
+        const entry = record.bundles![bundleId].tools['vscode-insiders'];
+        entry.version = '1.0.0';
+        entry.files[0].checksum = `sha256:${createHash('sha256').update(original).digest('hex')}`;
+      });
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'repo-vscode,repo-insiders', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
+      expect(await repoVersions(repoDir)).toEqual({});
+      expect(await versionsIn(recordPathIn(repoDir), 'vscode-insiders')).toEqual({ [bundleId]: '1.8.1' });
+    });
+
     it('leaves bundles installed before the batch in place when a required bundle is missing', async () => {
       expect((await run(['profile', 'activate', 'organization-sample-developer', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
 

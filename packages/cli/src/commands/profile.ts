@@ -1330,6 +1330,9 @@ async function runProfileInstall(
   // with the bundle's status there.
   const addedFiles = new Map<string, Map<string, string[]>>();
   const addedSnapshots = new Map<string, Map<string, TargetWriteSnapshot[]>>();
+  // Targets can share a physical destination; later snapshots must not retain earlier batch writes.
+  const originalSnapshots = new Map<string, TargetWriteSnapshot>();
+  const retainedFiles = new Set<string>();
   const createdEntries = new Map<string, Map<string, InstallStatus>>();
   const statusRank = { unchanged: 0, updated: 1, new: 2 } as const;
   // Each bundle's install outcome across targets (the strongest change wins).
@@ -1390,7 +1393,8 @@ async function runProfileInstall(
       const writer = createWriterFactory(ctx, {})(target);
       const leftover = new Set<string>();
       for (const bundleId of bundleIds) {
-        const written = addedFiles.get(target.name)?.get(bundleId) ?? [];
+        const written = (addedFiles.get(target.name)?.get(bundleId) ?? [])
+          .filter((file) => !retainedFiles.has(file));
         const snapshots = addedSnapshots.get(target.name)?.get(bundleId) ?? [];
         try {
           await (writer.rollback === undefined
@@ -1437,9 +1441,17 @@ async function runProfileInstall(
     const files = addedFiles.get(target.name) ?? new Map<string, string[]>();
     addedFiles.set(target.name, files.set(bundleId, written));
     const snapshots = addedSnapshots.get(target.name) ?? new Map<string, TargetWriteSnapshot[]>();
+    const originalState = rollbackSnapshots.map((snapshot) => {
+      const original = originalSnapshots.get(snapshot.path);
+      if (original !== undefined) {
+        return original;
+      }
+      originalSnapshots.set(snapshot.path, snapshot);
+      return snapshot;
+    });
     addedSnapshots.set(target.name, snapshots.set(
       bundleId,
-      mergeRollbackSnapshots(snapshots.get(bundleId) ?? [], rollbackSnapshots)
+      mergeRollbackSnapshots(snapshots.get(bundleId) ?? [], originalState)
     ));
   };
 
@@ -1462,6 +1474,10 @@ async function runProfileInstall(
   ): void => {
     if (status === 'new') {
       noteAddedWrite(target, bundleId, written, rollbackSnapshots);
+    } else {
+      for (const file of written) {
+        retainedFiles.add(file);
+      }
     }
     createdEntries.set(target.name, (createdEntries.get(target.name) ?? new Map<string, InstallStatus>()).set(bundleId, status));
     const previous = installed.get(bundleId);

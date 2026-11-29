@@ -116,6 +116,29 @@ prompts:
     expect(await fs.exists(secondPath)).toBe(false);
   });
 
+  it('preserves the write error when removing new exclusions also fails', async () => {
+    const exclusion = {
+      listExcluded: (): Promise<string[]> => Promise.resolve([]),
+      add: (): Promise<void> => Promise.reject(new Error('injected exclusion add failure')),
+      remove: (): Promise<void> => Promise.reject(new Error('injected exclusion cleanup failure'))
+    };
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({
+      fs,
+      workspaceRoot: WORKSPACE_ROOT,
+      commitMode: 'local-only',
+      exclusion
+    });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Test Prompt')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow(
+      'injected exclusion add failure; removing newly added repository exclusions also failed: injected exclusion cleanup failure'
+    );
+  });
+
   it('does not remove an existing destination when snapshot capture fails', async () => {
     const targetPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
     class SnapshotFailureFileSystem extends InMemoryFileSystem {
