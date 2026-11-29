@@ -5,7 +5,8 @@
  * extension: the source is a GitHub repo (or local clone) with
  * `<collectionsPath>/*.collection.yml` files. Each collection lists
  * `items: [{ path, kind }]`. We fetch the collection YAML, fetch
- * every referenced file, build a `deployment-manifest.yml`, and
+ * every referenced file, build the same `deployment-manifest.yml` and
+ * archive layout as the adapter (`createAwesomeCopilotManifest`), and
  * return everything as an in-memory zip via `Installable.inlineBytes`
  * (extension to the Installable shape).
  *
@@ -27,6 +28,11 @@ import {
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
+  awesomeCopilotArchivePath,
+  type AwesomeCopilotItemKind,
+  createAwesomeCopilotManifest,
+} from '../adapters/awesome-copilot-manifest';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -43,7 +49,11 @@ interface CollectionManifest {
   name?: string;
   description?: string;
   version?: string;
+  author?: string;
+  tags?: string[];
   items?: { path: string; kind?: string }[];
+  mcpServers?: Record<string, unknown>;
+  mcp?: { items?: Record<string, unknown> };
 }
 
 export interface AwesomeCopilotResolverOptions {
@@ -113,42 +123,42 @@ export class AwesomeCopilotBundleResolver implements BundleResolver {
     if (collection === null || collection === undefined) {
       return null;
     }
-    const items = collection.items ?? [];
+    const items = (collection.items ?? []).filter((item) => item.path !== undefined && item.path.length > 0);
     // Fetch every referenced item file. Items are typically tiny
     // markdown/yaml docs; sequential fetch keeps the code simple
     // and is still parallelizable later if needed.
     const files: { path: string; bytes: Uint8Array }[] = [];
+    const fetched: typeof items = [];
     for (const item of items) {
-      if (item.path === undefined || item.path.length === 0) {
-        continue;
-      }
-      const itemUrl = this.rawUrl(branch, item.path);
-      const text = await this.fetchText(itemUrl);
+      const text = await this.fetchText(this.rawUrl(branch, item.path));
       if (text === null) {
         // Missing item -> skip rather than fail; the resolver mirrors
         // the extension's tolerant behavior here.
         continue;
       }
-      // Place the item under its repo-relative path, mirroring the
-      // collection layout. The extension's installer maps these to
-      // target paths via the manifest's `kind` mapping.
-      files.push({ path: item.path, bytes: Buffer.from(text, 'utf8') });
+      files.push({ path: awesomeCopilotArchivePath(item), bytes: Buffer.from(text, 'utf8') });
+      fetched.push(item);
     }
-    // Add a deployment-manifest.yml so downstream install pipeline
-    // accepts the synthesized bundle.
-    const manifestId = collection.id ?? spec.bundleId;
-    const manifestVersion = collection.version ?? resolveManifestVersion(spec);
-    const manifestName = collection.name ?? manifestId;
-    const manifest = `id: ${manifestId}\nversion: ${manifestVersion}\nname: ${quote(manifestName)}\n`;
-    files.push(
-      { path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') },
-      { path: `${collectionsPath}/${collectionFile}`, bytes: Buffer.from(yamlText, 'utf8') }
-    );
-    if (files.length <= 2) {
-      // Only manifest + collection file — no real content. Treat as not-found so
-      // the activator can produce a helpful error.
+    if (files.length === 0) {
+      // No real content. Treat as not-found so the activator can produce
+      // a helpful error.
       return null;
     }
+    // The manifest lists every fetched item, so the target writer places
+    // each one by type, as for a bundle the extension downloads.
+    const manifestId = collection.id ?? spec.bundleId;
+    const manifestVersion = collection.version ?? resolveManifestVersion(spec);
+    const manifest = createAwesomeCopilotManifest(
+      {
+        ...collection,
+        id: manifestId,
+        name: collection.name ?? manifestId,
+        version: manifestVersion,
+        items: fetched as { path: string; kind?: AwesomeCopilotItemKind }[]
+      },
+      { author: this.opts.repoSlug.split('/')[0], repository: `https://github.com/${this.opts.repoSlug}` }
+    );
+    files.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') });
     const zipBytes = buildZip(files);
     const sourceId = generateSourceId('awesome-copilot', `https://github.com/${this.opts.repoSlug}`);
     return {
@@ -164,10 +174,3 @@ export class AwesomeCopilotBundleResolver implements BundleResolver {
     };
   }
 }
-
-const quote = (s: string): string => {
-  if (/^[\w. -]+$/.test(s)) {
-    return s;
-  }
-  return `'${s.replaceAll("'", "''")}'`;
-};
