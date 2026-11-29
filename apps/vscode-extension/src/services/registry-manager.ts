@@ -1789,6 +1789,10 @@ export class RegistryManager {
     const matches = (await this.listInstalledBundles()).filter((bundle) =>
       bundle.bundleId === bundleId && (!scope || bundle.scope === scope)
     );
+    if (!scope && matches.length > 1) {
+      const scopes = [...new Set(matches.map((bundle) => bundle.scope))].join(', ');
+      throw new Error(`Multiple installations found for bundle '${bundleId}' in scopes: ${scopes}; specify a scope to update it`);
+    }
     const target = matches.length === 1 ? matches[0] : undefined;
     if (target) {
       await this.prepareWrite(bundleId, target.scope, 'update');

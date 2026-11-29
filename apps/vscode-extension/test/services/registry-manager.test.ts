@@ -559,6 +559,26 @@ suite('RegistryManager - Event Emission Behavior', () => {
     assert.strictEqual(updateStub.firstCall.args[0], workspaceInstallation);
   });
 
+  test('rejects an unscoped update when multiple installations match before reloading them', async () => {
+    const userInstallation: InstalledBundle = {
+      bundleId: 'test-bundle',
+      version: '1.0.0',
+      installedAt: new Date().toISOString(),
+      scope: 'user',
+      installPath: '/user/path',
+      manifest: { id: 'test-bundle', name: 'Test', version: '1.0.0' } as any
+    };
+    const repositoryInstallation = { ...userInstallation, scope: 'repository' as const, installPath: '/repo/path' };
+    const listInstalledBundles = sandbox.stub(manager, 'listInstalledBundles');
+    listInstalledBundles.onFirstCall().resolves([userInstallation, repositoryInstallation]);
+    listInstalledBundles.onSecondCall().resolves([]);
+
+    await assert.rejects(
+      manager.updateBundle('test-bundle'),
+      /multiple installations found.*user, repository.*specify a scope to update it/i
+    );
+  });
+
   test('should pass source metadata to installer during update', async () => {
     const currentInstallation = {
       bundleId: 'skills-owner-repo-demo',
