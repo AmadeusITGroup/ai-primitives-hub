@@ -306,7 +306,14 @@ describe('manifest-driven placement of a Copilot-layout bundle', () => {
     await seedPathRoutedPrompts();
 
     // `--lockfile` naming the old user lockfile keeps today's path: no migration.
-    const updated = await run(['update', '--target', 'kiro-ide', '--lockfile', resolveUserConfigPaths(env()).userLockfile, '--no-hub-sync', '-o', 'json']);
+    const args = ['update', '--target', 'kiro-ide', '--lockfile', resolveUserConfigPaths(env()).userLockfile, '--no-hub-sync', '-o', 'json'];
+    const refused = await run(args);
+
+    expect(refused.exitCode, refused.stdout).toBe(1);
+    expect(refused.stdout).toContain('already exists and is not recorded');
+    expect(await listFiles(kiroDir)).toEqual(['steering/keep.prompt.md', 'steering/x.md']);
+
+    const updated = await run([...args.slice(0, -2), '--force', ...args.slice(-2)]);
 
     expect(updated.exitCode, updated.stdout).toBe(0);
     expect(await listFiles(kiroDir)).toEqual(['steering/keep.prompt.md', 'steering/x.prompt.md']);

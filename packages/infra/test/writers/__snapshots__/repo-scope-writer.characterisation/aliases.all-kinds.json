@@ -46,7 +46,33 @@
       "chatmodes/x.chatmode.md": "agents/x.chatmode.md",
       "agents/x.agent.md": "agents/x.agent.md",
       "instructions/x.instructions.md": "instructions/x.instructions.md"
-    }
+    },
+    "rollbackSnapshots": [
+      {
+        "path": "/workspace/.github/skills/foo/SKILL.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/foo/references/ref.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/foo/scripts/run.sh",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/agents/x.chatmode.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/agents/x.agent.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/instructions/x.instructions.md",
+        "bytes": null
+      }
+    ]
   },
   "disk": {
     "/workspace/.github/agents/x.agent.md": "# Agent\n",

@@ -81,6 +81,70 @@ describe('RepositoryScopeWriter', () => {
     expect(await fs.exists(expected)).toBe(true);
   });
 
+  it('restores a previously existing prompt when a later repository write fails', async () => {
+    const firstPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    const secondPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'second.md');
+    class FailingFileSystem extends InMemoryFileSystem {
+      public override async writeFileBytes(filePath: string, bytes: Uint8Array): Promise<void> {
+        if (filePath === secondPath) {
+          throw new Error('injected write failure');
+        }
+        await super.writeFileBytes(filePath, bytes);
+      }
+    }
+    const fs = new FailingFileSystem();
+    fs.seed(firstPath, '# Original prompt\n');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(`id: rollback-test
+version: 1.0.0
+name: Rollback Test
+prompts:
+  - id: first
+    file: prompts/first.md
+    type: prompt
+  - id: second
+    file: prompts/second.md
+    type: prompt`)],
+      ['prompts/first.md', new TextEncoder().encode('# Replacement prompt\n')],
+      ['prompts/second.md', new TextEncoder().encode('# Failing prompt\n')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow('injected write failure');
+
+    expect(await fs.readFile(firstPath)).toBe('# Original prompt\n');
+    expect(await fs.exists(secondPath)).toBe(false);
+  });
+
+  it('does not remove an existing destination when snapshot capture fails', async () => {
+    const targetPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    class SnapshotFailureFileSystem extends InMemoryFileSystem {
+      public override async readFileBytes(filePath: string): Promise<Uint8Array> {
+        if (filePath === targetPath) {
+          throw new Error('injected snapshot failure');
+        }
+        return super.readFileBytes(filePath);
+      }
+    }
+    const fs = new SnapshotFailureFileSystem();
+    fs.seed(targetPath, '# Existing prompt\n');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(`id: snapshot-failure
+version: 1.0.0
+name: Snapshot Failure
+prompts:
+  - id: first
+    file: prompts/first.md
+    type: prompt`)],
+      ['prompts/first.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow('injected snapshot failure');
+
+    expect(await fs.readFile(targetPath)).toBe('# Existing prompt\n');
+  });
+
   it('writes canonical collection items to the repository target', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });

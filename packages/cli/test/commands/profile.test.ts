@@ -268,6 +268,23 @@ profiles:
     expect(currentEnvelope.data.active).toEqual({ hubId: 'test-hub', profileId: 'backend' });
   });
 
+  it('requires --force before profile activation replaces an unrecorded destination', async () => {
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+
+    const refused = await run(['profile', 'activate', 'backend', '--target', 'copilot', '-o', 'json']);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout).toContain('already exists and is not recorded');
+    expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
+
+    const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
+
+    expect(forced.exitCode, forced.stdout).toBe(0);
+    expect(await readFile(prompt, 'utf8')).toContain('Hello Prompt');
+  });
+
   it.skipIf(process.platform === 'win32')('activates a profile with the bundle\'s executable bits (#577)', async () => {
     const script = path.join(bundleDir, 'skills', 'demo', 'scripts', 'run.sh');
     await mkdir(path.dirname(script), { recursive: true });
@@ -648,13 +665,17 @@ profiles:
   });
 
   it('removes the bundles a failed activation installed when another required bundle is missing', async () => {
-    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '-o', 'json']);
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+
+    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
 
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
     expect(result.stdout).toContain('acme-org-sample-skills-other-bundle');
     // The bundle that did install is rolled back: its files and user record entry are gone.
-    await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
+    expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
     const record = await readInstallRecord<{ bundles?: object }>(userRecordPath(env())).catch(() => ({ bundles: {} }));
     expect(Object.keys(record.bundles ?? {})).not.toContain('acme-org-sample-skills-sample-skills');
     const current = await run(['profile', 'current', '-o', 'json']);
@@ -706,6 +727,25 @@ profiles:
       expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
     });
 
+    it('requires --force before profile install replaces an unrecorded destination', async () => {
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+
+      const refused = await run(['profile', 'install', 'organization-sample-developer', '--target', 'copilot', '-o', 'json']);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toContain('already exists and is not recorded');
+      expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
+
+      const forced = await run([
+        'profile', 'install', 'organization-sample-developer', '--target', 'copilot', '--force', '-o', 'json'
+      ]);
+
+      expect(forced.exitCode, forced.stdout).toBe(0);
+      expect(await readFile(prompt, 'utf8')).toContain('Hello Prompt');
+    });
+
     it('keeps the active profile active and reports bundles already installed at the pinned version', async () => {
       expect((await run(['profile', 'activate', 'organization-sample-developer', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
 
@@ -721,12 +761,16 @@ profiles:
     });
 
     it('removes what it installed when a required bundle is missing', async () => {
-      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '-o', 'json']);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
       expect(result.stdout).toContain('acme-org-sample-skills-other-bundle');
-      await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
+      expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
       expect(await recordedBundleIds()).toEqual([]);
     });
 

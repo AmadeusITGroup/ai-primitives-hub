@@ -102,6 +102,7 @@ import {
   finishRecordRun,
   formatOutput,
   inferTargetName,
+  installDestinationWritePolicy,
   loadInquirer,
   loadTargets,
   lockfilePathForTarget,
@@ -126,6 +127,7 @@ import {
   resolveEffectiveTarget,
   toCommandRecordError,
   tokensForRecordSource,
+  unrecordedDestinationWritePolicy,
   validateInputs,
   writerEnv,
 } from '../framework';
@@ -366,6 +368,8 @@ export interface InstallOptions {
    * failing. Off by default: an install is all-or-nothing.
    */
   skipUnsupported?: boolean;
+  /** Allow replacement of existing files not currently owned by an install record. */
+  force?: boolean;
 }
 
 /**
@@ -439,6 +443,7 @@ export class InstallCommand extends BaseInstallCommand {
         --scope <scope>         Installation scope (user or repository)
         --commit-mode <mode>    Commit mode for repository scope
         --skip-unsupported      Install the supported items and list the rest instead of failing
+        --force                 Allow replacing existing files not recorded as installed
         --verbose               Show detailed progress and error messages
         -o, --output <format>  Output format (text, json, yaml, ndjson)
 
@@ -460,6 +465,7 @@ export class InstallCommand extends BaseInstallCommand {
   public commitMode = Option.String('--commit-mode');
   public verbose = Option.Boolean('--verbose', false);
   public skipUnsupported = Option.Boolean('--skip-unsupported', false);
+  public force = Option.Boolean('--force', false);
   public allowTarget = Option.String('--allow-target');
   public bundle = Option.String({ required: false }); // Optional positional argument
 
@@ -484,7 +490,8 @@ export class InstallCommand extends BaseInstallCommand {
       scope: this.scope as 'user' | 'repository' | undefined,
       commitMode: this.commitMode as RepositoryCommitMode | undefined,
       verbose: this.verbose,
-      skipUnsupported: this.skipUnsupported
+      skipUnsupported: this.skipUnsupported,
+      force: this.force
     };
 
     const typedTarget = opts.target !== undefined && opts.target.length > 0;
@@ -1150,12 +1157,19 @@ async function performLocalInstall(
     }
     // Check the record files before the writer runs, so a RECORD.* error writes nothing.
     const prepared = await prepareRecordForTarget(ctx, effectiveTarget);
+    const conflictPolicy = prepared === undefined
+      ? unrecordedDestinationWritePolicy(manifest.id, manifest.version, opts.force === true)
+      : await installDestinationWritePolicy(prepared.service, prepared.locations, manifest.id, manifest.version, opts.force === true);
     const mcp = bundleMcpOf(manifest, ctx.env);
     await checkRepositoryInstallMcp(prepared, { bundleId: manifest.id, version: manifest.version, tool: effectiveTarget.type, mcp });
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
     const writer = writerFactory(effectiveTarget);
     const { installableFiles: targetFiles, result, skipped } = await writeBundleForInstall(
-      writer, effectiveTarget, files, manifest, { skipUnsupported: opts.skipUnsupported === true }
+      writer,
+      effectiveTarget,
+      files,
+      manifest,
+      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy }
     );
 
     const localSourceId = `local-${path.basename(opts.from as string)}`;
@@ -1275,6 +1289,7 @@ async function performLockfileInstall(
     target: effectiveTarget,
     ctx,
     verbose: opts.verbose ?? false,
+    force: opts.force === true,
     sourceAwareDependencyCache
   });
 
@@ -1439,7 +1454,14 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
       });
       const mcp = bundleMcpOf(manifest, ctx.env, source.type === 'github' ? source.url : undefined);
       await checkPlannedInstallMcp(service, item, target, ctx, manifest.version, mcp);
-      const { result } = await writeBundleSafely(writerFactory(target), target, files, manifest);
+      const conflictPolicy = await installDestinationWritePolicy(
+        service,
+        selection.locations,
+        bundleId,
+        manifest.version,
+        opts.force === true
+      );
+      const { result } = await writeBundleSafely(writerFactory(target), target, files, manifest, conflictPolicy);
       written = [...result.written];
       changes.push(await recordPlannedInstall(
         service, { ...item, sourceId: entry.sourceId, source, sourceType: source.type, hubId: item.source.hubId }, target, ctx, manifest.version, written, false,
@@ -1514,6 +1536,7 @@ async function replayOldFileOnly(
     target,
     ctx,
     verbose: opts.verbose ?? false,
+    force: opts.force === true,
     sourceAwareDependencyCache: fetch.cache
   });
   return { lockfile: lockPath, target: target.name, replayPlanned: bundleIds.length, replayed, failures };
@@ -1652,10 +1675,23 @@ async function performRemoteInstall(
     await checkRecordSourceHub(prepared, { ...recordSource, sourceId: installable.ref.sourceId }, hub);
     const mcp = bundleMcpOf(manifest, ctx.env, `https://github.com/${repoSlug}`);
     await checkRepositoryInstallMcp(prepared, { bundleId: lockKey, version: manifest.version, tool: effectiveTarget.type, mcp });
+    const conflictPolicy = prepared === undefined
+      ? unrecordedDestinationWritePolicy(lockKey, manifest.version, opts.force === true)
+      : await installDestinationWritePolicy(
+        prepared.service,
+        prepared.locations,
+        lockKey,
+        manifest.version,
+        opts.force === true
+      );
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
     const writer = writerFactory(effectiveTarget);
     const { installableFiles: targetFiles, result, skipped } = await writeBundleForInstall(
-      writer, effectiveTarget, files, manifest, { skipUnsupported: opts.skipUnsupported === true }
+      writer,
+      effectiveTarget,
+      files,
+      manifest,
+      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy }
     );
     // The old lockfile never kept a branch.
     const { branch: _branch, ...sourceDetails } = toLockfileSourceEntry(recordSource);
@@ -1780,6 +1816,7 @@ interface ReplayLockfileEntriesOptions {
   target: Target;
   ctx: Context;
   verbose: boolean;
+  force: boolean;
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache;
 }
 
@@ -1795,6 +1832,7 @@ async function replayLockfileEntries(
     target,
     ctx,
     verbose,
+    force,
     sourceAwareDependencyCache
   } = opts;
   const replayed: string[] = [];
@@ -1816,6 +1854,7 @@ async function replayLockfileEntries(
       target,
       ctx,
       verbose,
+      force,
       sourceAwareDependencyCache
     });
     if (result.success) {
@@ -1838,6 +1877,7 @@ interface ReplaySingleEntryOptions {
   target: Target;
   ctx: Context;
   verbose: boolean;
+  force: boolean;
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache;
 }
 
@@ -1854,6 +1894,7 @@ async function replaySingleEntry(
     target,
     ctx,
     verbose,
+    force,
     sourceAwareDependencyCache
   } = opts;
   const src = sources[entry.sourceId];
@@ -1875,7 +1916,7 @@ async function replaySingleEntry(
     if (files === null) {
       return handleFetchFailure(bundleId, src, verbose, ctx);
     }
-    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src);
+    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force);
     return { success: true, reason: '' };
   } catch (cause) {
     return handleInstallError(bundleId, cause, verbose, ctx);
@@ -1890,7 +1931,8 @@ async function validateAndWrite(
   target: Target,
   ctx: Context,
   verbose: boolean,
-  src: LockfileSourceEntry
+  src: LockfileSourceEntry,
+  force: boolean
 ): Promise<void> {
   const manifest = validateManifest(files, {
     expectedId: src.type === 'artifactory' ? undefined : bundleId,
@@ -1899,7 +1941,13 @@ async function validateAndWrite(
     // `{owner}-{repo}-{manifestId}` id; match it against the source repo.
     sourceRepoSlug: githubRepoSlugForSource(src)
   });
-  await writeBundleSafely(writer, target, files, manifest);
+  await writeBundleSafely(
+    writer,
+    target,
+    files,
+    manifest,
+    unrecordedDestinationWritePolicy(bundleId, manifest.version, force)
+  );
   if (verbose) {
     ctx.stdout.write(`[verbose] Successfully installed ${bundleId}\n`);
   }

@@ -855,7 +855,15 @@ profiles: []
     it('reports an entry whose tool is unknown as needing a reinstall', async () => {
       await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
       const record = await readRecordJson();
-      record.bundles['legacy-bar'] = { tools: { unknown: { ...record.bundles['local-foo'].tools.vscode, version: '0.5.0' } } };
+      record.bundles['legacy-bar'] = {
+        tools: {
+          unknown: {
+            ...record.bundles['local-foo'].tools.vscode,
+            version: '0.5.0',
+            files: []
+          }
+        }
+      };
       await writeRecord(workspace, record);
 
       const result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);

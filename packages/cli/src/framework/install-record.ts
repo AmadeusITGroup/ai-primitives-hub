@@ -45,6 +45,8 @@ import {
   expandPath,
   IMPORTED_USER_LOCKFILE_FIELD,
   type InstallationScope,
+  type InstallDestinationOwner,
+  type InstallDestinationWritePolicy,
   isRecordError,
   matchKindRoute,
   type RecordedMcpServer,
@@ -103,6 +105,8 @@ export const writerEnv = (env: Record<string, string | undefined>, scope: Instal
 export interface PreparedRepositoryRecord {
   /** The file the install is recorded in, from the commit mode. */
   location: RecordLocation;
+  /** All record files at this level, used to determine current file ownership. */
+  locations: readonly RecordLocation[];
   service: InstallRecordService;
   /** Workspace root the writer installs into (where merged MCP config files sit). */
   workspaceRoot: string;
@@ -113,6 +117,70 @@ export interface PreparedRepositoryRecord {
   /** Layout layers, built-in first, for the tool's MCP file; the built-in layout alone when absent. */
   layers?: TargetLayoutsConfig[];
 }
+
+/**
+ * Ownership policy from the files already listed by this install level's records.
+ * @param service
+ * @param locations
+ * @param bundleId
+ * @param version
+ * @param force
+ * @param releasedOwners
+ */
+export const installDestinationWritePolicy = async (
+  service: PreparedRepositoryRecord['service'],
+  locations: readonly RecordLocation[],
+  bundleId: string,
+  version: string,
+  force = false,
+  releasedOwners: readonly InstallDestinationOwner[] = []
+): Promise<InstallDestinationWritePolicy> => {
+  const owners = await installDestinationOwners(service, locations);
+  return {
+    bundleId,
+    bundleIdentity: recordIdentityOf(bundleId, version),
+    force,
+    owners,
+    releasedOwners
+  };
+};
+
+/**
+ * Current file owners at a record level, with paths resolved against their record root.
+ * @param service
+ * @param locations
+ */
+export const installDestinationOwners = async (
+  service: PreparedRepositoryRecord['service'],
+  locations: readonly RecordLocation[]
+): Promise<InstallDestinationOwner[]> => {
+  const entries = await service.listToolEntries(locations);
+  return entries.flatMap(({ location, bundleId: ownerBundleId, entry }) =>
+    entry.files.map((file) => ({
+      path: path.resolve(location.root, ...file.path.split('/')),
+      bundleId: ownerBundleId,
+      identity: recordIdentityOf(ownerBundleId, entry.version),
+      checksum: file.checksum
+    }))
+  );
+};
+
+/**
+ * Policy for a write with no prepared install record; existing paths are unrecorded.
+ * @param bundleId
+ * @param version
+ * @param force
+ */
+export const unrecordedDestinationWritePolicy = (
+  bundleId: string,
+  version: string,
+  force = false
+): InstallDestinationWritePolicy => ({
+  bundleId,
+  bundleIdentity: recordIdentityOf(bundleId, version),
+  force,
+  owners: []
+});
 
 /**
  * The text lines of a migration report, printed before the `Record:` line.
@@ -461,6 +529,7 @@ export const prepareRepositoryRecord = async (
     }
     return {
       location: records.location,
+      locations: records.locations,
       service: records.service,
       workspaceRoot: records.workspaceRoot,
       exclusion: records.exclusion,
@@ -508,7 +577,14 @@ export const prepareUserRecord = async (
     }
     const migration = await migrateLevel({ store, fs, targets: [location], env: ctx.env });
     await store.load(location);
-    return { location, service, workspaceRoot: home, layers: await loadLayoutLayers(ctx), ...(migration === undefined ? {} : { migration }) };
+    return {
+      location,
+      locations: [location],
+      service,
+      workspaceRoot: home,
+      layers: await loadLayoutLayers(ctx),
+      ...(migration === undefined ? {} : { migration })
+    };
   } catch (error) {
     throw isRecordError(error) ? toInstallRecordError(error) : error;
   }

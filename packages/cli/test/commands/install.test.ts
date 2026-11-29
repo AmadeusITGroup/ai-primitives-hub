@@ -193,6 +193,22 @@ describe('install command (local --from mode)', () => {
       const key = `${bundleId}:${version}:${manifestVersion}`;
       if (!archives.has(key)) {
         const files = createLegacyReleaseArchive({ id: parseBundleId(bundleId, 'owner/repo').name, version: manifestVersion });
+        if (bundleId !== catalogId) {
+          const promptPath = `prompts/${bundleId}.prompt.md`;
+          const manifestBytes = files.get('deployment-manifest.yml');
+          const promptBytes = files.get('prompts/hello.prompt.md');
+          if (manifestBytes === undefined || promptBytes === undefined) {
+            throw new Error(`Missing prompt fixture for ${bundleId}`);
+          }
+          files.set(
+            'deployment-manifest.yml',
+            new TextEncoder().encode(new TextDecoder().decode(manifestBytes)
+              .replaceAll('prompts/hello.prompt.md', promptPath)
+              .replace('id: hello', `id: ${bundleId}`))
+          );
+          files.delete('prompts/hello.prompt.md');
+          files.set(promptPath, promptBytes);
+        }
         archives.set(key, buildZip([...[...files].map(([filePath, bytes]) => ({ path: filePath, bytes })), ...extraEntries]));
       }
       return archives.get(key)!;
@@ -1193,7 +1209,6 @@ agents:
       await chmod(path.join(execBundleDir, 'skills', 'demo', 'scripts', 'run.sh'), 0o755);
       const lockfilePath = await installFrom();
       const installedScript = path.join(targetDir, 'skills', 'demo', 'scripts', 'run.sh');
-      await rm(installedScript);
 
       const replay = await run(['install', '--lockfile', lockfilePath, '--target', 'copilot', '-o', 'json']);
 
@@ -1235,6 +1250,61 @@ agents:
       expect(result.exitCode, result.stdout).toBe(0);
       expect(parseJson<{ lockfile: string }>(result.stdout).data.lockfile).toBe(recordPath());
       expect(Object.keys((await readRecord(workspace)).bundles['local-foo'].tools).toSorted()).toEqual(['kiro', 'vscode']);
+    });
+
+    it('refuses to overwrite an existing prompt not owned by an install record', async () => {
+      const personalPrompt = vscodePrompt();
+      await mkdir(path.dirname(personalPrompt), { recursive: true });
+      await writeFile(personalPrompt, '# My own prompt\n');
+
+      const result = await installTo('repo-vscode');
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('BUNDLE.DESTINATION_CONFLICT');
+      expect(await readFile(personalPrompt, 'utf8')).toBe('# My own prompt\n');
+      await expect(readFile(recordPath(), 'utf8')).rejects.toThrow();
+    });
+
+    it('allows --force to replace an unrecorded prompt', async () => {
+      const personalPrompt = vscodePrompt();
+      await mkdir(path.dirname(personalPrompt), { recursive: true });
+      await writeFile(personalPrompt, '# My own prompt\n');
+
+      const result = await run([
+        'install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--force', '-o', 'json'
+      ]);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(await readFile(personalPrompt, 'utf8')).toContain('Hello Prompt');
+      expect((await readRecord(workspace)).bundles['local-foo'].tools.vscode.files).toHaveLength(1);
+    });
+
+    it('does not let --force take a prompt owned by another bundle', async () => {
+      const first = await installTo('repo-vscode');
+      expect(first.exitCode, first.stdout).toBe(0);
+      const otherBundleDir = path.join(workspace, 'other-bundle');
+      await writeReleaseArchive(otherBundleDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+
+      const result = await run([
+        'install', 'other-bundle', '--from', otherBundleDir, '--target', 'repo-vscode', '--force', '-o', 'json'
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('BUNDLE.DESTINATION_CONFLICT');
+      expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
+      expect(Object.keys((await readRecord(workspace)).bundles).toSorted()).toEqual(['local-foo']);
+    });
+
+    it('refuses to replace a managed prompt after local modification', async () => {
+      const first = await installTo('repo-vscode');
+      expect(first.exitCode, first.stdout).toBe(0);
+      await writeFile(vscodePrompt(), '# Locally changed prompt\n');
+
+      const result = await installTo('repo-vscode');
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('BUNDLE.DESTINATION_CONFLICT');
+      expect(await readFile(vscodePrompt(), 'utf8')).toBe('# Locally changed prompt\n');
     });
 
     it.each(['json', 'text'])('migrates prompt-registry.lock.json into the new record before the install (-o %s)', async (output) => {
@@ -1440,7 +1510,16 @@ agents:
       await addRepositoryTargets(run, workspace, [['repo-vscode', 'vscode'], ['repo-kiro', 'kiro']], { bundleDir });
       // A migrated entry the replay cannot restore.
       const record = await readReplayRecord();
-      record.bundles['legacy-bar'] = { tools: { unknown: { ...record.bundles['local-foo'].tools.vscode, version: '0.5.0', needsReinstall: true } } };
+      record.bundles['legacy-bar'] = {
+        tools: {
+          unknown: {
+            ...record.bundles['local-foo'].tools.vscode,
+            version: '0.5.0',
+            needsReinstall: true,
+            files: []
+          }
+        }
+      };
       await writeRecord(workspace, record);
       await rm(path.join(workspace, '.github'), { recursive: true, force: true });
       await rm(path.join(workspace, '.kiro'), { recursive: true, force: true });

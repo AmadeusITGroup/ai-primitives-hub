@@ -55,7 +55,49 @@
       "skills/foo/SKILL.md": "skills/foo/SKILL.md",
       "skills/foo/references/ref.md": "skills/foo/references/ref.md",
       "skills/foo/scripts/run.sh": "skills/foo/scripts/run.sh"
-    }
+    },
+    "rollbackSnapshots": [
+      {
+        "path": "/workspace/.github/prompts/x.prompt.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/agents/x.agent.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/agents/x.chatmode.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/instructions/x.instructions.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/hooks/x.json",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/plugins/bar/plugin.json",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/plugins/bar/skills/s/SKILL.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/foo/SKILL.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/foo/references/ref.md",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/foo/scripts/run.sh",
+        "bytes": null
+      }
+    ]
   },
   "disk": {
     "/workspace/.github/agents/x.agent.md": "# Agent\n",

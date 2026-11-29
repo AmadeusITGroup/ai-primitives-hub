@@ -9,6 +9,7 @@
  */
 import type {
   ExtractedFiles,
+  InstallDestinationWritePolicy,
   Target,
   TargetWriter,
   TargetWriteResult,
@@ -27,6 +28,7 @@ import {
   type BundleTargetWrite,
   isInstallableItem,
   manifestPlacementItems,
+  TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
 } from './target-write';
@@ -60,6 +62,8 @@ export interface WriteBundleForInstallOptions {
    * of rejecting the bundle. Defaults to `false` (all-or-nothing).
    */
   skipUnsupported?: boolean;
+  /** Existing-file ownership policy, when the caller has install records. */
+  conflictPolicy?: InstallDestinationWritePolicy;
 }
 
 /** A writer result plus every bundle path skipped by preflight or write. */
@@ -98,7 +102,10 @@ export async function writeBundleForInstall(
   options: WriteBundleForInstallOptions = {}
 ): Promise<BundleInstallWrite> {
   if (options.skipUnsupported !== true) {
-    return { ...(await writeBundleSafely(writer, target, files, manifest)), skipped: [] };
+    return {
+      ...(await writeBundleSafely(writer, target, files, manifest, options.conflictPolicy)),
+      skipped: []
+    };
   }
 
   const installableFiles = getInstallableBundleFiles(files, manifest);
@@ -106,8 +113,8 @@ export async function writeBundleForInstall(
     ? manifestPlacementItems(manifest).filter((item) => isInstallableItem(item, installableFiles))
     : [];
   const { result, skippedPaths } = writer instanceof FileTreeTargetWriter && items.length > 0
-    ? await writeItemsSkipping(writer, target, installableFiles, items)
-    : await writeSkipping(writer, target, installableFiles);
+    ? await writeItemsSkipping(writer, target, installableFiles, items, options.conflictPolicy)
+    : await writeSkipping(writer, target, installableFiles, options.conflictPolicy);
 
   const skipped = [...new Set(skippedPaths)].toSorted();
   const skippedSet = new Set(skipped);
@@ -131,19 +138,26 @@ export async function writeBundleForInstall(
  * @param writer Target writer.
  * @param target Target configuration.
  * @param installableFiles Installable bundle files.
+ * @param conflictPolicy
  * @returns The writer result and every skipped bundle path.
  * @throws {TargetWriteRejectedError} When nothing can be written.
  */
 async function writeSkipping(
   writer: TargetWriter,
   target: Target,
-  installableFiles: ExtractedFiles
+  installableFiles: ExtractedFiles,
+  conflictPolicy?: InstallDestinationWritePolicy
 ): Promise<SkippingWrite> {
-  const plan = writer.preflight === undefined ? undefined : await writer.preflight(target, installableFiles);
+  const plan = writer.preflight === undefined
+    ? undefined
+    : await writer.preflight(target, installableFiles, conflictPolicy);
+  if ((plan?.conflicts?.length ?? 0) > 0) {
+    throw new TargetWriteConflictError(plan?.conflicts ?? []);
+  }
   if (plan !== undefined && plan.skipped.length > 0 && plan.writable.length === 0) {
     throw new TargetWriteRejectedError(plan.skipped);
   }
-  const result = await writer.write(target, installableFiles);
+  const result = await writer.write(target, installableFiles, conflictPolicy);
   const skippedPaths = [...(plan?.skipped ?? []), ...result.skipped];
   if (result.written.length === 0 && skippedPaths.length > 0) {
     throw new TargetWriteRejectedError(skippedPaths);
@@ -160,6 +174,7 @@ async function writeSkipping(
  * @param target Target configuration.
  * @param installableFiles Installable bundle files.
  * @param items Installable placement items.
+ * @param conflictPolicy
  * @returns The merged writer result and every skipped bundle path.
  * @throws {TargetWriteRejectedError} When nothing can be written.
  */
@@ -167,9 +182,13 @@ async function writeItemsSkipping(
   writer: FileTreeTargetWriter,
   target: Target,
   installableFiles: ExtractedFiles,
-  items: readonly ManifestPlacementItem[]
+  items: readonly ManifestPlacementItem[],
+  conflictPolicy?: InstallDestinationWritePolicy
 ): Promise<SkippingWrite> {
-  const itemPlan = await writer.preflightManifestItems(target, installableFiles, items);
+  const itemPlan = await writer.preflightManifestItems(target, installableFiles, items, conflictPolicy);
+  if ((itemPlan.conflicts?.length ?? 0) > 0) {
+    throw new TargetWriteConflictError(itemPlan.conflicts ?? []);
+  }
   const covered = new Set(itemPlan.writable);
   const skippedFiles = new Set(itemPlan.skipped);
   const skippedItems = items.filter((item) => skippedFiles.has(item.file));
@@ -185,17 +204,20 @@ async function writeItemsSkipping(
   });
   const rest: ExtractedFiles = new Map([...installableFiles]
     .filter(([bundlePath]) => !covered.has(bundlePath) && !belongsToSkippedItem(bundlePath)));
-  const restPlan = await writer.preflight(target, rest);
+  const restPlan = await writer.preflight(target, rest, conflictPolicy);
+  if ((restPlan.conflicts?.length ?? 0) > 0) {
+    throw new TargetWriteConflictError(restPlan.conflicts ?? []);
+  }
   if (covered.size + restPlan.writable.length === 0) {
     throw new TargetWriteRejectedError([...itemPlan.skipped, ...restPlan.skipped]);
   }
 
-  const itemResult = await writer.writeManifestItems(target, installableFiles, items);
+  const itemResult = await writer.writeManifestItems(target, installableFiles, items, conflictPolicy);
   let restResult: TargetWriteResult;
   try {
-    restResult = await writer.write(target, rest);
+    restResult = await writer.write(target, rest, conflictPolicy);
   } catch (cause) {
-    await writer.rollback(target, itemResult.written);
+    await writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots);
     throw cause;
   }
   return {
@@ -203,7 +225,8 @@ async function writeItemsSkipping(
       written: [...itemResult.written, ...restResult.written],
       skipped: [...itemResult.skipped, ...restResult.skipped],
       writtenBundlePaths: [...(itemResult.writtenBundlePaths ?? []), ...(restResult.writtenBundlePaths ?? [])],
-      installedPaths: itemResult.installedPaths ?? {}
+      installedPaths: itemResult.installedPaths ?? {},
+      rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])]
     },
     skippedPaths: [...itemPlan.skipped, ...restPlan.skipped, ...itemResult.skipped, ...restResult.skipped]
   };
