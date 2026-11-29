@@ -292,6 +292,11 @@ and their collections validated. See [Collection Governance (CLI)](../author-gui
 | `promptRegistry.enableAutoUpdate` | Enable Auto-Update | Enable automatic updates for a bundle |
 | `promptRegistry.disableAutoUpdate` | Disable Auto-Update | Disable automatic updates for a bundle |
 
+When a bundle is installed in multiple scopes, update and uninstall actions
+prompt for the installation to change. Marketplace version-specific installs
+reuse the existing scope, prompting for a choice when there are multiple
+installations.
+
 ## Index & Search
 
 | Command | Title | Description |

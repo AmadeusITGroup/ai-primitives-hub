@@ -102,7 +102,22 @@ describe('detectBundleUpdates', () => {
     });
 
     await expect(detectBundleUpdates(ports)).resolves.toEqual([
-      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0' }
+      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'user' }
+    ]);
+  });
+
+  it('keeps the scope of each duplicate installation in update results', async () => {
+    const ports = makePorts({
+      getInstalledBundles: async () => [
+        makeInstalled({ scope: 'user' }),
+        makeInstalled({ scope: 'repository' })
+      ],
+      getBundleDetails: async () => makeBundle({ version: '2.0.0' })
+    });
+
+    await expect(detectBundleUpdates(ports)).resolves.toEqual([
+      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'user' },
+      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'repository' }
     ]);
   });
 
@@ -122,7 +137,7 @@ describe('detectBundleUpdates', () => {
     });
 
     await expect(detectBundleUpdates(ports)).resolves.toEqual([
-      { bundleId: 'owner-repo-v1.0.0', currentVersion: '1.0.0', latestVersion: '2.0.0' }
+      { bundleId: 'owner-repo-v1.0.0', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'user' }
     ]);
   });
 
@@ -184,7 +199,7 @@ describe('detectBundleUpdates', () => {
 
     const updates = await detectBundleUpdates(ports);
 
-    expect(updates).toEqual([{ bundleId: 'good-bundle', currentVersion: '1.0.0', latestVersion: '2.0.0' }]);
+    expect(updates).toEqual([{ bundleId: 'good-bundle', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'user' }]);
   });
 
   it('emits info log events at the start and end of the check', async () => {
@@ -204,7 +219,7 @@ describe('detectBundleUpdates', () => {
     });
 
     await expect(detectBundleUpdates(ports)).resolves.toEqual([
-      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0' }
+      { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'user' }
     ]);
   });
 });

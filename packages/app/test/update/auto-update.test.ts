@@ -125,6 +125,37 @@ describe('AutoUpdateCore.autoUpdateBundle', () => {
     expect(notifier.failures).toEqual([]);
   });
 
+  it('updates and verifies only the requested installation scope', async () => {
+    let installed = [
+      makeInstalledBundle({ scope: 'user' }),
+      makeInstalledBundle({ scope: 'repository' })
+    ];
+    const updatedScopes: (string | undefined)[] = [];
+    const bundleOps: BundleOperations = {
+      updateBundle: async (_bundleId, version, scope) => {
+        updatedScopes.push(scope);
+        installed = installed.map((bundle) => bundle.scope === scope ? { ...bundle, version: version ?? bundle.version } : bundle);
+      },
+      listInstalledBundles: async () => installed,
+      getBundleDetails: async () => makeBundle()
+    };
+    const sourceOps: SourceOperations = { listSources: async () => [], syncSource: async () => {} };
+    const core = new AutoUpdateCore({ bundleOps, sourceOps, notifier, preferences });
+
+    await core.autoUpdateBundle({
+      bundleId: 'bundle-1',
+      targetVersion: '2.0.0',
+      showProgress: false,
+      scope: 'repository'
+    });
+
+    expect(updatedScopes).toEqual(['repository']);
+    expect(installed.map(({ scope, version }) => ({ scope, version }))).toEqual([
+      { scope: 'user', version: '1.0.0' },
+      { scope: 'repository', version: '2.0.0' }
+    ]);
+  });
+
   it('rolls back and reports failure when the update fails to verify', async () => {
     const bundleOps: BundleOperations = {
       updateBundle: async () => {},
@@ -177,9 +208,16 @@ describe('AutoUpdateCore.autoUpdateBundle', () => {
 
     const first = core.autoUpdateBundle({ bundleId: 'bundle-1', targetVersion: '2.0.0', showProgress: false });
     expect(core.isUpdateInProgress('bundle-1')).toBe(true);
+    expect(core.isUpdateInProgress('bundle-1', 'repository')).toBe(true);
 
     await expect(core.autoUpdateBundle({ bundleId: 'bundle-1', targetVersion: '2.0.0', showProgress: false }))
       .rejects.toThrow('already in progress');
+    await expect(core.autoUpdateBundle({
+      bundleId: 'bundle-1',
+      targetVersion: '2.0.0',
+      showProgress: false,
+      scope: 'repository'
+    })).rejects.toThrow('already in progress');
 
     resolveUpdate();
     await first.catch(() => {});
@@ -286,6 +324,35 @@ describe('AutoUpdateCore.autoUpdateBundles', () => {
 
     expect(updatedIds).toEqual(['bundle-1']);
     expect(notifier.batchSummaries).toEqual([{ successful: ['bundle-1'], failed: [] }]);
+  });
+
+  it('forwards the installation scope from batch update results', async () => {
+    const notifier = new FakeNotifier();
+    const preferences = new FakePreferenceStore();
+    const updatedScopes: (string | undefined)[] = [];
+    const bundleOps: BundleOperations = {
+      updateBundle: async (_bundleId, _version, scope) => {
+        updatedScopes.push(scope);
+      },
+      listInstalledBundles: async () => [makeInstalledBundle({ scope: 'repository', version: '2.0.0' })],
+      getBundleDetails: async () => makeBundle()
+    };
+    const sourceOps: SourceOperations = { listSources: async () => [], syncSource: async () => {} };
+    const core = new AutoUpdateCore({ bundleOps, sourceOps, notifier, preferences });
+
+    await core.autoUpdateBundles([
+      {
+        bundleId: 'bundle-1',
+        currentVersion: '1.0.0',
+        latestVersion: '2.0.0',
+        scope: 'repository',
+        releaseDate: '',
+        downloadUrl: '',
+        autoUpdateEnabled: true
+      }
+    ]);
+
+    expect(updatedScopes).toEqual(['repository']);
   });
 
   it('rejects a non-array argument', async () => {

@@ -7,6 +7,7 @@ import {
   areAllFilesMissing,
 } from '@ai-primitives-hub/app';
 import {
+  type InstallationScope,
   isRecordError,
   type RecordLocation,
   UNKNOWN_TOOL_NAME,
@@ -112,9 +113,10 @@ export class BundleCommands {
   /**
    * Uninstall a bundle
    * @param bundleId
+   * @param scope
    */
-  public async uninstallBundle(bundleId?: string): Promise<void> {
-    return await this.installationCommands.uninstallBundle(bundleId);
+  public async uninstallBundle(bundleId?: string, scope?: InstallationScope): Promise<void> {
+    return await this.installationCommands.uninstallBundle(bundleId, scope);
   }
 
   // ===== Update Commands =====
@@ -122,20 +124,22 @@ export class BundleCommands {
   /**
    * Update a bundle
    * @param bundleId
+   * @param scope
    */
-  public async updateBundle(bundleId?: string): Promise<void> {
+  public async updateBundle(bundleId?: string, scope?: InstallationScope): Promise<void> {
     if (!bundleId) {
       return await this.updateCommands.checkAllUpdates();
     }
-    await this.updateCommands.updateBundle(bundleId);
+    await this.updateCommands.updateBundle(bundleId, scope);
   }
 
   /**
    * Check for updates on a single bundle and show update dialog
    * @param bundleId
+   * @param scope
    */
-  public async checkSingleBundleUpdate(bundleId: string): Promise<void> {
-    return await this.updateCommands.checkSingleBundleUpdate(bundleId);
+  public async checkSingleBundleUpdate(bundleId: string, scope?: InstallationScope): Promise<void> {
+    return await this.updateCommands.checkSingleBundleUpdate(bundleId, scope);
   }
 
   /**

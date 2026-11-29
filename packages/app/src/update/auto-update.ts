@@ -13,6 +13,7 @@
  */
 import type {
   BundleOperations,
+  InstallationScope,
   LogEvent,
   OnLogEvent,
   SourceOperations,
@@ -28,6 +29,7 @@ export interface AutoUpdateOptions {
   bundleId: string;
   targetVersion: string;
   showProgress: boolean;
+  scope?: InstallationScope;
 }
 
 export interface AutoUpdateCoreOptions {
@@ -60,31 +62,44 @@ export class AutoUpdateCore {
     }
   }
 
-  private ensureUpdateNotInProgress(bundleId: string): void {
-    if (this.isUpdateInProgress(bundleId)) {
+  private updateKey(bundleId: string, scope?: InstallationScope): string {
+    return `${bundleId}\u0000${scope ?? ''}`;
+  }
+
+  private ensureUpdateNotInProgress(bundleId: string, scope?: InstallationScope): void {
+    if (this.isUpdateInProgress(bundleId, scope)) {
       this.log('warn', `Update already in progress for bundle '${bundleId}'`);
       throw new Error(`Update already in progress for bundle '${bundleId}'`);
     }
   }
 
-  private async captureCurrentVersion(bundleId: string): Promise<string | null> {
+  private async captureCurrentVersion(bundleId: string, scope?: InstallationScope): Promise<string | null> {
     const installedBefore = await this.opts.bundleOps.listInstalledBundles();
-    return installedBefore.find((b) => b.bundleId === bundleId)?.version ?? null;
+    const matches = installedBefore.filter((bundle) => bundle.bundleId === bundleId && (!scope || bundle.scope === scope));
+    if (!scope && matches.length > 1) {
+      throw new Error(`Multiple installations found for bundle '${bundleId}'; specify a scope to update it`);
+    }
+    return matches[0]?.version ?? null;
   }
 
-  private async performUpdateWithVerification(bundleId: string, targetVersion: string): Promise<void> {
+  private async performUpdateWithVerification(bundleId: string, targetVersion: string, scope?: InstallationScope): Promise<void> {
     await this.syncSourceForBundle(bundleId);
-    await this.opts.bundleOps.updateBundle(bundleId, targetVersion);
+    await this.opts.bundleOps.updateBundle(bundleId, targetVersion, scope);
 
-    if (!await this.verifyUpdate(bundleId, targetVersion)) {
+    if (!await this.verifyUpdate(bundleId, targetVersion, scope)) {
       throw new Error('Update verification failed');
     }
   }
 
-  private async handleUpdateFailure(bundleId: string, errorMsg: string, previousVersion: string | null): Promise<void> {
+  private async handleUpdateFailure(
+    bundleId: string,
+    errorMsg: string,
+    previousVersion: string | null,
+    scope?: InstallationScope
+  ): Promise<void> {
     if (previousVersion) {
       try {
-        await this.performRollback(bundleId, previousVersion);
+        await this.performRollback(bundleId, previousVersion, scope);
         await this.opts.notifier.showUpdateFailure(bundleId, `${errorMsg}. Rolled back to version ${previousVersion}.`);
       } catch (rollbackError) {
         const rollbackErrorObj = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
@@ -96,18 +111,18 @@ export class AutoUpdateCore {
     }
   }
 
-  private async performRollback(bundleId: string, previousVersion: string): Promise<void> {
+  private async performRollback(bundleId: string, previousVersion: string, scope?: InstallationScope): Promise<void> {
     this.log('info', `Attempting rollback to version ${previousVersion}`);
-    await this.opts.bundleOps.updateBundle(bundleId, previousVersion);
+    await this.opts.bundleOps.updateBundle(bundleId, previousVersion, scope);
 
-    if (!await this.verifyUpdate(bundleId, previousVersion)) {
+    if (!await this.verifyUpdate(bundleId, previousVersion, scope)) {
       throw new Error('Rollback verification failed');
     }
   }
 
-  private async verifyUpdate(bundleId: string, expectedVersion: string): Promise<boolean> {
+  private async verifyUpdate(bundleId: string, expectedVersion: string, scope?: InstallationScope): Promise<boolean> {
     const updatedBundles = await this.opts.bundleOps.listInstalledBundles();
-    const bundle = updatedBundles.find((b) => b.bundleId === bundleId);
+    const bundle = updatedBundles.find((installed) => installed.bundleId === bundleId && (!scope || installed.scope === scope));
     return bundle?.version === expectedVersion;
   }
 
@@ -154,17 +169,18 @@ export class AutoUpdateCore {
   public async autoUpdateBundle(options: AutoUpdateOptions): Promise<void> {
     this.validateUpdateOptions(options);
 
-    const { bundleId, targetVersion } = options;
+    const { bundleId, targetVersion, scope } = options;
 
-    this.ensureUpdateNotInProgress(bundleId);
-    this.activeUpdates.add(bundleId);
-
-    const previousVersion = await this.captureCurrentVersion(bundleId);
+    this.ensureUpdateNotInProgress(bundleId, scope);
+    const updateKey = this.updateKey(bundleId, scope);
+    this.activeUpdates.add(updateKey);
+    let previousVersion: string | null = null;
 
     try {
+      previousVersion = await this.captureCurrentVersion(bundleId, scope);
       this.log('info', `Starting auto-update for bundle '${bundleId}' to version ${targetVersion}`);
 
-      await this.performUpdateWithVerification(bundleId, targetVersion);
+      await this.performUpdateWithVerification(bundleId, targetVersion, scope);
       await this.opts.notifier.showAutoUpdateComplete(bundleId, previousVersion ?? 'unknown', targetVersion);
 
       this.log('info', `Auto-update completed successfully for bundle '${bundleId}'`);
@@ -172,10 +188,10 @@ export class AutoUpdateCore {
       const errorObj = error instanceof Error ? error : new Error(String(error));
       this.log('error', `Auto-update failed for bundle '${bundleId}'`, errorObj);
 
-      await this.handleUpdateFailure(bundleId, errorObj.message, previousVersion);
+      await this.handleUpdateFailure(bundleId, errorObj.message, previousVersion, scope);
       throw errorObj;
     } finally {
-      this.activeUpdates.delete(bundleId);
+      this.activeUpdates.delete(updateKey);
     }
   }
 
@@ -216,7 +232,8 @@ export class AutoUpdateCore {
           this.autoUpdateBundle({
             bundleId: update.bundleId,
             targetVersion: update.latestVersion,
-            showProgress: false
+            showProgress: false,
+            scope: update.scope
           }))
       );
 
@@ -273,8 +290,13 @@ export class AutoUpdateCore {
   /**
    * Check if an update is currently in progress for a bundle.
    * @param bundleId
+   * @param scope
    */
-  public isUpdateInProgress(bundleId: string): boolean {
-    return this.activeUpdates.has(bundleId);
+  public isUpdateInProgress(bundleId: string, scope?: InstallationScope): boolean {
+    if (scope) {
+      return this.activeUpdates.has(this.updateKey(bundleId))
+        || this.activeUpdates.has(this.updateKey(bundleId, scope));
+    }
+    return [...this.activeUpdates].some((key) => key.startsWith(`${bundleId}\u0000`));
   }
 }

@@ -730,7 +730,7 @@ export class RegistryManager {
           this.logger.debug(`Bundle '${installedBundle.bundleId}' is already at latest version ${latestBundle.version}`);
         } else {
           this.logger.info(`Auto-updating bundle '${installedBundle.bundleId}' from v${installedBundle.version} to v${latestBundle.version}`);
-          await this.updateBundle(installedBundle.bundleId, latestBundle.version);
+          await this.updateBundle(installedBundle.bundleId, latestBundle.version, installedBundle.scope);
           results.succeeded.push(installedBundle.bundleId);
           this.logger.info(`Successfully auto-updated bundle '${installedBundle.bundleId}'`);
         }
@@ -1678,12 +1678,22 @@ export class RegistryManager {
    * @param scope
    * @param silent
    */
-  public async uninstallBundle(bundleId: string, scope: InstallationScope = 'user', silent = false): Promise<void> {
+  public async uninstallBundle(bundleId: string, scope?: InstallationScope, silent = false): Promise<void> {
+    let targetScope: InstallationScope = scope ?? 'user';
+    if (!scope) {
+      const matches = (await this.listInstalledBundles()).filter((bundle) => bundle.bundleId === bundleId);
+      const scopes = [...new Set(matches.map((bundle) => bundle.scope))];
+      if (scopes.length > 1) {
+        throw new Error(`Multiple installations found for bundle '${bundleId}' in scopes: ${scopes.join(', ')}; specify a scope to uninstall it`);
+      }
+      targetScope = scopes[0] ?? targetScope;
+    }
+
     // Migrate first, then refuse entries only another tool holds, before anything touches disk.
-    await this.prepareWrite(bundleId, scope, 'uninstall');
+    await this.prepareWrite(bundleId, targetScope, 'uninstall');
     const installed = await uninstallInstalledBundle(
       bundleId,
-      scope,
+      targetScope,
       {
         getInstalledBundle: (id, s) => this.getStoredOrUserBundle(id, s, true),
         getRepositoryInstalledBundles: async () => {
@@ -1772,10 +1782,14 @@ export class RegistryManager {
    * Update a bundle
    * @param bundleId
    * @param version
+   * @param scope
    */
-  public async updateBundle(bundleId: string, version?: string): Promise<void> {
+  public async updateBundle(bundleId: string, version?: string, scope?: InstallationScope): Promise<void> {
     // Guard the item updateRegistryBundle picks (storage first), so a user-scope install with the same id is never refused.
-    const target = (await this.listInstalledBundles()).find((bundle) => bundle.bundleId === bundleId);
+    const matches = (await this.listInstalledBundles()).filter((bundle) =>
+      bundle.bundleId === bundleId && (!scope || bundle.scope === scope)
+    );
+    const target = matches.length === 1 ? matches[0] : undefined;
     if (target) {
       await this.prepareWrite(bundleId, target.scope, 'update');
     }
@@ -1800,9 +1814,10 @@ export class RegistryManager {
         updateInstalledBundle: (current, bundle, buffer, sourceType) =>
           this.installer.update(current as InstalledBundle, bundle, buffer, sourceType),
         recordInstallation: (installation) => this.recordStoredInstallation(installation as InstalledBundle),
-        removeInstallation: (id, scope) => this.storage.removeInstallation(id, scope)
+        removeInstallation: (id, installationScope) => this.storage.removeInstallation(id, installationScope)
       },
-      (event) => this.forwardLogEvent(event)
+      (event) => this.forwardLogEvent(event),
+      scope
     ) as InstalledBundle;
 
     this._onBundleUpdated.fire(updated);

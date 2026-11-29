@@ -3,6 +3,9 @@
  * Caches update check results to avoid excessive API calls
  */
 
+import type {
+  InstallationScope,
+} from '@ai-primitives-hub/core';
 import * as vscode from 'vscode';
 
 /**
@@ -12,6 +15,7 @@ export interface UpdateCheckResult {
   bundleId: string;
   currentVersion: string;
   latestVersion: string;
+  scope?: InstallationScope;
   releaseNotes?: string;
   releaseDate: string;
   downloadUrl: string;
