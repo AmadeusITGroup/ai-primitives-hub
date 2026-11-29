@@ -12,9 +12,11 @@ import {
 import * as path from 'node:path';
 import {
   compareCodeUnits,
+  describeRecordError,
   FORBIDDEN_KEYS,
   type InstallRecord,
   isJsonObject,
+  isRecordError,
   otherRepositoryLocation,
   type RecordChange,
   type RecordedFile,
@@ -1015,6 +1017,7 @@ export class InstallRecordService {
     const hub = recordedHubOf(source, input.hub);
     const { location, tool } = input;
     const target = await this.store.load(location);
+    const targetBefore = structuredClone(target.record);
     const otherLocation = otherRepositoryLocation(location);
     const other = otherLocation === undefined ? undefined : await this.store.load(otherLocation);
     // Another source's entry of the same name keeps the plain key, and this source's entry its own key
@@ -1106,7 +1109,23 @@ export class InstallRecordService {
 
     const warnings = [...(await this.save(location, target.record)).warnings];
     if (other !== undefined && (moved.length > 0 || clearedOther || sync.changed.has(other))) {
-      warnings.push(...(await this.saveOther(other)));
+      try {
+        warnings.push(...(await this.saveOther(other)));
+      } catch (cause) {
+        try {
+          await (target.exists ? this.store.save(location, targetBefore) : this.fs.unlink(location.path));
+        } catch (recoveryError) {
+          const failureMessage = isRecordError(cause) ? describeRecordError(cause) : (cause instanceof Error ? cause.message : String(cause));
+          const recoveryMessage = isRecordError(recoveryError) ? describeRecordError(recoveryError) : (recoveryError instanceof Error ? recoveryError.message : String(recoveryError));
+          throw recordError('RECORD.WRITE_FAILED', {
+            message: `${failureMessage}; restoring ${location.path} also failed: ${recoveryMessage}`,
+            hint: 'The new payload and target record were retained. Repair the record files before retrying.',
+            context: { file: location.path, payloadRollbackUnsafe: true },
+            cause
+          });
+        }
+        throw cause;
+      }
     }
     const synced = sync.siblings.filter((sibling) => sibling.synced);
     return {

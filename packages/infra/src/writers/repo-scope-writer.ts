@@ -45,6 +45,10 @@ import {
 import {
   GitInfoExclude,
 } from './git-info-exclude';
+import {
+  restoreTargetWrites,
+  rollbackAfterFailure,
+} from './restore-target-writes';
 
 /**
  * Commit mode for repository-scoped installations.
@@ -133,21 +137,7 @@ export class RepositoryScopeWriter {
     written: readonly string[],
     snapshotByPath: ReadonlyMap<string, TargetWriteSnapshot>
   ): Promise<void> {
-    for (const targetPath of [...written].reverse()) {
-      try {
-        const snapshot = snapshotByPath.get(targetPath);
-        if (snapshot?.bytes !== undefined && snapshot.bytes !== null) {
-          await this.fs.writeFileBytes(targetPath, snapshot.bytes);
-          if (snapshot.executable !== undefined) {
-            await this.fs.setExecutable?.(targetPath, snapshot.executable);
-          }
-        } else {
-          await this.fs.remove(targetPath);
-        }
-      } catch {
-        // Rollback is best effort; preserve the original install failure.
-      }
-    }
+    await restoreTargetWrites(this.fs, written, [...snapshotByPath.values()]);
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await -- Intentionally async for interface compatibility
@@ -633,21 +623,25 @@ export class RepositoryScopeWriter {
         await this.exclusion.add(written);
       }
     } catch (cause) {
-      const snapshotList = [...snapshots.values()];
-      await this.restoreFiles([...snapshots.keys()], new Map(snapshotList.map((snapshot) => [snapshot.path, snapshot])));
       const excludedBeforeWrite = previouslyExcluded;
-      if (excludedBeforeWrite !== undefined) {
+      return rollbackAfterFailure(cause, async () => {
+        const failures: unknown[] = [];
         try {
-          await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
-        } catch (cleanupError) {
-          const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
-          throw new Error(
-            `${errorMessage(cause)}; removing newly added repository exclusions also failed: ${errorMessage(cleanupError)}`,
-            { cause }
-          );
+          await this.restoreFiles([...snapshots.keys()], snapshots);
+        } catch (error) {
+          failures.push(error);
         }
-      }
-      throw cause;
+        if (excludedBeforeWrite !== undefined) {
+          try {
+            await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (failures.length > 0) {
+          throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
+        }
+      });
     }
 
     return {
@@ -670,10 +664,22 @@ export class RepositoryScopeWriter {
     snapshots: readonly TargetWriteSnapshot[] = []
   ): Promise<void> {
     const snapshotByPath = new Map(snapshots.map((snapshot) => [snapshot.path, snapshot]));
-    await this.restoreFiles(written, snapshotByPath);
+    const operations = [(): Promise<void> => this.restoreFiles(written, snapshotByPath)];
     if (this.commitMode === 'local-only') {
       const newlyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded !== true);
-      await this.exclusion.remove(newlyExcluded);
+      const previouslyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded === true);
+      operations.push(() => this.exclusion.remove(newlyExcluded), () => this.exclusion.add(previouslyExcluded));
+    }
+    const failures: unknown[] = [];
+    for (const operation of operations) {
+      try {
+        await operation();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
     }
   }
 

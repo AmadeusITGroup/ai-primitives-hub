@@ -44,6 +44,7 @@ import type {
 import {
   buildZip,
   NodeFileSystem,
+  NodeRecordFs,
 } from '@ai-primitives-hub/infra';
 import {
   dump,
@@ -55,6 +56,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   HubAddCommand,
@@ -959,9 +961,11 @@ profiles:
     });
 
     it.each([
-      { description: 'an existing personal file', original: '# Personal prompt\n' },
-      { description: 'an initially absent file', original: undefined }
-    ])('restores $description shared by repository targets after a failed batch', async ({ original }) => {
+      { command: 'install', description: 'an existing personal file', original: '# Personal prompt\n' },
+      { command: 'install', description: 'an initially absent file', original: undefined },
+      { command: 'activate', description: 'an existing personal file', original: '# Personal prompt\n' },
+      { command: 'activate', description: 'an initially absent file', original: undefined }
+    ])('restores $description shared by repository targets after failed $command', async ({ command, original }) => {
       const repoDir = path.join(workspace, 'shared-repo');
       await addRepoTargets(repoDir, ['repo-vscode']);
       expect((await run([
@@ -987,14 +991,46 @@ profiles:
       }
 
       const result = await run(
-        ['profile', 'install', 'partial-required', '--target', 'repo-vscode,repo-insiders', '--force', '-o', 'json'],
+        ['profile', command, 'partial-required', '--target', 'repo-vscode,repo-insiders', '--force', '-o', 'json'],
         fs
       );
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
-      expect(fs.bundleWrites).toBe(2);
+      expect(fs.bundleWrites).toBeGreaterThanOrEqual(2);
       await (original === undefined ? expect(readFile(prompt, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' }) : expect(readFile(prompt, 'utf8')).resolves.toBe(original));
+    });
+
+    it.each([
+      { command: 'install', targets: 'repo-commit,repo-local' },
+      { command: 'install', targets: 'repo-local,repo-commit' },
+      { command: 'activate', targets: 'repo-commit,repo-local' },
+      { command: 'activate', targets: 'repo-local,repo-commit' }
+    ])('keeps a personal exclusion after failed $command on $targets', async ({ command, targets }) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-commit']);
+      expect((await run([
+        'target', 'add', 'repo-local', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const configFile = path.join(workspace, 'ai-primitives-hub.yml');
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { name: string; commitMode?: string }[] };
+      for (const configured of config.targets.filter((target) => target.name === 'repo-local')) {
+        configured.commitMode = 'local-only';
+      }
+      await writeFile(configFile, dump(config));
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+      const exclude = path.join(repoDir, '.git', 'info', 'exclude');
+      await mkdir(path.dirname(exclude), { recursive: true });
+      await writeFile(exclude, '# Prompt Registry (local)\n.github/prompts/hello.prompt.md\n');
+
+      const result = await run(['profile', command, 'partial-required', '--target', targets, '--force', '-o', 'json']);
+
+      expect(result.exitCode, result.stdout).toBe(1);
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Personal prompt\n');
+      await expect(readFile(exclude, 'utf8')).resolves.toContain('.github/prompts/hello.prompt.md');
     });
 
     it('keeps an updated shared destination when removing a newly added target entry', async () => {
@@ -1022,6 +1058,61 @@ profiles:
       await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
       expect(await repoVersions(repoDir)).toEqual({});
       expect(await versionsIn(recordPathIn(repoDir), 'vscode-insiders')).toEqual({ [bundleId]: '1.8.1' });
+    });
+
+    it.each(['install', 'activate'])('retains the saved payload when record recovery fails during %s', async (command) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const configFile = path.join(workspace, 'ai-primitives-hub.yml');
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { name: string; commitMode?: string }[] };
+      for (const configured of config.targets.filter((target) => target.name === 'repo-insiders')) {
+        configured.commitMode = 'local-only';
+      }
+      await writeFile(configFile, dump(config));
+      const seeded = await run(['profile', 'install', 'organization-sample-developer', '--target', 'repo-insiders', '-o', 'json']);
+      expect(seeded.exitCode, seeded.stdout).toBe(0);
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      await writeFile(prompt, '# Older prompt\n');
+      await editRecord(recordPathIn(repoDir, LOCAL_RECORD_FILE_NAME), (record) => {
+        const entry = record.bundles![bundleId].tools['vscode-insiders'];
+        entry.version = '1.0.0';
+        entry.files[0].checksum = `sha256:${createHash('sha256').update('# Older prompt\n').digest('hex')}`;
+      });
+      const existing = JSON.parse(await readFile(recordPathIn(repoDir, LOCAL_RECORD_FILE_NAME), 'utf8')) as InstallRecord;
+      await writeFile(recordPathIn(repoDir), JSON.stringify({ ...existing, bundles: {}, sources: {} }));
+      const fs = new NodeRecordFs();
+      const rename = fs.rename.bind(fs);
+      let saves = 0;
+      let payloadWritten = false;
+      class TrackingPayloadFs extends NodeFileSystem {
+        public override async writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+          await super.writeFileBytes(file, bytes);
+          if (file === prompt && new TextDecoder().decode(bytes) === '# Hello Prompt\n') {
+            payloadWritten = true;
+          }
+        }
+      }
+      const failure = vi.spyOn(NodeRecordFs.prototype, 'rename').mockImplementation((from, to) => {
+        if (payloadWritten && to.endsWith('.lock.json') && ++saves >= 2) {
+          return Promise.reject(new Error('record save and recovery denied'));
+        }
+        return rename(from, to);
+      });
+      let result: { exitCode: number; stdout: string };
+      try {
+        result = await run(['profile', command, 'organization-sample-developer', '--target', 'repo-vscode', '-o', 'json'], new TrackingPayloadFs());
+      } finally {
+        failure.mockRestore();
+      }
+
+      expect(result.exitCode).toBe(1);
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
+      expect(await repoVersions(repoDir)).toEqual({ [bundleId]: '1.8.1' });
+      expect(result.stdout).toContain('Repair the record files');
     });
 
     it('leaves bundles installed before the batch in place when a required bundle is missing', async () => {

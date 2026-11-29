@@ -109,7 +109,8 @@ export interface TargetWriter {
    *
    * This is optional for compatibility with existing custom writers. Built-in
    * writers implement it so a late skipped result or write-policy failure does
-   * not leave files behind without a lockfile entry.
+   * not leave files behind without a lockfile entry. Built-in writers attempt
+   * every restoration and reject with recovery details if any attempt fails.
    * @param target Target chosen via `--target <name>`.
    * @param written Absolute paths returned by a prior write.
    */

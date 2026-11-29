@@ -19,13 +19,39 @@ import {
   type TargetWritePlan,
   type TargetWriter,
   type TargetWriteResult,
+  type TargetWriteSnapshot,
   type ValidatedManifest,
 } from '@ai-primitives-hub/core';
+import {
+  rollbackAfterFailure,
+} from '@ai-primitives-hub/infra';
 import {
   FileTreeTargetWriter,
   type ManifestPlacementItem,
   skillSourcePrefix,
 } from '../writers/file-tree-writer';
+
+/**
+ * Keep initial bytes/mode and the earliest defined exclusion observation across writers.
+ * @param previous
+ * @param incoming
+ */
+export const mergeRollbackSnapshots = (
+  previous: readonly TargetWriteSnapshot[],
+  incoming: readonly TargetWriteSnapshot[]
+): TargetWriteSnapshot[] => {
+  const snapshots = new Map(previous.map((snapshot) => [snapshot.path, snapshot]));
+  for (const snapshot of incoming) {
+    const original = snapshots.get(snapshot.path);
+    if (original === undefined) {
+      snapshots.set(snapshot.path, snapshot);
+    } else if (original.previouslyExcluded === undefined && snapshot.previouslyExcluded !== undefined) {
+      // Prior holders share this snapshot, including writers without exclusion support.
+      original.previouslyExcluded = snapshot.previouslyExcluded;
+    }
+  }
+  return [...snapshots.values()];
+};
 
 /**
  * Raised when a target cannot install every routed bundle file.
@@ -99,14 +125,12 @@ export async function writeTargetSafely(
 
   const result = await writer.write(target, files, conflictPolicy);
   if (result.skipped.length > 0) {
-    if (writer.rollback !== undefined && result.written.length > 0) {
-      try {
-        await writer.rollback(target, result.written, result.rollbackSnapshots);
-      } catch {
-        // Preserve the policy failure; rollback is explicitly best effort.
-      }
+    const failure = new TargetWriteRejectedError(result.skipped);
+    const rollback = writer.rollback?.bind(writer);
+    if (rollback !== undefined && result.written.length > 0) {
+      return rollbackAfterFailure(failure, () => rollback(target, result.written, result.rollbackSnapshots));
     }
-    throw new TargetWriteRejectedError(result.skipped);
+    throw failure;
   }
   return result;
 }
@@ -266,8 +290,7 @@ export async function writeBundleSafely(
   try {
     restResult = await writer.write(target, rest, conflictPolicy, itemResult.written);
   } catch (cause) {
-    await writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots);
-    throw cause;
+    return rollbackAfterFailure(cause, () => writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots));
   }
   const result: TargetWriteResult = {
     written: [...itemResult.written, ...restResult.written],
@@ -277,8 +300,10 @@ export async function writeBundleSafely(
     rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])]
   };
   if (result.skipped.length > 0) {
-    await writer.rollback(target, result.written, result.rollbackSnapshots);
-    throw new TargetWriteRejectedError(result.skipped);
+    return rollbackAfterFailure(
+      new TargetWriteRejectedError(result.skipped),
+      () => writer.rollback(target, result.written, result.rollbackSnapshots)
+    );
   }
   return { installableFiles, result };
 }

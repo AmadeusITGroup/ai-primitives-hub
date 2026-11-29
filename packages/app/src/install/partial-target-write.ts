@@ -20,6 +20,9 @@ import {
   getInstallableBundleFiles,
 } from '@ai-primitives-hub/core';
 import {
+  rollbackAfterFailure,
+} from '@ai-primitives-hub/infra';
+import {
   FileTreeTargetWriter,
   type ManifestPlacementItem,
   skillSourcePrefix,
@@ -217,8 +220,7 @@ async function writeItemsSkipping(
   try {
     restResult = await writer.write(target, rest, conflictPolicy);
   } catch (cause) {
-    await writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots);
-    throw cause;
+    return rollbackAfterFailure(cause, () => writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots));
   }
   return {
     result: {

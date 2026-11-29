@@ -626,7 +626,20 @@ export const recordRepositoryInstall = async (
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers })
     });
   } catch (error) {
-    await rollback?.();
+    if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
+      throw toInstallRecordError(error);
+    }
+    try {
+      await rollback?.();
+    } catch (recoveryError) {
+      const failureMessage = error instanceof Error ? error.message : String(error);
+      const recoveryMessage = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+      throw new AggregateError(
+        [error, recoveryError],
+        `${failureMessage}; rolling back bundle files also failed: ${recoveryMessage}; files may remain: ${install.writtenPaths.join(', ')}`,
+        { cause: error }
+      );
+    }
     throw isRecordError(error)
       ? toInstallRecordError(error, rollback === undefined ? install.writtenPaths : undefined)
       : error;
@@ -1304,6 +1317,9 @@ export const recordPlannedInstall = async (
     });
     return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
   } catch (error) {
+    if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
+      throw error;
+    }
     try {
       await rollback?.();
     } catch (rollbackError) {

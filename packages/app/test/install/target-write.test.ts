@@ -5,6 +5,7 @@
 import * as path from 'node:path';
 import type {
   Target,
+  TargetWriter,
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
@@ -27,6 +28,7 @@ import {
   manifestPlacementItems,
   TargetWriteRejectedError,
   writeBundleSafely,
+  writeTargetSafely,
 } from '../../src/install/target-write';
 import {
   FileTreeTargetWriter,
@@ -63,6 +65,22 @@ const copilotManifest = (): ValidatedManifest => ({
     { id: 'copilot-instructions', name: 'Policy', file: '.github/copilot-instructions.md', type: 'instructions' }
   ],
   mcpServers: { 'sample-server': { type: 'http', url: 'https://example.invalid/sse' } }
+});
+
+describe('writeTargetSafely', () => {
+  it('reports incomplete recovery alongside a late unsupported-content failure', async () => {
+    const writer: TargetWriter = {
+      write: () => Promise.resolve({ written: ['/out/prompts/a.md'], skipped: ['skills/a/SKILL.md'] }),
+      rollback: () => Promise.reject(new Error('restore denied')),
+      remove: () => Promise.resolve()
+    };
+    const result = writeTargetSafely(writer, { name: 'test', type: 'vscode', scope: 'user' }, new Map());
+
+    await expect(result).rejects.toMatchObject({
+      cause: expect.objectContaining({ code: 'BUNDLE.UNSUPPORTED_CONTENT' })
+    });
+    await expect(result).rejects.toThrow('restore denied');
+  });
 });
 
 describe('manifestPlacementItems', () => {

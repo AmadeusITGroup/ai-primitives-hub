@@ -57,6 +57,8 @@ import {
 } from '@ai-primitives-hub/core';
 import {
   defaultLayouts as builtInLayouts,
+  restoreTargetWrites,
+  rollbackAfterFailure,
 } from '@ai-primitives-hub/infra';
 import {
   resolveLayoutFromLayers,
@@ -333,8 +335,7 @@ export class FileTreeTargetWriter implements TargetWriter {
       const rollbackPaths = pendingWritePath === null
         ? written
         : [...written, pendingWritePath];
-      await this.rollback(target, rollbackPaths, [...snapshots.values()]);
-      throw cause;
+      return rollbackAfterFailure(cause, () => this.rollback(target, rollbackPaths, [...snapshots.values()]));
     }
     return { written, skipped, writtenBundlePaths, rollbackSnapshots: [...snapshots.values()] };
   }
@@ -350,27 +351,7 @@ export class FileTreeTargetWriter implements TargetWriter {
     written: readonly string[],
     snapshots: readonly TargetWriteSnapshot[] = []
   ): Promise<void> {
-    const snapshotByPath = new Map<string, TargetWriteSnapshot>();
-    for (const snapshot of snapshots) {
-      if (!snapshotByPath.has(snapshot.path)) {
-        snapshotByPath.set(snapshot.path, snapshot);
-      }
-    }
-    for (const filePath of [...written].reverse()) {
-      try {
-        const snapshot = snapshotByPath.get(filePath);
-        if (snapshot?.bytes !== undefined && snapshot.bytes !== null) {
-          await this.opts.fs.writeFileBytes(filePath, snapshot.bytes);
-          if (snapshot.executable !== undefined) {
-            await this.opts.fs.setExecutable?.(filePath, snapshot.executable);
-          }
-        } else {
-          await this.opts.fs.remove(filePath);
-        }
-      } catch {
-        // Rollback is best effort; preserve the original install failure.
-      }
-    }
+    await restoreTargetWrites(this.opts.fs, written, snapshots);
   }
 
   /**
@@ -511,8 +492,7 @@ export class FileTreeTargetWriter implements TargetWriter {
       const rollbackPaths = pendingWritePath === null
         ? written
         : [...written, pendingWritePath];
-      await this.rollback(target, rollbackPaths, [...snapshots.values()]);
-      throw cause;
+      return rollbackAfterFailure(cause, () => this.rollback(target, rollbackPaths, [...snapshots.values()]));
     }
 
     return {

@@ -135,7 +135,7 @@ prompts:
     ]);
 
     await expect(writer.write(files)).rejects.toThrow(
-      'injected exclusion add failure; removing newly added repository exclusions also failed: injected exclusion cleanup failure'
+      'injected exclusion add failure; rollback also failed: injected exclusion cleanup failure'
     );
   });
 
@@ -403,6 +403,8 @@ prompts:
 
     const result = await writer.write(files);
     expect(result.written).toContain(filePath);
+    await writer.removeInstalledFile('prompts/test.md');
+    expect(await fs.readFile(excludePath)).not.toContain('.github/prompts/test.md');
     await writer.rollback(result.written, result.rollbackSnapshots);
 
     expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
@@ -425,6 +427,28 @@ prompts:
 
     expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
     expect(await fs.readFile(excludePath)).not.toContain('.github/prompts/test.md');
+  });
+
+  it('reports a restoration failure while restoring the remaining files', async () => {
+    const first = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    const second = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'second.md');
+    const third = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'third.md');
+    class FailingRestoreFs extends InMemoryFileSystem {
+      public override writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+        return file === second ? Promise.reject(new Error('restore denied')) : super.writeFileBytes(file, bytes);
+      }
+    }
+    const fs = new FailingRestoreFs();
+    fs.seed(first, 'new');
+    fs.seed(second, 'new');
+    fs.seed(third, 'new');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const snapshots = [first, second, third].map((file) => ({ path: file, bytes: new TextEncoder().encode('old') }));
+
+    await expect(writer.rollback([first, second, third], snapshots)).rejects.toThrow('restore denied');
+    expect(await fs.readFile(first)).toBe('old');
+    expect(await fs.readFile(second)).toBe('new');
+    expect(await fs.readFile(third)).toBe('old');
   });
 
   it('does not add files to .git/info/exclude in commit mode', async () => {
