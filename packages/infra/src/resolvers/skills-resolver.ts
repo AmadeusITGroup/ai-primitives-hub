@@ -37,6 +37,7 @@ import {
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
+  assertDistinctArchivePaths,
   awesomeCopilotArchivePath,
   type AwesomeCopilotManifestCollection,
   createAwesomeCopilotManifest,
@@ -296,12 +297,11 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
     if (collection === null || collection === undefined) {
       return null;
     }
+    const items = (collection.items ?? []).filter((item) => item.path !== undefined && item.path.length > 0);
+    assertDistinctArchivePaths(items);
     const entries: ZipEntry[] = [];
     const fetched: { path: string; kind?: string }[] = [];
-    for (const item of collection.items ?? []) {
-      if (item.path === undefined || item.path.length === 0) {
-        continue;
-      }
+    for (const item of items) {
       const itemAbs = path.join(root, item.path);
       if (!(await this.opts.fs.exists(itemAbs))) {
         continue;

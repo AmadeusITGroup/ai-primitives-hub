@@ -379,7 +379,7 @@ Text version: on workspace open, unless the repository was declined before, the 
 5. Build zip archive in memory
 6. Return Buffer to BundleInstaller
 
-The CLI's `AwesomeCopilotBundleResolver` and `LocalAwesomeCopilotBundleResolver` build the same manifest and layout through `createAwesomeCopilotManifest` (`packages/infra/src/adapters/awesome-copilot-manifest.ts`): each item is listed under `prompts:`, a skill keeps its directory, and any other item goes to `prompts/<file name>`. Unlike the adapters, the resolvers skip an item file that cannot be read, and fetch only the item's own file for a skill.
+The CLI's `AwesomeCopilotBundleResolver` and `LocalAwesomeCopilotBundleResolver` build the same manifest and layout through `createAwesomeCopilotManifest` (`packages/infra/src/adapters/awesome-copilot-manifest.ts`): each item is listed under `prompts:`, a skill keeps its directory, and any other item goes to `prompts/<file name>`. Unlike the adapters, the resolvers skip an item whose file is not found (HTTP 404 for the remote resolver, a missing file for the local one); any other fetch or read error stops resolution. They fetch only the item's own file for a skill, and reject a collection in which two non-skill items have the same file name (`BUNDLE.MANIFEST_INVALID`), since both would go to the same `prompts/` path.
 
 ## Bundle Manifest
 

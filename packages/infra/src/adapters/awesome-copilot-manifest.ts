@@ -10,6 +10,7 @@
  */
 import {
   getSkillName,
+  RegistryError,
 } from '@ai-primitives-hub/core';
 
 /** Item kinds a collection lists. */
@@ -58,6 +59,30 @@ function titleCase(value: string): string {
  */
 export const awesomeCopilotArchivePath = (item: { path: string; kind?: string }): string =>
   item.kind === 'skill' ? item.path : `prompts/${item.path.split('/').pop() ?? 'unknown'}`;
+
+/**
+ * Fail when two items would go to the same archive path, such as
+ * `prompts/review.md` and `instructions/review.md`: the bundle would keep
+ * only one file for both. An item listed twice is not a conflict.
+ * @param items - Collection items.
+ * @throws {RegistryError} `BUNDLE.MANIFEST_INVALID`, naming both items.
+ */
+export const assertDistinctArchivePaths = (items: readonly { path: string; kind?: string }[]): void => {
+  const claimed = new Map<string, string>();
+  for (const item of items) {
+    const archivePath = awesomeCopilotArchivePath(item);
+    const other = claimed.get(archivePath);
+    if (other !== undefined && other !== item.path) {
+      throw new RegistryError({
+        code: 'BUNDLE.MANIFEST_INVALID',
+        message: `Collection items "${other}" and "${item.path}" would both be installed from "${archivePath}".`,
+        hint: 'Rename one of the files so that every non-skill item has its own file name.',
+        context: { archivePath, items: [other, item.path] }
+      });
+    }
+    claimed.set(archivePath, item.path);
+  }
+};
 
 /**
  * Build the deployment manifest for a collection.

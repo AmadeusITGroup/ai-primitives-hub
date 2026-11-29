@@ -65,7 +65,9 @@ items:
 const SERVED: Record<string, string> = {
   [`${RAW}/collections/review-kit.collection.yml`]: COLLECTION,
   [`${RAW}/prompts/review.prompt.md`]: '---\ndescription: Review\n---\nReview the change\n',
-  [`${RAW}/instructions/style.instructions.md`]: '---\napplyTo: "**"\n---\nFollow the style guide\n'
+  [`${RAW}/instructions/style.instructions.md`]: '---\napplyTo: "**"\n---\nFollow the style guide\n',
+  [`${RAW}/collections/clash.collection.yml`]: 'id: clash\nname: Clash\nitems:\n  - path: prompts/review.prompt.md\n    kind: prompt\n  - path: legacy/review.prompt.md\n    kind: prompt\n',
+  [`${RAW}/legacy/review.prompt.md`]: 'Old review prompt\n'
 };
 
 describe('install from an awesome-copilot source (#729)', () => {
@@ -158,6 +160,16 @@ profiles:
     expect(await readFile(path.join(repoRoot, '.github', 'prompts', 'review.prompt.md'), 'utf8')).toContain('Review the change');
     expect(await readFile(path.join(repoRoot, '.github', 'instructions', 'style.instructions.md'), 'utf8')).toContain('Follow the style guide');
     expect(await recordedFiles()).toEqual(['.github/instructions/style.instructions.md', '.github/prompts/review.prompt.md']);
+  });
+
+  it('fails without writing when two items share a file name', async () => {
+    expect((await run(['target', 'add', 'ws', '--type', 'vscode', '--scope', 'repository', '--workspace-root', repoRoot, '-o', 'json'])).exitCode).toBe(0);
+
+    const result = await run(['install', 'clash', '--source', 'collections', '--target', 'ws', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ errors: [{ code: 'BUNDLE.MANIFEST_INVALID' }] });
+    await expect(readFile(path.join(repoRoot, '.github', 'prompts', 'review.prompt.md'), 'utf8')).rejects.toThrow('ENOENT');
   });
 
   it('install <bundle-id> --source writes the items into a Claude Code target', async () => {

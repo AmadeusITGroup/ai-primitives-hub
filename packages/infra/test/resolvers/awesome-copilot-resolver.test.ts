@@ -191,6 +191,19 @@ describe('AwesomeCopilotBundleResolver', () => {
     expect(manifest.version).toBe('1.2.3');
   });
 
+  it('rejects two items that would share one bundle path', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedText(COLLECTION_URL, 'id: test\nname: Test\nitems:\n  - path: prompts/review.md\n    kind: prompt\n  - path: instructions/review.md\n    kind: instruction')
+      .seedText('https://raw.githubusercontent.com/test/repo/main/prompts/review.md', '# Prompt')
+      .seedText('https://raw.githubusercontent.com/test/repo/main/instructions/review.md', '# Instruction');
+    const resolver = new AwesomeCopilotBundleResolver({ repoSlug: 'test/repo', githubApi });
+
+    await expect(resolver.resolve({ bundleId: 'test', bundleVersion: 'latest' })).rejects.toMatchObject({
+      code: 'BUNDLE.MANIFEST_INVALID',
+      message: expect.stringContaining('"prompts/review.md" and "instructions/review.md"')
+    });
+  });
+
   it('throws on HTTP errors other than 404', async () => {
     const githubApi = {
       getText: async (): Promise<never> => {

@@ -204,6 +204,19 @@ describe('LocalAwesomeCopilotBundleResolver', () => {
     expect(manifest).toEqual(yaml.load(new TextDecoder().decode(adapterFiles.get('deployment-manifest.yml'))));
   });
 
+  it('rejects two items that would share one bundle path', async () => {
+    const fs = makeFs();
+    fs.seed('/repo/collections/test.collection.yml', 'id: test\nname: Test\nitems:\n  - path: prompts/review.md\n    kind: prompt\n  - path: instructions/review.md\n    kind: instruction');
+    fs.seed('/repo/prompts/review.md', '# Prompt');
+    fs.seed('/repo/instructions/review.md', '# Instruction');
+    const resolver = new LocalAwesomeCopilotBundleResolver({ rootPath: '/repo', fs });
+
+    await expect(resolver.resolve({ bundleId: 'test' })).rejects.toMatchObject({
+      code: 'BUNDLE.MANIFEST_INVALID',
+      message: expect.stringContaining('"prompts/review.md" and "instructions/review.md"')
+    });
+  });
+
   it('skips missing item files', async () => {
     const fs = makeFs();
     // Reference a missing file via a second collection item.

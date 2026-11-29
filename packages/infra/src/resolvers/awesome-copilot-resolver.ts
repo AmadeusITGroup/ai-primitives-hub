@@ -28,6 +28,7 @@ import {
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
+  assertDistinctArchivePaths,
   awesomeCopilotArchivePath,
   type AwesomeCopilotItemKind,
   createAwesomeCopilotManifest,
@@ -124,6 +125,7 @@ export class AwesomeCopilotBundleResolver implements BundleResolver {
       return null;
     }
     const items = (collection.items ?? []).filter((item) => item.path !== undefined && item.path.length > 0);
+    assertDistinctArchivePaths(items);
     // Fetch every referenced item file. Items are typically tiny
     // markdown/yaml docs; sequential fetch keeps the code simple
     // and is still parallelizable later if needed.
