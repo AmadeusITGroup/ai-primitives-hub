@@ -668,7 +668,10 @@ export class RepositoryScopeWriter {
     if (this.commitMode === 'local-only') {
       const newlyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded !== true);
       const previouslyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded === true);
-      operations.push(() => this.exclusion.remove(newlyExcluded), () => this.exclusion.add(previouslyExcluded));
+      operations.push(() => this.exclusion.remove(newlyExcluded));
+      if (previouslyExcluded.length > 0) {
+        operations.push(() => this.exclusion.add(previouslyExcluded));
+      }
     }
     const failures: unknown[] = [];
     for (const operation of operations) {
