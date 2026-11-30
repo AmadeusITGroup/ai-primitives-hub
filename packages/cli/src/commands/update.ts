@@ -265,21 +265,24 @@ export class UpdateCommand extends BaseUpdateCommand {
       commitMode: this.commitMode as RepositoryCommitMode | undefined
     };
 
-    if (opts.target !== undefined && opts.target.length > 0) {
-      try {
-        const targetName = await inferTargetName(ctx, opts.target);
+    const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), opts.lockfile)];
+    try {
+      const targetName = await inferTargetName(ctx, opts.target);
+      if (targetName !== undefined) {
         const target = await resolveCommandTarget(ctx, 'update', targetName, opts);
         return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
-          this.executeLocked(opts, http, tokens, fmt, lockedDirectories));
-      } catch (err) {
-        if (err instanceof RegistryError) {
-          return failWith(ctx, fmt, 'update', err);
-        }
-        throw err;
+          this.executeLocked(opts, http, tokens, fmt, lockedDirectories), recordFiles);
       }
+      return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
+        this.executeLocked(opts, http, tokens, fmt, lockedDirectories), recordFiles);
+    } catch (err) {
+      if (err instanceof RegistryError) {
+        return failWith(ctx, fmt, 'update', err);
+      }
+      throw err;
     }
-    return withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
-      this.executeLocked(opts, http, tokens, fmt, lockedDirectories));
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this private transaction beside execute.

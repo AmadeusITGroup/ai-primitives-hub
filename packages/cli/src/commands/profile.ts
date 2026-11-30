@@ -592,16 +592,6 @@ async function deactivateRecordTarget(
  * @param state Activation state recording which bundles were synced.
  * @param targets Targets to remove the profile's bundles from.
  */
-async function deactivateProfileBundles(ctx: Context, state: ProfileActivationState, targets: Target[]): Promise<ProfileDeactivationReport> {
-  const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
-  return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) =>
-    deactivateProfileBundlesLocked(
-      contextAtLockedDirectory(ctx, lockedDirectories),
-      state,
-      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories))
-    ));
-}
-
 async function deactivateProfileBundlesLocked(
   ctx: Context,
   state: ProfileActivationState,
@@ -804,14 +794,25 @@ async function deactivateTrackedProfile(
   state: ProfileActivationState,
   targets: Target[]
 ): Promise<ProfileDeactivationReport> {
-  const report = await deactivateProfileBundles(ctx, state, targets);
-  const result = await deactivateProfile(lifecycle, state.hubId, state.profileId);
-  if (!result.success) {
-    // The hub or profile no longer exists, so there is no flag to clear;
-    // the activation state must still go.
-    await lifecycle.activationStore.delete(state.hubId, state.profileId);
-  }
-  return report;
+  const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
+  return withInstallRecordLocks(ctx, effectiveTargets, async (lockedDirectories) => {
+    const current = await lifecycle.activationStore.get(state.hubId, state.profileId);
+    if (current === null) {
+      return { records: [], migrations: [], unknown: [], warnings: [] };
+    }
+    const report = await deactivateProfileBundlesLocked(
+      contextAtLockedDirectory(ctx, lockedDirectories),
+      current,
+      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories))
+    );
+    const result = await deactivateProfile(lifecycle, current.hubId, current.profileId);
+    if (!result.success) {
+      // The hub or profile no longer exists, so there is no flag to clear;
+      // the activation state must still go.
+      await lifecycle.activationStore.delete(current.hubId, current.profileId);
+    }
+    return report;
+  });
 }
 
 /**

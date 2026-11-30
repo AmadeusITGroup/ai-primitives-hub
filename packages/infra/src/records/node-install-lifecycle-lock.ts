@@ -96,6 +96,16 @@ const lockFailure = (recordFile: string, error: unknown): RegistryError =>
       cause: error
     });
 
+const lockReleaseFailure = (recordFile: string, error: unknown): RegistryError =>
+  recordError('RECORD.LOCK_FAILED', {
+    file: recordFile,
+    message: 'The install lifecycle lock could not be released; files may have changed.',
+    hint: 'Check the installation state before retrying.',
+    detail: error instanceof Error ? error.message : String(error),
+    context: { phase: 'release' },
+    cause: error
+  });
+
 const delay = (milliseconds: number): Promise<void> => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
@@ -437,7 +447,7 @@ export class NodeInstallLifecycleLock implements InstallLifecycleLock {
     }
     try {
       const currentDirectory = await this.waitForDeadline(
-        recordFile,
+        resolvedLock.path,
         startedAt,
         () => this.resolveRecordDirectory(recordFile)
       );
@@ -475,7 +485,7 @@ export class NodeInstallLifecycleLock implements InstallLifecycleLock {
         await this.drainLease(lease);
         this.release(database);
       } catch (releaseError) {
-        throw lockFailure(recordFile, new AggregateError([error, releaseError], 'Install lock release failed after the transaction failed'));
+        throw lockReleaseFailure(recordFile, new AggregateError([error, releaseError], 'Install lock release failed after the transaction failed'));
       }
       throw error;
     }
@@ -483,7 +493,7 @@ export class NodeInstallLifecycleLock implements InstallLifecycleLock {
       await this.drainLease(lease);
       this.release(database);
     } catch (error) {
-      throw lockFailure(recordFile, error);
+      throw lockReleaseFailure(recordFile, error);
     }
     return result;
   }

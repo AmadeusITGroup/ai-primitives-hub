@@ -89,6 +89,8 @@ record are serialized across AI Primitives Hub processes. A command waits up to
 60 seconds for the other operation to finish; if the record remains locked, it
 fails with `RECORD.LOCK_FAILED` before changing files. This does not serialize
 manual edits or operations performed by other tools.
+If releasing the lock fails after work starts, the error instead warns that files
+may have changed; check the installation state before retrying.
 Hub keeps a persistent `.aiph.sqlite` sidecar in the record's
 directory for cross-process coordination; do not remove it while Hub processes
 may be using the record.

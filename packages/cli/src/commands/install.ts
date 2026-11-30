@@ -494,17 +494,20 @@ export class InstallCommand extends BaseInstallCommand {
     };
 
     const typedTarget = opts.target !== undefined && opts.target.length > 0;
-    if (opts.interactive === true && opts.source !== undefined) {
+    if (opts.dryRun === true || (opts.interactive === true && opts.source !== undefined)) {
       return this.executeLocked(opts, ctx, fmt);
     }
+    const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), opts.lockfile)];
     try {
       if (typedTarget) {
         const target = await resolveCommandTarget(ctx, 'install', opts.target, opts);
         return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
-          this.executeLocked(opts, ctx, fmt, lockedDirectories));
+          this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles);
       }
       return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
-        this.executeLocked(opts, ctx, fmt, lockedDirectories));
+        this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles);
     } catch (err) {
       if (err instanceof RegistryError) {
         return failWith(ctx, fmt, 'install', err);
@@ -709,6 +712,9 @@ async function executeInstallMode(
       return await listSourceBundles(opts, ctx, fmt);
     }
     case 'local': {
+      if (opts.dryRun === true) {
+        return performLocalInstall(opts, target, ctx, fmt);
+      }
       return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (nestedDirectories) =>
         performLocalInstall(
           opts,
@@ -728,6 +734,9 @@ async function executeInstallMode(
     }
     default: {
       const remoteOpts = await resolveRemoteSourceOption(opts, ctx);
+      if (remoteOpts.dryRun === true) {
+        return performRemoteInstall(remoteOpts, target, ctx, fmt);
+      }
       return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, remoteOpts), (nestedDirectories) =>
         performRemoteInstall(
           remoteOpts,
@@ -983,7 +992,7 @@ async function interactiveBundleSelection(
       return 0;
     }
 
-    const { installed, failures } = await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
+    const installSelected = (lockedDirectories: LockedRecordDirectories) =>
       installSelectedBundles(
         selectedBundles,
         sourceMap,
@@ -991,7 +1000,10 @@ async function interactiveBundleSelection(
         targetAtLockedDirectory(ctx, target, lockedDirectories),
         contextAtLockedDirectory(ctx, lockedDirectories),
         fmt
-      ));
+      );
+    const { installed, failures } = opts.dryRun === true
+      ? await installSelected(new Map())
+      : await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), installSelected);
     const failureLines = failures.map((f) => `${f.bundleId}: ${f.reason}`);
     if (installed.length === 0 && failures.length > 0) {
       return failWith(ctx, fmt, 'install', new RegistryError({

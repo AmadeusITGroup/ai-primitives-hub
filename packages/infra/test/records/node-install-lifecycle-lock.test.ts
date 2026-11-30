@@ -493,6 +493,37 @@ describe('NodeInstallLifecycleLock', () => {
     await Promise.all([waitForWorkerExit(first), waitForWorkerExit(second)]);
   });
 
+  it.each([false, true])('reports release failure without claiming files are unchanged (work failed: %s)', async (workFails) => {
+    directory = await mkdtemp(join(tmpdir(), 'install-lifecycle-lock-'));
+    const recordPath = join(directory, 'ai-primitives-hub.lock.json');
+    const writtenPath = join(directory, 'written.txt');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- The spy calls .call with the DatabaseSync receiver.
+    const originalExec = DatabaseSync.prototype.exec;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, statement: string): void {
+      if (statement === 'ROLLBACK') {
+        throw new Error('injected release failure');
+      }
+      originalExec.call(this, statement);
+    });
+    try {
+      await expect(new NodeInstallLifecycleLock().runExclusive(recordPath, async () => {
+        await writeFile(writtenPath, 'installed');
+        if (workFails) {
+          throw new Error('injected callback failure');
+        }
+      })).rejects.toMatchObject({
+        code: 'RECORD.LOCK_FAILED',
+        message: 'The install lifecycle lock could not be released; files may have changed.',
+        hint: 'Check the installation state before retrying.',
+        context: { phase: 'release' }
+      });
+      expect(await readFile(writtenPath, 'utf8')).toBe('installed');
+    } finally {
+      execSpy.mockRestore();
+    }
+    await new NodeInstallLifecycleLock().runExclusive(recordPath, () => Promise.resolve());
+  });
+
   it('shares in-flight lock-file validation before another instance opens SQLite', async () => {
     directory = await realpath(await mkdtemp(join(tmpdir(), 'install-lifecycle-lock-')));
     const recordPath = join(directory, 'ai-primitives-hub.lock.json');
@@ -695,6 +726,7 @@ describe('NodeInstallLifecycleLock', () => {
     lockInitialization.delayNextLstat = true;
     lockInitialization.onLstatStarted = signalFirstValidationStarted;
     lockInitialization.lstatGate = firstValidationGate;
+    const clockSpy = vi.spyOn(performance, 'now').mockReturnValue(0);
     const abandonedTask = new NodeInstallLifecycleLock({ maxWaitMs: 40, retryIntervalMs: 5 })
       .runExclusive(recordPath, () => Promise.resolve());
     let replacementTask: Promise<void> | undefined;
@@ -706,7 +738,9 @@ describe('NodeInstallLifecycleLock', () => {
         abandonedTask,
         'first lock-file validation to start'
       );
+      clockSpy.mockReturnValue(40);
       await expect(abandonedTask).rejects.toBeInstanceOf(InstallLockTimeoutError);
+      clockSpy.mockRestore();
 
       lockInitialization.delayNextLstat = true;
       lockInitialization.onLstatStarted = signalSecondValidationStarted;
@@ -725,14 +759,28 @@ describe('NodeInstallLifecycleLock', () => {
         replacementTask,
         'abandoned lock-file validation to finish'
       );
+      const thirdPrepared = Promise.withResolvers<void>();
+      let thirdStats = 0;
+      lockInitialization.onStatCompleted = () => {
+        thirdStats += 1;
+        if (thirdStats === 2) {
+          setImmediate(thirdPrepared.resolve);
+        }
+      };
       thirdTask = new NodeInstallLifecycleLock({ maxWaitMs: 1000, retryIntervalMs: 5 })
         .runExclusive(recordPath, () => Promise.resolve());
-      await delay(30);
+      await waitForSignalOrTaskCompletion(
+        thirdPrepared.promise,
+        thirdTask,
+        'third request to complete its directory preparation'
+      );
       expect(validationStarts).toBe(2);
 
       releaseSecondValidation();
       await Promise.all([replacementTask, thirdTask]);
+      expect(validationStarts).toBe(2);
     } finally {
+      clockSpy.mockRestore();
       releaseFirstValidation();
       releaseSecondValidation();
       lockInitialization.onLstatStarted = undefined;
@@ -989,6 +1037,7 @@ describe('NodeInstallLifecycleLock', () => {
         throw error;
       }
     });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let workStarted = false;
     const lockTask = new NodeInstallLifecycleLock({ maxWaitMs: 1000, retryIntervalMs: 10 })
       .runExclusive(join(recordDirectory, 'ai-primitives-hub.lock.json'), () => {
@@ -1001,14 +1050,18 @@ describe('NodeInstallLifecycleLock', () => {
       await rename(recordDirectory, movedDirectory);
       await mkdir(recordDirectory);
       releaseHeldDatabase();
-      await expect(lockTask).rejects.toMatchObject({
+      const rejected = expect(lockTask).rejects.toMatchObject({
         code: 'RECORD.LOCK_FAILED',
         context: { detail: expect.stringContaining('Install record directory changed while waiting') }
       });
+      await vi.advanceTimersByTimeAsync(10);
+      await rejected;
       expect(workStarted).toBe(false);
     } finally {
       releaseHeldDatabase();
       execSpy.mockRestore();
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
       await lockTask.catch(() => undefined);
     }
   });
@@ -1720,6 +1773,43 @@ describe('NodeInstallLifecycleLock', () => {
       }
       await waitForExit(holder).catch(() => undefined);
     }
+  });
+
+  it('names the sidecar when post-acquisition identity validation exceeds the deadline', async () => {
+    directory = await realpath(await mkdtemp(join(tmpdir(), 'install-lifecycle-lock-')));
+    const recordPath = join(directory, 'ai-primitives-hub.lock.json');
+    let acquired = false;
+    let expired = false;
+    let entered = false;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => expired ? 51 : 0);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- The spy calls .call with the DatabaseSync receiver.
+    const originalExec = DatabaseSync.prototype.exec;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, statement: string): void {
+      originalExec.call(this, statement);
+      if (statement === 'BEGIN IMMEDIATE') {
+        acquired = true;
+      }
+    });
+    lockInitialization.onStatCompleted = () => {
+      if (acquired) {
+        expired = true;
+      }
+    };
+    try {
+      await expect(new NodeInstallLifecycleLock({ maxWaitMs: 50 }).runExclusive(recordPath, () => {
+        entered = true;
+        return Promise.resolve();
+      })).rejects.toMatchObject({
+        code: 'RECORD.LOCK_FAILED',
+        context: { file: join(directory, '.aiph.sqlite') }
+      });
+      expect(entered).toBe(false);
+    } finally {
+      execSpy.mockRestore();
+      clock.mockRestore();
+      lockInitialization.onStatCompleted = undefined;
+    }
+    await new NodeInstallLifecycleLock().runExclusive(recordPath, () => Promise.resolve());
   });
 
   it('rejects a successful acquisition that completes after the deadline', async () => {

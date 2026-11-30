@@ -54,9 +54,11 @@ import {
 } from '../../src/commands/update';
 import {
   createTestContext,
+  prepareRecordSelection,
   runCommand,
   targetAtLockedDirectory,
   withInstallRecordLock,
+  withInstallRecordLocks,
 } from '../../src/framework';
 import {
   createLegacyReleaseArchive,
@@ -185,6 +187,110 @@ describe('target selection without target-state.json', () => {
     });
 
     expect(lockedTarget.rootPath).toBe(path.join(repo, 'nested'));
+  });
+
+  it.skipIf(process.platform === 'win32')('acquires aliased multi-target roots in canonical order and retains both spellings', async () => {
+    const first = path.join(root, 'a-repo');
+    const second = path.join(root, 'b-repo');
+    await initGitRoot(first);
+    await initGitRoot(second);
+    const firstAlias = path.join(root, 'a-alias');
+    const secondAlias = path.join(root, 'b-alias');
+    symlinkSync(second, firstAlias, 'dir');
+    symlinkSync(first, secondAlias, 'dir');
+    const targets = [
+      { name: 'one', type: 'vscode', scope: 'repository', rootPath: firstAlias },
+      { name: 'two', type: 'kiro', scope: 'repository', rootPath: secondAlias },
+      { name: 'duplicate', type: 'vscode', scope: 'repository', rootPath: second }
+    ] as const;
+
+    await withInstallRecordLocks(createTestContext({ cwd: repo, env: env() }), targets, async (directories) => {
+      expect([...new Set(directories.values())]).toEqual([first, second]);
+      expect(directories.get(firstAlias)).toBe(second);
+      expect(directories.get(secondAlias)).toBe(first);
+      expect(directories.get(first)).toBe(first);
+      expect(directories.get(second)).toBe(second);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('reads an absolute lockfile through its held directory after its alias is retargeted', async () => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'repo-vscode', '-o', 'json']);
+    const replacement = path.join(root, 'replacement');
+    await initGitRoot(replacement);
+    await writeFile(path.join(replacement, 'ai-primitives-hub.lock.json'), 'not a record');
+    const alias = path.join(root, 'record-alias');
+    symlinkSync(repo, alias, 'dir');
+    const ctx = createTestContext({ cwd: repo, env: env() });
+    const target = { name: 'aliased', type: 'vscode', scope: 'repository', rootPath: alias } as const;
+
+    await withInstallRecordLock(ctx, target, async (directories) => {
+      unlinkSync(alias);
+      symlinkSync(replacement, alias, 'dir');
+      const prepared = await prepareRecordSelection(ctx, {
+        command: 'install', lockfile: path.join(alias, 'ai-primitives-hub.lock.json')
+      }, undefined, undefined, directories);
+      expect(prepared.selection.root).toBe(repo);
+      expect((await prepared.service.listEntries(prepared.selection.locations)).map((row) => row.bundleId)).toEqual(['local-foo']);
+    });
+  });
+
+  it.each([false, true])('locks an external --lockfile root before migrating it (explicit target: %s)', async (explicitTarget) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'repo-vscode', '-o', 'json']);
+    const external = path.join(root, 'external');
+    await initGitRoot(external);
+    const record = path.join(external, 'ai-primitives-hub.lock.json');
+    await cp(repoRecord(), record);
+    const old = path.join(external, 'prompt-registry.lock.json');
+    await writeOldLock(old, { 'old-bundle': '.github/prompts/old.prompt.md' });
+    const before = await readFile(record, 'utf8');
+    const oldBefore = await readFile(old, 'utf8');
+    await mkdir(path.join(external, '.aiph.sqlite'));
+
+    const targetFlags = explicitTarget ? ['--target', 'repo-vscode'] : [];
+    const result = await run(['install', '--lockfile', record, ...targetFlags, '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(result.stdout).toContain('RECORD.LOCK_FAILED');
+    expect(await exists(old), 'legacy file must not be deleted before its root is locked').toBe(true);
+    expect(await readFile(old, 'utf8')).toBe(oldBefore);
+    expect(await readFile(record, 'utf8')).toBe(before);
+  });
+
+  it('locks the sole inferred update target outside the current repository before migration', async () => {
+    const external = path.join(root, 'external');
+    await initGitRoot(external);
+    await ok(['target', 'add', 'external', '--type', 'vscode', '--scope', 'repository', '--workspace-root', external, '-o', 'json']);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'external', '-o', 'json']);
+    const record = path.join(external, 'ai-primitives-hub.lock.json');
+    const old = path.join(external, 'prompt-registry.lock.json');
+    await writeOldLock(old, { 'old-bundle': '.github/prompts/old.prompt.md' });
+    const before = await readFile(record, 'utf8');
+    await rm(path.join(external, '.aiph.sqlite'));
+    await mkdir(path.join(external, '.aiph.sqlite'));
+
+    const result = await run(['update', '--no-hub-sync', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(result.stdout).toContain('RECORD.LOCK_FAILED');
+    expect(await exists(old)).toBe(true);
+    expect(await readFile(record, 'utf8')).toBe(before);
+  });
+
+  it.each([false, true])('previews a local install without touching the lifecycle sidecar (blocked: %s)', async (blocked) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    if (blocked) {
+      await mkdir(path.join(repo, '.aiph.sqlite'));
+    }
+
+    const result = await run(['install', '--from', bundle, '--target', 'repo-vscode', '--dry-run', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(json<{ dryRun: boolean }>(result.stdout).data.dryRun).toBe(true);
+    expect((await readdir(repo)).includes('.aiph.sqlite')).toBe(blocked);
+    expect(await exists(repoRecord())).toBe(false);
+    expect(await exists(path.join(repo, '.github', 'prompts', 'hello.prompt.md'))).toBe(false);
   });
 
   describe('two targets and no --target', () => {

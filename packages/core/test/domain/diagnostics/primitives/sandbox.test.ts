@@ -119,6 +119,7 @@ describe('isBookkeepingLabel', () => {
     '$TMPDIR/tmp-123/file',
     '<workspace>/ai-primitives-hub.yml',
     '<workspace>/ai-primitives-hub.yaml',
+    '<workspace>/.aiph.sqlite',
     '<workspace>/.ai-primitives-hub/target-state.json',
     '$HOME/.ai-primitives-hub/state.json',
     '<workspace>/prompt-registry.lock.json',
@@ -135,7 +136,9 @@ describe('isBookkeepingLabel', () => {
     '<case>/.git/x',
     '$HOME/.kiro/steering/a.md',
     '<workspace>/.github/prompts/a.md',
-    '<workspace>/sub/ai-primitives-hub.yml'
+    '<workspace>/sub/ai-primitives-hub.yml',
+    '<workspace>/sub/.aiph.sqlite',
+    '<workspace>/.aiph.sqlite.backup'
   ])('treats %s as a user-facing write', (label) => {
     expect(isBookkeepingLabel(label)).toBe(false);
   });

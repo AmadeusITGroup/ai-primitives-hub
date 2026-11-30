@@ -17,14 +17,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  setTimeout as delay,
+} from 'node:timers/promises';
+import {
   pathToFileURL,
 } from 'node:url';
 import {
+  createInstallRecordServices,
   mcpServerChecksumOf,
   recordHubIdOf,
   recordSourceIdOf,
   resolveUserConfigPaths,
 } from '@ai-primitives-hub/app';
+import {
+  NodeRecordFs,
+} from '@ai-primitives-hub/infra';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import {
@@ -1394,6 +1401,61 @@ suite('older records', function () {
     restoreEnv();
     (RegistryManager as any).instance = undefined;
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  (['repository', 'user'] as const).forEach((level) => {
+    test(`${level} migration excludes a competing record writer until its legacy snapshot is saved`, async () => {
+      const env = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(tempRoot, 'migration-config') };
+      const recordFs = new NodeRecordFs();
+      const adapter = new ExtensionRecordAdapter({
+        sources: { listSources: () => storage.getSources() },
+        fs: recordFs,
+        env,
+        userRecordPath: path.join(tempRoot, 'records', 'ai-primitives-hub.user.lock.json')
+      });
+      const location = level === 'repository' ? (await adapter.locations(root))[0] : adapter.userLocation();
+      const oldFile = level === 'repository' ? abs(OLD_LOCKFILE) : resolveUserConfigPaths(env).userLockfile;
+      await writeOldLockfile(oldFile, { 'old-bundle': { version: '0.9.0', files: [] } }, {
+        id: localSource.id, type: 'local', url: localSource.url
+      });
+
+      const loaded = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const readCapped = recordFs.readCapped.bind(recordFs);
+      sandbox.stub(recordFs, 'readCapped').callsFake(async (file, maxBytes) => {
+        const content = await readCapped(file, maxBytes);
+        if (file === oldFile) {
+          loaded.resolve();
+          await resume.promise;
+        }
+        return content;
+      });
+
+      const migration = adapter.migrateBeforeWrite(level, root);
+      await loaded.promise;
+      const { service, store } = createInstallRecordServices({ generatedBy: 'test-writer' });
+      const write = service.recordInstall({
+        location, bundleId: 'concurrent-bundle', version: '1.0.0', tool: 'kiro',
+        source: { sourceId: localSource.id, type: 'local', url: localSource.url },
+        sourceType: 'local', writtenPaths: []
+      });
+      try {
+        assert.strictEqual(await Promise.race([
+          write.then(() => 'written'),
+          delay(200).then(() => 'waiting')
+        ]), 'waiting', 'the writer must not change the snapshot being migrated');
+      } finally {
+        resume.resolve();
+        await Promise.all([migration, write]);
+      }
+
+      const saved = await store.load(location);
+      assert.ok(saved.record.bundles['old-bundle']);
+      assert.ok(saved.record.bundles['concurrent-bundle']);
+      if (level === 'repository') {
+        assert.ok(!fs.existsSync(oldFile), 'the legacy file is removed under the migration lock');
+      }
+    });
   });
 
   test('a repository install migrates prompt-registry.lock.json and notifies once; the same report through another adapter is only logged', async () => {

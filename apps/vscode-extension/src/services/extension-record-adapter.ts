@@ -381,12 +381,6 @@ export class ExtensionRecordAdapter {
     }
   }
 
-  // Callers always pass the committed file first, so the nested queues cannot deadlock.
-  private serializeAll<T>(recordPaths: readonly string[], work: () => Promise<T>): Promise<T> {
-    const [first, ...rest] = recordPaths;
-    return first === undefined ? work() : this.serialize(first, () => this.serializeAll(rest, work));
-  }
-
   /**
    * Run a record mutation after every earlier one queued for the same file;
    * concurrent load-change-save cycles of one file would lose entries.
@@ -895,7 +889,7 @@ export class ExtensionRecordAdapter {
 
   /**
    * Migrate the older records of a level before a write action's first record
-   * change, in the queue of every file it changes. At user level (not in WSL)
+   * change, under the level's lifecycle lock. At user level (not in WSL)
    * this profile's user installs are imported and then removed from RegistryStorage.
    * @param level - Level the action changes.
    * @param root - Repository: a workspace folder or its git root. User: ignored.
@@ -906,8 +900,9 @@ export class ExtensionRecordAdapter {
     if (level === 'user' && !this.usesSharedUserRecord()) {
       return undefined;
     }
-    const targets = level === 'user' ? [this.userLocation()] : await this.locations(root);
-    return this.serializeAll(targets.map((target) => target.path), async () => {
+    const recordPath = level === 'user' ? this.userLocation().path : (await this.locations(root))[0].path;
+    return this.withLock(recordPath, async () => {
+      const targets = level === 'user' ? [this.userLocation()] : await this.locations(root);
       const profileEntries = level === 'user' ? await this.buildProfileEntries() : [];
       let report: MigrationReport | undefined;
       try {
@@ -921,7 +916,7 @@ export class ExtensionRecordAdapter {
         this.showMigrationReport(report, targets[0].path);
       }
       return report;
-    });
+    }, level === 'repository' ? root : undefined);
   }
 
   /**

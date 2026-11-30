@@ -163,7 +163,7 @@ describe('install command (local --from mode)', () => {
   });
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-install-test-'));
+    workspace = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'cli-install-test-')));
     bundleDir = path.join(workspace, 'bundle');
     targetDir = path.join(workspace, 'target');
 

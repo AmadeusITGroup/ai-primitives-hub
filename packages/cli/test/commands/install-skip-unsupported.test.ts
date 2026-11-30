@@ -12,6 +12,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -175,7 +176,7 @@ describe('install --skip-unsupported', () => {
   };
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-skip-unsupported-test-'));
+    workspace = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cli-skip-unsupported-test-')));
     bundleDir = path.join(workspace, 'bundle');
     kiroDir = path.join(workspace, '.kiro');
     await writeBundle(bundleDir, MIXED_FILES);

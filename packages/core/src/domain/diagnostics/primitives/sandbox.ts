@@ -75,6 +75,7 @@ const APP_SUBDIR = 'ai-primitives-hub';
 const XDG_APP_LABELS = ['$XDG_CONFIG_HOME', '$XDG_DATA_HOME', '$XDG_CACHE_HOME', '$XDG_STATE_HOME'] as const;
 const SCRATCH_LABELS = ['$XDG_RUNTIME_DIR', '$TMPDIR'] as const;
 const WORKSPACE_BOOKKEEPING_FILES: ReadonlySet<string> = new Set([
+  '.aiph.sqlite',
   'ai-primitives-hub.yml',
   'ai-primitives-hub.yaml',
   'prompt-registry.lock.json',

@@ -392,21 +392,7 @@ const withRecordFileLocks = <T>(
   service: InstallRecordService,
   recordFiles: readonly string[],
   work: (lockedDirectories: LockedRecordDirectories) => Promise<T>
-): Promise<T> => {
-  const ordered = [...new Set(recordFiles.map((recordFile) => path.resolve(recordFile)))].toSorted();
-  const lockedDirectories = new Map<string, string>();
-  const run = (index: number): Promise<T> => {
-    const recordFile = ordered[index];
-    if (recordFile === undefined) {
-      return work(lockedDirectories);
-    }
-    return service.withLock(recordFile, (lockedDirectory) => {
-      lockedDirectories.set(path.resolve(path.dirname(recordFile)), lockedDirectory);
-      return run(index + 1);
-    });
-  };
-  return run(0);
-};
+): Promise<T> => service.withLocks(recordFiles, work);
 
 export const locationAtLockedDirectory = (
   location: RecordLocation,
@@ -448,31 +434,35 @@ export const contextAtLockedDirectory = (
  * @param ctx - CLI context.
  * @param target - Effective target.
  * @param work - Record reads, writes, record updates and cleanup.
+ * @param additionalRecordFiles - Explicit record files selected before target resolution.
  */
 export const withInstallRecordLock = async <T>(
   ctx: Context,
   target: Target,
-  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = []
 ): Promise<T> =>
-  withInstallRecordLocks(ctx, [target], work);
+  withInstallRecordLocks(ctx, [target], work, additionalRecordFiles);
 
 /**
  * Hold the install-record locks for every record-backed target in one operation.
  * @param ctx - CLI context.
  * @param targets - Effective targets.
  * @param work - The full operation across those targets.
+ * @param additionalRecordFiles - Explicit record files selected before target resolution.
  */
 export const withInstallRecordLocks = async <T>(
   ctx: Context,
   targets: readonly Target[],
-  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = []
 ): Promise<T> => {
   const applicable = targets.filter((target) => usesInstallRecord(target));
-  if (applicable.length === 0) {
+  if (applicable.length === 0 && additionalRecordFiles.length === 0) {
     return work(new Map());
   }
   const services = createRecordServices();
-  const recordFiles: string[] = [];
+  const recordFiles = [...additionalRecordFiles];
   const repositoryDirectories = new Map<string, { root: string; relative: string }>();
   for (const target of applicable) {
     if (target.scope === 'repository') {
@@ -503,15 +493,17 @@ export const withInstallRecordLocks = async <T>(
  * Hold both possible default record levels while an unscoped command selects its level.
  * @param ctx - CLI context.
  * @param work - The operation after level selection.
+ * @param additionalRecordFiles - Explicit record files whose directories must also be locked.
  */
 export const withPotentialInstallRecordLocks = async <T>(
   ctx: Context,
-  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = []
 ): Promise<T> => {
   const services = createRecordServices();
   const [repository] = await services.store.resolveRepository({ start: ctx.cwd() });
   const user = userRecordLocation(services.store, ctx.env);
-  return withRecordFileLocks(services.service, [repository.path, user.path], (lockedDirectories) => {
+  return withRecordFileLocks(services.service, [repository.path, user.path, ...additionalRecordFiles], (lockedDirectories) => {
     const mapped = new Map(lockedDirectories);
     const directory = lockedDirectories.get(path.resolve(repository.root));
     if (directory !== undefined) {
@@ -1063,13 +1055,21 @@ export const prepareRecordSelection = async (
   const user = locationAtLockedDirectory(userRecordLocation(store, ctx.env), lockedDirectories);
   const lockedTarget = target === undefined ? undefined : targetAtLockedDirectory(ctx, target, lockedDirectories);
   const cwd = lockedDirectories.get(path.resolve(ctx.cwd())) ?? ctx.cwd();
+  let lockfile = input.lockfile;
+  if (lockfile !== undefined && lockfile !== '') {
+    const absolute = path.resolve(ctx.cwd(), lockfile);
+    const directory = lockedDirectories.get(path.dirname(absolute));
+    if (directory !== undefined) {
+      lockfile = path.join(directory, path.basename(absolute));
+    }
+  }
   try {
     const select = (): Promise<RecordSelection> => selectRecord({
       store,
       fs,
       cwd,
       given: {
-        ...(input.lockfile === undefined || input.lockfile === '' ? {} : { lockfile: input.lockfile }),
+        ...(lockfile === undefined || lockfile === '' ? {} : { lockfile }),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(lockedTarget === undefined ? {} : { target: { scope: lockedTarget.scope, rootPath: lockedTarget.rootPath } })
       },

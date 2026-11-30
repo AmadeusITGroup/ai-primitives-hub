@@ -677,54 +677,6 @@ export class InstallRecordService {
     return relative === undefined ? candidate : path.join(lockedDirectory, relative);
   }
 
-  private withLocks<T>(recordFiles: readonly string[], work: (lockedDirectories: ReadonlyMap<string, string>) => Promise<T>): Promise<T> {
-    const lockFilesByDirectory = new Map<string, string>();
-    const aliasesByDirectory = new Map<string, Set<string>>();
-    const prepareLocks = async (): Promise<void> => {
-      for (const recordFile of recordFiles) {
-        const directory = path.dirname(recordFile);
-        let canonicalDirectory: string;
-        try {
-          await this.fs.mkdir(directory, { recursive: true });
-          canonicalDirectory = await this.fs.realpath(directory);
-        } catch (error) {
-          throw recordError('RECORD.LOCK_FAILED', {
-            file: recordFile,
-            detail: error instanceof Error ? error.message : String(error),
-            cause: error
-          });
-        }
-        const aliases = aliasesByDirectory.get(canonicalDirectory) ?? new Set<string>();
-        aliases.add(path.resolve(directory));
-        aliasesByDirectory.set(canonicalDirectory, aliases);
-        if (!lockFilesByDirectory.has(canonicalDirectory)) {
-          lockFilesByDirectory.set(canonicalDirectory, path.join(canonicalDirectory, path.basename(recordFile)));
-        }
-      }
-    };
-    const lockedDirectories = new Map<string, string>();
-    const run = (orderedFiles: string[], index: number): Promise<T> => {
-      const recordFile = orderedFiles[index];
-      if (recordFile === undefined) {
-        return work(lockedDirectories);
-      }
-      return this.withLock(recordFile, (directory) => {
-        const canonicalDirectory = path.resolve(path.dirname(recordFile));
-        lockedDirectories.set(canonicalDirectory, directory);
-        for (const alias of aliasesByDirectory.get(canonicalDirectory) ?? []) {
-          lockedDirectories.set(alias, directory);
-        }
-        return run(orderedFiles, index + 1);
-      });
-    };
-    return prepareLocks().then(() => {
-      const orderedFiles = [...lockFilesByDirectory.entries()]
-        .toSorted(([left], [right]) => left < right ? -1 : (left > right ? 1 : 0))
-        .map(([, recordFile]) => recordFile);
-      return run(orderedFiles, 0);
-    });
-  }
-
   /**
    * The paths to delete that another entry lists through an aliased parent
    * folder: both name the same file, so it is still owned. Parent folders are
@@ -1861,5 +1813,58 @@ export class InstallRecordService {
    */
   public withLock<T>(recordFile: string, work: (lockedDirectory: string) => Promise<T>): Promise<T> {
     return this.lifecycleLock.runExclusive(recordFile, work);
+  }
+
+  /**
+   * Hold a canonically ordered, deduplicated set of record-directory locks.
+   * @param recordFiles - Records whose directories participate in the lifecycle.
+   * @param work - Work receiving canonical roots keyed by canonical and original directory spellings.
+   */
+  public withLocks<T>(recordFiles: readonly string[], work: (lockedDirectories: ReadonlyMap<string, string>) => Promise<T>): Promise<T> {
+    const lockFilesByDirectory = new Map<string, string>();
+    const aliasesByDirectory = new Map<string, Set<string>>();
+    const prepareLocks = async (): Promise<void> => {
+      for (const recordFile of recordFiles) {
+        const directory = path.dirname(recordFile);
+        let canonicalDirectory: string;
+        try {
+          await this.fs.mkdir(directory, { recursive: true });
+          canonicalDirectory = await this.fs.realpath(directory);
+        } catch (error) {
+          throw recordError('RECORD.LOCK_FAILED', {
+            file: recordFile,
+            detail: error instanceof Error ? error.message : String(error),
+            cause: error
+          });
+        }
+        const aliases = aliasesByDirectory.get(canonicalDirectory) ?? new Set<string>();
+        aliases.add(path.resolve(directory));
+        aliasesByDirectory.set(canonicalDirectory, aliases);
+        if (!lockFilesByDirectory.has(canonicalDirectory)) {
+          lockFilesByDirectory.set(canonicalDirectory, path.join(canonicalDirectory, path.basename(recordFile)));
+        }
+      }
+    };
+    const lockedDirectories = new Map<string, string>();
+    const run = (orderedFiles: string[], index: number): Promise<T> => {
+      const recordFile = orderedFiles[index];
+      if (recordFile === undefined) {
+        return work(lockedDirectories);
+      }
+      return this.withLock(recordFile, (directory) => {
+        const canonicalDirectory = path.resolve(path.dirname(recordFile));
+        lockedDirectories.set(canonicalDirectory, directory);
+        for (const alias of aliasesByDirectory.get(canonicalDirectory) ?? []) {
+          lockedDirectories.set(alias, directory);
+        }
+        return run(orderedFiles, index + 1);
+      });
+    };
+    return prepareLocks().then(() => {
+      const orderedFiles = [...lockFilesByDirectory.entries()]
+        .toSorted(([left], [right]) => left < right ? -1 : (left > right ? 1 : 0))
+        .map(([, recordFile]) => recordFile);
+      return run(orderedFiles, 0);
+    });
   }
 }
