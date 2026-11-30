@@ -113,6 +113,7 @@ export type {
 export {
   CLI_RECORD_GENERATED_BY,
   checkRecordSourceHub,
+  contextAtLockedDirectory,
   configuredRecordSources,
   configuredSources,
   createLayoutLoader,
@@ -142,12 +143,20 @@ export {
   recordUnknownUninstall,
   renderMigration,
   renderRecordLine,
+  locationAtLockedDirectory,
+  targetAtLockedDirectory,
   toCommandRecordError,
   toInstallRecordError,
   tokensForRecordSource,
   userRecordLocation,
+  withInstallRecordLock,
+  withInstallRecordLocks,
+  withPotentialInstallRecordLocks,
   usesInstallRecord,
   writerEnv,
+} from './install-record';
+export type {
+  LockedRecordDirectories,
 } from './install-record';
 export type {
   CreateHubManagerOptions,

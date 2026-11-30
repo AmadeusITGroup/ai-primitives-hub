@@ -779,28 +779,18 @@ profiles:
       expect(await recordedBundleIds()).toEqual([bundleId]);
     });
 
-    it('reports both errors when the record cannot be written and undoing the install fails too', async () => {
-      // Leave a valid, empty user record, then make it and its folder read-only.
+    it('does not write bundle files when the record lock cannot be acquired', async () => {
       expect((await run(['profile', 'activate', 'organization-sample-developer', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
       expect((await run(['profile', 'deactivate', '-o', 'json'])).exitCode).toBe(0);
       const recordFile = userRecordPath(env());
-      class FailingRemoveFs extends NodeFileSystem {
-        public override async remove(filePath: string, opts?: { recursive?: boolean }): Promise<void> {
-          if (filePath.endsWith('hello.prompt.md')) {
-            throw new Error('EBUSY: resource busy');
-          }
-          await super.remove(filePath, opts);
-        }
-      }
       await chmod(recordFile, 0o444);
       await chmod(path.dirname(recordFile), 0o555);
       try {
-        const result = await run(['profile', 'install', 'install-only', '--target', 'copilot', '-o', 'json'], new FailingRemoveFs());
+        const result = await run(['profile', 'install', 'install-only', '--target', 'copilot', '-o', 'json']);
 
         expect(result.exitCode, result.stdout).toBe(1);
-        expect(result.stdout).toContain('profile install:');
-        expect(result.stdout).toContain('undoing this install also failed');
-        expect(result.stdout).toContain('hello.prompt.md');
+        expect(result.stdout).toContain('RECORD.LOCK_FAILED');
+        await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
       } finally {
         await chmod(path.dirname(recordFile), 0o755);
         await chmod(recordFile, 0o644);
@@ -957,11 +947,9 @@ profiles:
     await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rolls the activation back when recording fails after the bundle is written', async () => {
-    // A read-only record folder: files and activation state are written before the record write fails.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses activation before writing when the record lock cannot be acquired', async () => {
     const userRecord = userRecordPath(env());
     const recordDir = path.dirname(userRecord);
-    await mkdir(path.join(recordDir, 'hubs', 'profile-activations'), { recursive: true });
     await chmod(recordDir, 0o555);
     let result: { exitCode: number; stdout: string };
     try {
@@ -970,17 +958,14 @@ profiles:
       await chmod(recordDir, 0o755);
     }
 
-    // The record error is reported under the profile command after the rollback.
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain('RECORD.WRITE_FAILED');
-    expect(result.stdout).toContain('profile activate:');
+    expect(result.stdout).toContain('RECORD.LOCK_FAILED');
     const current = await run(['profile', 'current', '-o', 'json']);
     expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
-    const shown = await run(['profile', 'show', 'organization-sample-developer', '-o', 'json']);
-    expect((JSON.parse(shown.stdout) as JsonEnvelope<{ profile: { active?: boolean } }>).data.profile.active).not.toBe(true);
     expect(await readdir(targetDir, { recursive: true }).then((entries) => entries.filter((e) => e.endsWith('.md'))))
       .toEqual([]);
-    await expect(readFile(userRecord, 'utf8')).rejects.toThrow();
+    const record = await readInstallRecord<{ bundles?: object }>(userRecord).catch(() => ({ bundles: {} }));
+    expect(Object.keys(record.bundles ?? {})).toEqual([]);
   });
 
   it('still rejects a manifest whose id is not the bundle named by the profile', async () => {

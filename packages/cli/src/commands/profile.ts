@@ -81,12 +81,14 @@ import {
   checkRepositoryInstallMcp,
   Command,
   type Context,
+  contextAtLockedDirectory,
   createHttpClientAndTokens,
   createHubManager,
   failWith,
   formatOutput,
   type InstalledBundleContent,
   loadTargets,
+  type LockedRecordDirectories,
   lockfilePathForTarget,
   Option,
   type OutputFormat,
@@ -102,8 +104,10 @@ import {
   renderRecordLine,
   requireActiveHubOrFail,
   resolveEffectiveTarget,
+  targetAtLockedDirectory,
   toCommandRecordError,
   usesInstallRecord,
+  withInstallRecordLocks,
 } from '../framework';
 import {
   createSourceAwareInstallDependencyCache,
@@ -589,6 +593,20 @@ async function deactivateRecordTarget(
  * @param targets Targets to remove the profile's bundles from.
  */
 async function deactivateProfileBundles(ctx: Context, state: ProfileActivationState, targets: Target[]): Promise<ProfileDeactivationReport> {
+  const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
+  return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) =>
+    deactivateProfileBundlesLocked(
+      contextAtLockedDirectory(ctx, lockedDirectories),
+      state,
+      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories))
+    ));
+}
+
+async function deactivateProfileBundlesLocked(
+  ctx: Context,
+  state: ProfileActivationState,
+  targets: Target[]
+): Promise<ProfileDeactivationReport> {
   const report: ProfileDeactivationReport = { records: [], migrations: [], unknown: [], warnings: [] };
   const syncedBundles = [...new Set(state.syncedBundles)].map((id): ProfileSyncedBundle => {
     const version = state.syncedBundleVersions?.[id];
@@ -655,8 +673,29 @@ export async function runProfileActivation(
   targets: Target[]
 ): Promise<ProfileActivationResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
+  return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) => {
+    const lockedTargets = effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories));
+    return runProfileActivationLocked(
+      contextAtLockedDirectory(ctx, lockedDirectories),
+      built,
+      hubId,
+      profile,
+      lockedTargets,
+      lockedDirectories
+    );
+  });
+}
+
+async function runProfileActivationLocked(
+  ctx: Context,
+  built: BuiltHubMgr,
+  hubId: string,
+  profile: HubProfile,
+  effectiveTargets: Target[],
+  lockedDirectories: LockedRecordDirectories
+): Promise<ProfileActivationResult> {
   // Before the prior profile is cleaned up, so a refused activation changes nothing.
-  await refuseSameToolTargets(ctx, effectiveTargets);
+  await refuseSameToolTargets(ctx, effectiveTargets, lockedDirectories);
   const lifecycle: ProfileLifecycleStores = { store: built.hubs, activationStore: built.activations };
   // The CLI's record of what is active is the activation store, not the hub
   // `active` flag that app's lifecycle scans (`hub sync` rewrites hub configs
@@ -884,12 +923,17 @@ function createTargetProfileSync(
  * prior profile's cleanup included; nothing is migrated or written.
  * @param ctx - CLI context
  * @param targets - effective targets
+ * @param lockedDirectories
  * @throws {RegistryError} `USAGE.INVALID_FLAG` naming both targets, or a `RECORD.*` error from loading.
  */
-async function refuseSameToolTargets(ctx: Context, targets: readonly Target[]): Promise<void> {
+async function refuseSameToolTargets(
+  ctx: Context,
+  targets: readonly Target[],
+  lockedDirectories: LockedRecordDirectories
+): Promise<void> {
   const owners = new Map<string, string>();
   for (const target of targets.filter((candidate) => usesInstallRecord(candidate))) {
-    const { selection } = await prepareRecordSelection(ctx, { command: 'profile activate' }, target);
+    const { selection } = await prepareRecordSelection(ctx, { command: 'profile activate' }, target, undefined, lockedDirectories);
     const key = `${selection.level}\u0000${selection.root}\u0000${target.type}`;
     const owner = owners.get(key);
     if (owner !== undefined) {
@@ -1218,6 +1262,23 @@ async function runProfileInstall(
   targets: Target[]
 ): Promise<ProfileInstallRunResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
+  return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) =>
+    runProfileInstallLocked(
+      contextAtLockedDirectory(ctx, lockedDirectories),
+      built,
+      hubId,
+      profile,
+      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories))
+    ));
+}
+
+async function runProfileInstallLocked(
+  ctx: Context,
+  built: BuiltHubMgr,
+  hubId: string,
+  profile: HubProfile,
+  effectiveTargets: Target[]
+): Promise<ProfileInstallRunResult> {
   const sources: Record<string, RegistrySource> = Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]));
   const failures: TargetProfileSyncReport['failures'] = [];
   const records: ProfileRecordFile[] = [];

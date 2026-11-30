@@ -84,6 +84,15 @@ the legacy npm collection builder or Artifactory replication.
 
 `ai-primitives-hub install [bundle-id] [--from <dir> | --source <value>] [--target <target>] [--skip-unsupported]`
 
+Install, update, uninstall, and profile operations that touch the same install
+record are serialized across AI Primitives Hub processes. A command waits up to
+60 seconds for the other operation to finish; if the record remains locked, it
+fails with `RECORD.LOCK_FAILED` before changing files. This does not serialize
+manual edits or operations performed by other tools.
+Hub keeps a persistent `.aiph.sqlite` sidecar in the record's
+directory for cross-process coordination; do not remove it while Hub processes
+may be using the record.
+
 - `--from <dir>` installs a local bundle. Without a bundle id, the manifest `id` is accepted as-is; with a bundle id, it must match the manifest.
 - `--source <value>` is looked up first as a source id (or name) in the active hub, then as a hub id (the hub's profiles name the source that carries the bundle), and only then used as a GitHub `owner/repo`. When none matches, the command fails with `BUNDLE.NOT_FOUND` and names the three lookups it tried. When none matches and the active hub (or the hub named by `--source`) exists but its configuration cannot be loaded, the command fails with `HUB.LOAD_FAILED`, naming the hub and the load error.
 - `install --source <hub-id> --interactive` reports a failure that stops the interactive install, such as a hub that cannot be loaded, as `HUB.INSTALL_FAILED`, naming the hub and the cause, and exits 1. An error that already carries its own code is reported with that code. A bundle that fails to install is written to stderr and the remaining bundles are still installed; the command then reports how many were installed (`Installed <n>/<total> bundles`) and exits 0.

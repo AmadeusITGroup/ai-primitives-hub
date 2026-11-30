@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import {
   compareCodeUnits,
   FORBIDDEN_KEYS,
+  type InstallLifecycleLock,
   type InstallRecord,
   isJsonObject,
   otherRepositoryLocation,
@@ -295,6 +296,8 @@ export interface InstallRecordServiceOptions {
   store: RecordStore;
   /** Filesystem port used for confinement, checksums and deletions. */
   fs: RecordFs;
+  /** Cross-process lock shared by every delivery layer. */
+  lifecycleLock: InstallLifecycleLock;
 
   /** Clock for `installedAt`; defaults to the current time. */
   now?: () => Date;
@@ -648,12 +651,78 @@ const serializeByRoot = async <T>(root: string, change: () => Promise<T>): Promi
 export class InstallRecordService {
   private readonly store: RecordStore;
   private readonly fs: RecordFs;
+  private readonly lifecycleLock: InstallLifecycleLock;
   private readonly now: () => Date;
 
   public constructor(options: InstallRecordServiceOptions) {
     this.store = options.store;
     this.fs = options.fs;
+    this.lifecycleLock = options.lifecycleLock;
     this.now = options.now ?? (() => new Date());
+  }
+
+  private locationAtLockedDirectory(location: RecordLocation, lockedDirectory: string): RecordLocation {
+    return {
+      ...location,
+      ...(location.level === 'repository' ? { root: lockedDirectory } : {}),
+      path: path.join(lockedDirectory, path.basename(location.path))
+    };
+  }
+
+  private pathAtLockedRoot(location: RecordLocation, lockedDirectory: string, candidate: string): string {
+    if (location.level !== 'repository') {
+      return candidate;
+    }
+    const relative = relativeInside(location.root, path.resolve(candidate));
+    return relative === undefined ? candidate : path.join(lockedDirectory, relative);
+  }
+
+  private withLocks<T>(recordFiles: readonly string[], work: (lockedDirectories: ReadonlyMap<string, string>) => Promise<T>): Promise<T> {
+    const lockFilesByDirectory = new Map<string, string>();
+    const aliasesByDirectory = new Map<string, Set<string>>();
+    const prepareLocks = async (): Promise<void> => {
+      for (const recordFile of recordFiles) {
+        const directory = path.dirname(recordFile);
+        let canonicalDirectory: string;
+        try {
+          await this.fs.mkdir(directory, { recursive: true });
+          canonicalDirectory = await this.fs.realpath(directory);
+        } catch (error) {
+          throw recordError('RECORD.LOCK_FAILED', {
+            file: recordFile,
+            detail: error instanceof Error ? error.message : String(error),
+            cause: error
+          });
+        }
+        const aliases = aliasesByDirectory.get(canonicalDirectory) ?? new Set<string>();
+        aliases.add(path.resolve(directory));
+        aliasesByDirectory.set(canonicalDirectory, aliases);
+        if (!lockFilesByDirectory.has(canonicalDirectory)) {
+          lockFilesByDirectory.set(canonicalDirectory, path.join(canonicalDirectory, path.basename(recordFile)));
+        }
+      }
+    };
+    const lockedDirectories = new Map<string, string>();
+    const run = (orderedFiles: string[], index: number): Promise<T> => {
+      const recordFile = orderedFiles[index];
+      if (recordFile === undefined) {
+        return work(lockedDirectories);
+      }
+      return this.withLock(recordFile, (directory) => {
+        const canonicalDirectory = path.resolve(path.dirname(recordFile));
+        lockedDirectories.set(canonicalDirectory, directory);
+        for (const alias of aliasesByDirectory.get(canonicalDirectory) ?? []) {
+          lockedDirectories.set(alias, directory);
+        }
+        return run(orderedFiles, index + 1);
+      });
+    };
+    return prepareLocks().then(() => {
+      const orderedFiles = [...lockFilesByDirectory.entries()]
+        .toSorted(([left], [right]) => left < right ? -1 : (left > right ? 1 : 0))
+        .map(([, recordFile]) => recordFile);
+      return run(orderedFiles, 0);
+    });
   }
 
   /**
@@ -988,7 +1057,19 @@ export class InstallRecordService {
    * @throws {RegistryError} A `RECORD.*` error; the record is unchanged when the target save fails.
    */
   public recordInstall(input: RecordInstallInput): Promise<RecordInstallResult> {
-    return serializeByRoot(input.location.root, () => this.applyInstall(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      const lockedInput: RecordInstallInput = {
+        ...input,
+        location,
+        writtenPaths: input.writtenPaths.map((writtenPath) =>
+          this.pathAtLockedRoot(input.location, lockedDirectory, writtenPath)),
+        ...(input.workspaceRoot === undefined
+          ? {}
+          : { workspaceRoot: this.pathAtLockedRoot(input.location, lockedDirectory, input.workspaceRoot) })
+      };
+      return serializeByRoot(location.root, () => this.applyInstall(lockedInput));
+    });
   }
 
   /**
@@ -1131,7 +1212,10 @@ export class InstallRecordService {
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND` when neither file has the entry.
    */
   public recordUninstall(input: { location: RecordLocation; bundleId: string; tool: string }): Promise<RecordInstallResult> {
-    return serializeByRoot(input.location.root, () => this.applyUninstall(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const lockedInput = { ...input, location: this.locationAtLockedDirectory(input.location, lockedDirectory) };
+      return serializeByRoot(lockedInput.location.root, () => this.applyUninstall(lockedInput));
+    });
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to the public method that serializes it
@@ -1196,7 +1280,17 @@ export class InstallRecordService {
    * @param input - The file holding the entry, the bundle id, the tool and extra paths to keep.
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND`, or any `RECORD.*` load or save error.
    */
-  public async uninstallEntry(input: UninstallEntryInput): Promise<UninstallEntryResult> {
+  public uninstallEntry(input: UninstallEntryInput): Promise<UninstallEntryResult> {
+    return this.withLock(input.location.path, (lockedDirectory) =>
+      this.uninstallEntryLocked({
+        ...input,
+        location: this.locationAtLockedDirectory(input.location, lockedDirectory)
+      }));
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with uninstallEntry.
+  private async uninstallEntryLocked(input: UninstallEntryInput): Promise<UninstallEntryResult> {
     const { location, bundleId, tool } = input;
     const other = otherRepositoryLocation(location);
     const recorded: RecordedFile[] = [];
@@ -1286,7 +1380,10 @@ export class InstallRecordService {
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND` or `RECORD.MALFORMED`, or any `RECORD.*` load or save error.
    */
   public moveEntry(input: MoveEntryInput): Promise<MoveEntryResult> {
-    return serializeByRoot(input.location.root, () => this.applyMove(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const lockedInput = { ...input, location: this.locationAtLockedDirectory(input.location, lockedDirectory) };
+      return serializeByRoot(lockedInput.location.root, () => this.applyMove(lockedInput));
+    });
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to the public method that serializes it
@@ -1345,7 +1442,17 @@ export class InstallRecordService {
    * @param input - Root, the two ids and the source fields for `to`.
    * @throws {RegistryError} `RECORD.MALFORMED` for a bad id or source, or any `RECORD.*` load or save error.
    */
-  public async remapSource(input: RemapSourceInput): Promise<RemapSourceResult> {
+  public remapSource(input: RemapSourceInput): Promise<RemapSourceResult> {
+    const [committedLocation] = repositoryLocations(input.root);
+    return this.withLock(committedLocation.path, (lockedDirectory) => {
+      const lockedInput = { ...input, root: lockedDirectory };
+      return serializeByRoot(lockedDirectory, () => this.remapSourceLocked(lockedInput));
+    });
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with remapSource.
+  private async remapSourceLocked(input: RemapSourceInput): Promise<RemapSourceResult> {
     const { root, from, to } = input;
     for (const [name, value] of [['from', from], ['to', to]] as const) {
       if (typeof value !== 'string' || value === '' || FORBIDDEN_KEYS.has(value)) {
@@ -1457,7 +1564,21 @@ export class InstallRecordService {
    * removed; anything refused or failing becomes a warning.
    * @param change - The saved change.
    */
-  public async deleteSuperseded(change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>): Promise<DeleteSupersededResult> {
+  public deleteSuperseded(change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>): Promise<DeleteSupersededResult> {
+    return this.withLock(change.location.path, (lockedDirectory) => {
+      const lockedChange = {
+        ...change,
+        location: this.locationAtLockedDirectory(change.location, lockedDirectory)
+      };
+      return serializeByRoot(lockedChange.location.root, () => this.deleteSupersededLocked(lockedChange));
+    });
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with deleteSuperseded.
+  private async deleteSupersededLocked(
+    change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>
+  ): Promise<DeleteSupersededResult> {
     const deleted: string[] = [];
     const warnings: string[] = [];
     const mcp = await this.removeRecordedMcpServers(change.location.root, change.removedMcpServers ?? []);
@@ -1497,11 +1618,18 @@ export class InstallRecordService {
     servers: readonly McpServerToWrite[];
   }): Promise<RecordedMcpServer[]> {
     // The read-merge-write of the MCP file runs on the root's queue, as record changes do.
-    return serializeByRoot(input.location.root, async () => {
-      const config = await confineMcpConfig(this.fs, input.location.root, input.file.path);
-      const listed = await recordedMcpServerNames(this.store, input.location, config);
-      const written = await writeMcpServers(this.fs, input.file, input.servers, { isRecorded: (name) => listed.has(name), label: config });
-      return written.map((server): RecordedMcpServer => ({ config, ...server }));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      const file = {
+        ...input.file,
+        path: this.pathAtLockedRoot(input.location, lockedDirectory, input.file.path)
+      };
+      return serializeByRoot(location.root, async () => {
+        const config = await confineMcpConfig(this.fs, location.root, file.path);
+        const listed = await recordedMcpServerNames(this.store, location, config);
+        const written = await writeMcpServers(this.fs, file, input.servers, { isRecorded: (name) => listed.has(name), label: config });
+        return written.map((server): RecordedMcpServer => ({ config, ...server }));
+      });
     });
   }
 
@@ -1541,24 +1669,27 @@ export class InstallRecordService {
     tool: string;
     servers: readonly RecordedMcpServer[];
   }): Promise<boolean> {
-    return serializeByRoot(input.location.root, async () => {
-      const otherLocation = otherRepositoryLocation(input.location);
-      for (const location of otherLocation === undefined ? [input.location] : [input.location, otherLocation]) {
-        const file = await this.store.load(location);
-        const bundle = Object.hasOwn(file.record.bundles, input.bundleId) ? file.record.bundles[input.bundleId] : undefined;
-        const entry = bundle !== undefined && Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
-        if (entry === undefined) {
-          continue;
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      return serializeByRoot(location.root, async () => {
+        const otherLocation = otherRepositoryLocation(location);
+        for (const locationToUpdate of otherLocation === undefined ? [location] : [location, otherLocation]) {
+          const file = await this.store.load(locationToUpdate);
+          const bundle = Object.hasOwn(file.record.bundles, input.bundleId) ? file.record.bundles[input.bundleId] : undefined;
+          const entry = bundle !== undefined && Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
+          if (entry === undefined) {
+            continue;
+          }
+          const merged = uniqueMcpServers([...(entry.mcpServers ?? []), ...input.servers.filter((server) =>
+            !(entry.mcpServers ?? []).some((recorded) => mcpServerKeyOf(recorded) === mcpServerKeyOf(server)))]);
+          if (merged.length !== (entry.mcpServers ?? []).length) {
+            entry.mcpServers = merged;
+            await this.save(locationToUpdate, file.record);
+          }
+          return true;
         }
-        const merged = uniqueMcpServers([...(entry.mcpServers ?? []), ...input.servers.filter((server) =>
-          !(entry.mcpServers ?? []).some((recorded) => mcpServerKeyOf(recorded) === mcpServerKeyOf(server)))]);
-        if (merged.length !== (entry.mcpServers ?? []).length) {
-          entry.mcpServers = merged;
-          await this.save(location, file.record);
-        }
-        return true;
-      }
-      return false;
+        return false;
+      });
     });
   }
 
@@ -1659,7 +1790,24 @@ export class InstallRecordService {
    * @param changes - The saved changes, in order.
    * @throws {RegistryError} Any `RECORD.*` error from loading a file.
    */
-  public async deleteSupersededAfterAll(
+  public deleteSupersededAfterAll(
+    changes: readonly Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>[]
+  ): Promise<DeleteSupersededResult> {
+    return this.withLocks(changes.map((change) => change.location.path), (lockedDirectories) =>
+      this.deleteSupersededAfterAllLocked(changes.map((change) => {
+        const directory = lockedDirectories.get(path.resolve(path.dirname(change.location.path)));
+        return directory === undefined
+          ? change
+          : {
+            ...change,
+            location: this.locationAtLockedDirectory(change.location, directory)
+          };
+      })));
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with deleteSupersededAfterAll.
+  private async deleteSupersededAfterAllLocked(
     changes: readonly Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>[]
   ): Promise<DeleteSupersededResult> {
     const listedByRecord = new Map<string, Set<string>>();
@@ -1704,5 +1852,14 @@ export class InstallRecordService {
       result.warnings.push(...removal.warnings);
     }
     return result;
+  }
+
+  /**
+   * Run a complete install lifecycle while holding the lock for a record set.
+   * @param recordFile - Absolute path to a record in the lock set.
+   * @param work - The full read, write, record and cleanup transaction.
+   */
+  public withLock<T>(recordFile: string, work: (lockedDirectory: string) => Promise<T>): Promise<T> {
+    return this.lifecycleLock.runExclusive(recordFile, work);
   }
 }

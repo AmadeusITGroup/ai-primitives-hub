@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  type InstallLifecycleLock,
   type InstallRecord,
   RECORD_MAX_BYTES,
   type RecordFs,
@@ -117,9 +118,17 @@ describe('repository install record', () => {
   let committed: RecordLocation;
   let localOnly: RecordLocation;
 
-  const build = async (recordFs: RecordFs = new NodeRecordFs()): Promise<void> => {
+  const build = async (
+    recordFs: RecordFs = new NodeRecordFs(),
+    lifecycleLock?: InstallLifecycleLock
+  ): Promise<void> => {
     store = new RecordStore({ fs: recordFs, validator: new RecordSchemaValidator(), generatedBy: 'ai-primitives-hub-cli@0.3.0', now: () => NOW });
-    service = new InstallRecordService({ store, fs: recordFs, now: () => NOW });
+    service = new InstallRecordService({
+      store,
+      fs: recordFs,
+      lifecycleLock: lifecycleLock ?? { runExclusive: async (recordFile, work) => work(path.dirname(recordFile)) },
+      now: () => NOW
+    });
     [committed, localOnly] = await store.resolveRepository({ start: path.join(root, 'nested') });
   };
 
@@ -198,6 +207,121 @@ describe('repository install record', () => {
 
   afterEach(() => {
     fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it.skipIf(POSIX_ONLY)('deduplicates symlinked and traversed record directories in canonical order', async () => {
+    const acquired: string[] = [];
+    const active = new Set<string>();
+    const lifecycleLock: InstallLifecycleLock = {
+      runExclusive: async (recordFile, work) => {
+        const identity = fs.realpathSync.native(path.dirname(recordFile));
+        if (active.has(identity)) {
+          return work(identity);
+        }
+        acquired.push(recordFile);
+        active.add(identity);
+        try {
+          return await work(identity);
+        } finally {
+          active.delete(identity);
+        }
+      }
+    };
+    await build(new NodeRecordFs(), lifecycleLock);
+
+    const aliasDirectory = path.join(base, 'repo-alias');
+    fs.mkdirSync(path.join(root, 'nested'));
+    fs.symlinkSync(path.join(root, 'nested'), aliasDirectory, 'dir');
+    const otherRoot = path.join(base, 'repo-other');
+    fs.mkdirSync(otherRoot);
+    const aliasLocation: RecordLocation = {
+      ...committed,
+      path: `${aliasDirectory}/../${path.basename(committed.path)}`
+    };
+    const otherLocation: RecordLocation = {
+      ...committed,
+      root: otherRoot,
+      path: path.join(otherRoot, path.basename(committed.path))
+    };
+
+    await service.deleteSupersededAfterAll([aliasLocation, otherLocation, committed].map((location) => ({
+      location,
+      deletedFiles: [],
+      removedMcpServers: []
+    })));
+
+    const expectedDirectories = [root, otherRoot].map((directory) => fs.realpathSync.native(directory)).toSorted();
+    expect(acquired).toEqual(expectedDirectories.map((directory) => path.join(directory, path.basename(committed.path))));
+  });
+
+  it.skipIf(POSIX_ONLY)('keeps record writes on the locked directory if its input alias is retargeted', async () => {
+    const aliasDirectory = path.join(base, 'repo-alias');
+    const replacementDirectory = path.join(base, 'replacement-repo');
+    fs.mkdirSync(replacementDirectory);
+    fs.symlinkSync(root, aliasDirectory, 'dir');
+    const lifecycleLock: InstallLifecycleLock = {
+      runExclusive: async (recordFile, work) => {
+        const lockedDirectory = fs.realpathSync.native(path.dirname(recordFile));
+        fs.rmSync(aliasDirectory);
+        fs.symlinkSync(replacementDirectory, aliasDirectory, 'dir');
+        return work(lockedDirectory);
+      }
+    };
+    await build(new NodeRecordFs(), lifecycleLock);
+    const aliasLocation: RecordLocation = {
+      ...committed,
+      root: aliasDirectory,
+      path: path.join(aliasDirectory, path.basename(committed.path))
+    };
+
+    const result = await service.recordInstall({
+      location: aliasLocation,
+      bundleId: BUNDLE,
+      version: '1.0.0',
+      tool: 'vscode',
+      source: { sourceId: 'acme-github', type: 'github', url: 'https://github.com/acme/tools' },
+      sourceType: 'github',
+      writtenPaths: write('.github/prompts/a.prompt.md')
+    });
+
+    expect(result.location.root).toBe(root);
+    expect(fs.existsSync(committed.path)).toBe(true);
+    expect(fs.existsSync(path.join(replacementDirectory, path.basename(committed.path)))).toBe(false);
+  });
+
+  it.skipIf(POSIX_ONLY)('keeps multi-change cleanup on the locked directory if its input alias is retargeted', async () => {
+    const aliasDirectory = path.join(base, 'repo-alias');
+    const replacementDirectory = path.join(base, 'replacement-repo');
+    fs.mkdirSync(replacementDirectory);
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.mkdirSync(path.join(replacementDirectory, 'docs'));
+    fs.writeFileSync(path.join(root, 'docs', 'old.md'), 'original\n');
+    fs.writeFileSync(path.join(replacementDirectory, 'docs', 'old.md'), 'replacement\n');
+    fs.symlinkSync(root, aliasDirectory, 'dir');
+    const lifecycleLock: InstallLifecycleLock = {
+      runExclusive: async (recordFile, work) => {
+        const lockedDirectory = fs.realpathSync.native(path.dirname(recordFile));
+        fs.rmSync(aliasDirectory);
+        fs.symlinkSync(replacementDirectory, aliasDirectory, 'dir');
+        return work(lockedDirectory);
+      }
+    };
+    await build(new NodeRecordFs(), lifecycleLock);
+    const aliasLocation: RecordLocation = {
+      ...committed,
+      root: aliasDirectory,
+      path: path.join(aliasDirectory, path.basename(committed.path))
+    };
+
+    const result = await service.deleteSupersededAfterAll([{
+      location: aliasLocation,
+      deletedFiles: ['docs/old.md'],
+      removedMcpServers: []
+    }]);
+
+    expect(result.deleted).toEqual(['docs/old.md']);
+    expect(fs.existsSync(path.join(root, 'docs', 'old.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(replacementDirectory, 'docs', 'old.md'), 'utf8')).toBe('replacement\n');
   });
 
   it('keeps both entries when one bundle is installed for vscode, then kiro', async () => {

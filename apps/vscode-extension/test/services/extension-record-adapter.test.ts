@@ -181,6 +181,31 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
   const recordOtherTool = (tool: string, files: string[], bundleId = BUNDLE_ID): Promise<void> =>
     recordEntry(manager.getRecordAdapter(), root, { bundleId, tool, files, content: `# ${tool}\n`, keepExisting: true });
 
+  test('repository paths stay on the directory held by the lifecycle lock after a workspace symlink is retargeted', async () => {
+    const original = path.join(tempRoot, 'original');
+    const replacement = path.join(tempRoot, 'replacement');
+    const workspace = path.join(tempRoot, 'workspace');
+    fs.mkdirSync(original);
+    fs.mkdirSync(replacement);
+    fs.mkdirSync(path.join(original, 'nested'));
+    fs.mkdirSync(path.join(replacement, 'nested'));
+    initGitRoot(original);
+    initGitRoot(replacement);
+    fs.symlinkSync(original, workspace, 'dir');
+    const workspaceDirectory = path.join(workspace, 'nested');
+
+    const adapter = manager.getRecordAdapter();
+    const [location] = await adapter.locations(workspaceDirectory);
+    const lockedLocation = await adapter.withLock(location.path, async () => {
+      fs.unlinkSync(workspace);
+      fs.symlinkSync(replacement, workspace, 'dir');
+      return (await adapter.locations(workspaceDirectory))[0];
+    }, workspaceDirectory);
+
+    assert.strictEqual(lockedLocation.root, original);
+    assert.strictEqual(lockedLocation.path, path.join(original, RECORD_FILE));
+  });
+
   setup(() => {
     sandbox = sinon.createSandbox();
     tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'extension-record-')));

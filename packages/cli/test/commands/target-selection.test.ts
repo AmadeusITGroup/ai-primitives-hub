@@ -4,6 +4,8 @@
  */
 import {
   realpathSync,
+  symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import {
   cp,
@@ -51,7 +53,10 @@ import {
   UpdateCommand,
 } from '../../src/commands/update';
 import {
+  createTestContext,
   runCommand,
+  targetAtLockedDirectory,
+  withInstallRecordLock,
 } from '../../src/framework';
 import {
   createLegacyReleaseArchive,
@@ -112,6 +117,9 @@ describe('target selection without target-state.json', () => {
     const out: Record<string, string> = {};
     for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) {
+        if (entry.name === '.aiph.sqlite') {
+          continue;
+        }
         const file = path.join(entry.parentPath, entry.name);
         out[path.relative(dir, file)] = (await readFile(file)).toString('base64');
       }
@@ -157,6 +165,26 @@ describe('target selection without target-state.json', () => {
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a repository target on its locked root when the workspace symlink is retargeted', async () => {
+    const replacement = path.join(root, 'replacement');
+    const workspace = path.join(root, 'workspace');
+    await initGitRoot(replacement);
+    await mkdir(path.join(repo, 'nested'), { recursive: true });
+    await mkdir(path.join(replacement, 'nested'), { recursive: true });
+    symlinkSync(repo, workspace, 'dir');
+
+    const workspaceDirectory = path.join(workspace, 'nested');
+    const ctx = createTestContext({ cwd: workspaceDirectory, env: env() });
+    const target = { name: 'repo', type: 'vscode', scope: 'repository', rootPath: workspaceDirectory } as const;
+    const lockedTarget = await withInstallRecordLock(ctx, target, async (lockedDirectories) => {
+      unlinkSync(workspace);
+      symlinkSync(replacement, workspace, 'dir');
+      return targetAtLockedDirectory(ctx, target, lockedDirectories);
+    });
+
+    expect(lockedTarget.rootPath).toBe(path.join(repo, 'nested'));
   });
 
   describe('two targets and no --target', () => {

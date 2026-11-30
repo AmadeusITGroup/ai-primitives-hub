@@ -51,7 +51,7 @@ export interface ProcessIsolation {
  */
 export const listTree = async (root: string): Promise<string[]> => {
   const entries = await readdir(root, { recursive: true });
-  return entries.map(String).toSorted();
+  return entries.map(String).filter((entry) => path.basename(entry) !== '.aiph.sqlite').toSorted();
 };
 
 /**

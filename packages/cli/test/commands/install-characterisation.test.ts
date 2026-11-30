@@ -285,6 +285,9 @@ const listLabelled = async (sandbox: Sandbox, kind: 'file' | 'dir'): Promise<str
   for (const [label, root] of [['$HOME', sandbox.home], ['<workspace>', sandbox.workspace]] as const) {
     const entries = await readdir(root, { recursive: true, withFileTypes: true });
     for (const entry of entries) {
+      if (entry.name === '.aiph.sqlite') {
+        continue;
+      }
       if (kind === 'file' ? !entry.isFile() : !entry.isDirectory()) {
         continue;
       }
