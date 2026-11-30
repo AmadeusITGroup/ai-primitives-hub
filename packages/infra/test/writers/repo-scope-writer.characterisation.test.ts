@@ -181,7 +181,11 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
         const write = {
           ...result,
           written: result.written.map((filePath) => toPosix(filePath)),
-          skillDirs: result.skillDirs.map((dir) => toPosix(dir))
+          skillDirs: result.skillDirs.map((dir) => toPosix(dir)),
+          rollbackSnapshots: result.rollbackSnapshots.map((snapshot) => ({
+            ...snapshot,
+            path: toPosix(snapshot.path)
+          }))
         };
         const disk = await listFiles(fs, WORKSPACE_ROOT);
         await expect(`${JSON.stringify({ preflight, write, disk }, null, 2)}\n`).toMatchFileSnapshot(
@@ -332,7 +336,14 @@ items:
 
     expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'] });
     const result = await writer.write(files);
-    expect(result).toEqual({ written: [], skipped: ['plugins/bar/plugin.json'], skillDirs: [], writtenBundlePaths: [], installedPaths: {} });
+    expect(result).toEqual({
+      written: [],
+      skipped: ['plugins/bar/plugin.json'],
+      skillDirs: [],
+      writtenBundlePaths: [],
+      installedPaths: {},
+      rollbackSnapshots: []
+    });
     expect(await listFiles(fs, WORKSPACE_ROOT)).toEqual({});
   });
 });

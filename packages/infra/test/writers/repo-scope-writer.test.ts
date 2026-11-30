@@ -81,6 +81,93 @@ describe('RepositoryScopeWriter', () => {
     expect(await fs.exists(expected)).toBe(true);
   });
 
+  it('restores a previously existing prompt when a later repository write fails', async () => {
+    const firstPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    const secondPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'second.md');
+    class FailingFileSystem extends InMemoryFileSystem {
+      public override async writeFileBytes(filePath: string, bytes: Uint8Array): Promise<void> {
+        if (filePath === secondPath) {
+          throw new Error('injected write failure');
+        }
+        await super.writeFileBytes(filePath, bytes);
+      }
+    }
+    const fs = new FailingFileSystem();
+    fs.seed(firstPath, '# Original prompt\n');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(`id: rollback-test
+version: 1.0.0
+name: Rollback Test
+prompts:
+  - id: first
+    file: prompts/first.md
+    type: prompt
+  - id: second
+    file: prompts/second.md
+    type: prompt`)],
+      ['prompts/first.md', new TextEncoder().encode('# Replacement prompt\n')],
+      ['prompts/second.md', new TextEncoder().encode('# Failing prompt\n')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow('injected write failure');
+
+    expect(await fs.readFile(firstPath)).toBe('# Original prompt\n');
+    expect(await fs.exists(secondPath)).toBe(false);
+  });
+
+  it('preserves the write error when removing new exclusions also fails', async () => {
+    const exclusion = {
+      listExcluded: (): Promise<string[]> => Promise.resolve([]),
+      add: (): Promise<void> => Promise.reject(new Error('injected exclusion add failure')),
+      remove: (): Promise<void> => Promise.reject(new Error('injected exclusion cleanup failure'))
+    };
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({
+      fs,
+      workspaceRoot: WORKSPACE_ROOT,
+      commitMode: 'local-only',
+      exclusion
+    });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Test Prompt')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow(
+      'injected exclusion add failure; rollback also failed: injected exclusion cleanup failure'
+    );
+  });
+
+  it('does not remove an existing destination when snapshot capture fails', async () => {
+    const targetPath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    class SnapshotFailureFileSystem extends InMemoryFileSystem {
+      public override async readFileBytes(filePath: string): Promise<Uint8Array> {
+        if (filePath === targetPath) {
+          throw new Error('injected snapshot failure');
+        }
+        return super.readFileBytes(filePath);
+      }
+    }
+    const fs = new SnapshotFailureFileSystem();
+    fs.seed(targetPath, '# Existing prompt\n');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(`id: snapshot-failure
+version: 1.0.0
+name: Snapshot Failure
+prompts:
+  - id: first
+    file: prompts/first.md
+    type: prompt`)],
+      ['prompts/first.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    await expect(writer.write(files)).rejects.toThrow('injected snapshot failure');
+
+    expect(await fs.readFile(targetPath)).toBe('# Existing prompt\n');
+  });
+
   it('writes canonical collection items to the repository target', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
@@ -300,6 +387,68 @@ prompts:
     const excludePath = path.join(WORKSPACE_ROOT, '.git', 'info', 'exclude');
     expect(await fs.exists(excludePath)).toBe(true);
     expect(await fs.readFile(excludePath)).toContain('# Prompt Registry (local)');
+  });
+
+  it('keeps existing local-only exclusions for files restored by rollback', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'local-only' });
+    const filePath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'test.md');
+    const excludePath = path.join(WORKSPACE_ROOT, '.git', 'info', 'exclude');
+    fs.seed(filePath, '# Original prompt\n');
+    fs.seed(excludePath, '# Prompt Registry (local)\n.github/prompts/test.md\n');
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    const result = await writer.write(files);
+    expect(result.written).toContain(filePath);
+    await writer.removeInstalledFile('prompts/test.md');
+    expect(await fs.readFile(excludePath)).not.toContain('.github/prompts/test.md');
+    await writer.rollback(result.written, result.rollbackSnapshots);
+
+    expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
+    expect(await fs.readFile(excludePath)).toContain('.github/prompts/test.md');
+  });
+
+  it('removes a newly added local-only exclusion when rollback restores an existing file', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'local-only' });
+    const filePath = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'test.md');
+    const excludePath = path.join(WORKSPACE_ROOT, '.git', 'info', 'exclude');
+    fs.seed(filePath, '# Original prompt\n');
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(SAMPLE_MANIFEST)],
+      ['prompts/test.md', new TextEncoder().encode('# Replacement prompt\n')]
+    ]);
+
+    const result = await writer.write(files);
+    await writer.rollback(result.written, result.rollbackSnapshots);
+
+    expect(await fs.readFile(filePath)).toBe('# Original prompt\n');
+    expect(await fs.readFile(excludePath)).not.toContain('.github/prompts/test.md');
+  });
+
+  it('reports a restoration failure while restoring the remaining files', async () => {
+    const first = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'first.md');
+    const second = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'second.md');
+    const third = path.join(WORKSPACE_ROOT, '.github', 'prompts', 'third.md');
+    class FailingRestoreFs extends InMemoryFileSystem {
+      public override writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+        return file === second ? Promise.reject(new Error('restore denied')) : super.writeFileBytes(file, bytes);
+      }
+    }
+    const fs = new FailingRestoreFs();
+    fs.seed(first, 'new');
+    fs.seed(second, 'new');
+    fs.seed(third, 'new');
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const snapshots = [first, second, third].map((file) => ({ path: file, bytes: new TextEncoder().encode('old') }));
+
+    await expect(writer.rollback([first, second, third], snapshots)).rejects.toThrow('restore denied');
+    expect(await fs.readFile(first)).toBe('old');
+    expect(await fs.readFile(second)).toBe('new');
+    expect(await fs.readFile(third)).toBe('old');
   });
 
   it('does not add files to .git/info/exclude in commit mode', async () => {

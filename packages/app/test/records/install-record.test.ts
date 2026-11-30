@@ -91,10 +91,14 @@ class FailingUnlinkFs extends NodeRecordFs {
 class SecondRecordSaveFailsFs extends NodeRecordFs {
   private recordRenames = 0;
 
+  public constructor(private readonly failRecovery = false) {
+    super();
+  }
+
   public override rename(from: string, to: string): Promise<void> {
     if (to.endsWith('.lock.json')) {
       this.recordRenames += 1;
-      if (this.recordRenames === 2) {
+      if (this.recordRenames === 2 || (this.failRecovery && this.recordRenames > 2)) {
         return Promise.reject(new Error('ENOSPC: second save failed'));
       }
     }
@@ -208,6 +212,33 @@ describe('repository install record', () => {
     expect(toolsIn(committed)).toEqual(['kiro', 'vscode']);
     expect(filesOf(committed, 'vscode')).toEqual(['.github/prompts/a.prompt.md']);
     expect(filesOf(committed, 'kiro')).toEqual(['.kiro/steering/a.md']);
+  });
+
+  it.each([true, false])('restores the target record (exists: %s) when saving a synced sibling record fails', async (exists) => {
+    if (exists) {
+      await install('vscode', ['.github/prompts/a.prompt.md']);
+    }
+    await install('vscode-insiders', ['.github/prompts/a.prompt.md'], { location: localOnly });
+    const before = [exists ? read(committed) : undefined, read(localOnly)];
+    await build(new SecondRecordSaveFailsFs());
+
+    await expectCode(install('vscode', ['.github/prompts/a.prompt.md'], { version: '2.0.0' }), 'RECORD.WRITE_FAILED');
+
+    expect([fs.existsSync(committed.path) ? read(committed) : undefined, read(localOnly)]).toEqual(before);
+  });
+
+  it('marks payload rollback unsafe when restoring a partially saved record also fails', async () => {
+    await install('vscode', ['.github/prompts/a.prompt.md']);
+    await install('vscode-insiders', ['.github/prompts/a.prompt.md'], { location: localOnly });
+    await build(new SecondRecordSaveFailsFs(true));
+
+    await expect(install('vscode', ['.github/prompts/a.prompt.md'], { version: '2.0.0' })).rejects.toMatchObject({
+      code: 'RECORD.WRITE_FAILED',
+      context: { payloadRollbackUnsafe: true },
+      cause: expect.objectContaining({ code: 'RECORD.WRITE_FAILED' })
+    });
+    expect(read(committed).bundles[BUNDLE].tools.vscode.version).toBe('2.0.0');
+    expect(read(localOnly).bundles[BUNDLE].tools['vscode-insiders'].version).toBe('1.0.0');
   });
 
   it.each([

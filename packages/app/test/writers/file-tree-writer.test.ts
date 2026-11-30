@@ -21,6 +21,7 @@ import type {
   Target,
 } from '@ai-primitives-hub/core';
 import {
+  checksumBytes,
   withFileMode,
 } from '@ai-primitives-hub/core';
 import {
@@ -47,7 +48,7 @@ import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 
-const localPath = (...segments: string[]): string => path.join(...segments);
+const localPath = (...segments: string[]): string => path.resolve(...segments);
 
 class FailAfterFirstWriteFileSystem extends InMemoryFileSystem {
   private writeCount = 0;
@@ -173,6 +174,92 @@ describe('expandPath', () => {
 
 describe('FileTreeTargetWriter', () => {
   const target: Target = { name: 'test', type: 'vscode', scope: 'user', path: '/out' };
+
+  it('reports a restoration failure while restoring the remaining files', async () => {
+    const first = localPath('/out/prompts/first.md');
+    const second = localPath('/out/prompts/second.md');
+    const third = localPath('/out/prompts/third.md');
+    class FailingRestoreFs extends InMemoryFileSystem {
+      public override writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+        return file === second ? Promise.reject(new Error('restore denied')) : super.writeFileBytes(file, bytes);
+      }
+    }
+    const fs = new FailingRestoreFs();
+    fs.seed(first, 'new');
+    fs.seed(second, 'new');
+    fs.seed(third, 'new');
+    const writer = new FileTreeTargetWriter({ fs, env: {} });
+    const snapshots = [first, second, third].map((file) => ({ path: file, bytes: new TextEncoder().encode('old') }));
+
+    await expect(writer.rollback(target, [first, second, third], snapshots)).rejects.toThrow('restore denied');
+    expect(await fs.readFile(first)).toBe('old');
+    expect(await fs.readFile(second)).toBe('new');
+    expect(await fs.readFile(third)).toBe('old');
+  });
+
+  it('retains the initiating write error when restoration also fails', async () => {
+    const first = localPath('/out/prompts/first.md');
+    const second = localPath('/out/prompts/second.md');
+    class FailingWriteFs extends InMemoryFileSystem {
+      public override writeFile(file: string, content: string): Promise<void> {
+        return file === second ? Promise.reject(new Error('write denied')) : super.writeFile(file, content);
+      }
+
+      public override writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+        return file === first ? Promise.reject(new Error('restore denied')) : super.writeFileBytes(file, bytes);
+      }
+    }
+    const fs = new FailingWriteFs();
+    fs.seed(first, 'old');
+    const writer = new FileTreeTargetWriter({ fs, env: {} });
+    const files = new Map(['first', 'second'].map((name) => [`prompts/${name}.md`, new TextEncoder().encode('new')]));
+
+    const write = writer.write(target, files);
+    await expect(write).rejects.toMatchObject({ cause: expect.objectContaining({ message: 'write denied' }) });
+    await expect(write).rejects.toThrow('restore denied');
+  });
+
+  it('matches recorded owners for relative layout base directories', async () => {
+    const fs = new InMemoryFileSystem();
+    const absoluteBase = path.resolve('relative-layout-base');
+    const relativeBase = path.relative(process.cwd(), absoluteBase);
+    const destination = path.join(absoluteBase, 'custom-prompts', 'known.md');
+    const relativeDestination = path.join(relativeBase, 'custom-prompts', 'known.md');
+    const bytes = new TextEncoder().encode('# Existing prompt\n');
+    fs.seed(relativeDestination, bytes);
+    fs.seed(destination, bytes);
+    const loader = {
+      load: async () => [{
+        layouts: {
+          vscode: {
+            user: {
+              baseDir: relativeBase,
+              kindRoutes: { 'prompts/': 'custom-prompts/' },
+              skipPaths: []
+            }
+          }
+        }
+      }]
+    };
+    const writer = new FileTreeTargetWriter({ fs, env: {}, layoutLoader: loader });
+    const relativeTarget: Target = { name: 'test', type: 'vscode', scope: 'user' };
+    const plan = await writer.preflight(relativeTarget, new Map([
+      ['prompts/known.md', bytes]
+    ]), {
+      bundleId: 'known-bundle',
+      owners: [{
+        path: destination,
+        bundleId: 'known-bundle',
+        checksum: checksumBytes(bytes)
+      }]
+    });
+
+    expect(plan.conflicts).toEqual([]);
+    const result = await writer.write(relativeTarget, new Map([
+      ['prompts/known.md', bytes]
+    ]));
+    expect(result.written).toEqual([destination]);
+  });
 
   it('writes routed files into the resolved layout', async () => {
     const fs = new InMemoryFileSystem();

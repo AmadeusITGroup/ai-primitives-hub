@@ -9,6 +9,10 @@ import type {
   Target,
 } from '../domain/install/target';
 import type {
+  InstallDestinationConflict,
+  InstallDestinationWritePolicy,
+} from '../domain/install/write-conflict';
+import type {
   ExtractedFiles,
 } from './bundle-extractor';
 
@@ -37,6 +41,20 @@ export interface TargetWriteResult {
    * record it in the lockfile so uninstall can find the file again.
    */
   installedPaths?: Record<string, string>;
+  /**
+   * Previous destination states for rollback after a partially completed
+   * install. `bytes: null` means the path did not exist before the write.
+   */
+  rollbackSnapshots?: TargetWriteSnapshot[];
+}
+
+/** Previous state of one path touched by a target write. */
+export interface TargetWriteSnapshot {
+  path: string;
+  bytes: Uint8Array | null;
+  executable?: boolean;
+  /** Whether this path was already excluded before a repository local-only write. */
+  previouslyExcluded?: boolean;
 }
 
 /**
@@ -51,6 +69,8 @@ export interface TargetWritePlan {
   writable: string[];
   /** Bundle-relative files the writer cannot place. */
   skipped: string[];
+  /** Existing destinations that violate the install ownership policy. */
+  conflicts?: InstallDestinationConflict[];
 }
 
 /**
@@ -66,7 +86,11 @@ export interface TargetWriter {
    * @param files Extracted bundle files.
    * @returns A deterministic write plan.
    */
-  preflight?(target: Target, files: ExtractedFiles): Promise<TargetWritePlan>;
+  preflight?(
+    target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<TargetWritePlan>;
 
   /**
    * Write the bundle into the target.
@@ -74,18 +98,27 @@ export interface TargetWriter {
    * @param files Extracted bundle files.
    * @returns TargetWriteResult.
    */
-  write(target: Target, files: ExtractedFiles): Promise<TargetWriteResult>;
+  write(
+    target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<TargetWriteResult>;
 
   /**
    * Best-effort rollback for paths returned in `TargetWriteResult.written`.
    *
    * This is optional for compatibility with existing custom writers. Built-in
    * writers implement it so a late skipped result or write-policy failure does
-   * not leave files behind without a lockfile entry.
+   * not leave files behind without a lockfile entry. Built-in writers attempt
+   * every restoration and reject with recovery details if any attempt fails.
    * @param target Target chosen via `--target <name>`.
    * @param written Absolute paths returned by a prior write.
    */
-  rollback?(target: Target, written: readonly string[]): Promise<void>;
+  rollback?(
+    target: Target,
+    written: readonly string[],
+    snapshots?: readonly TargetWriteSnapshot[]
+  ): Promise<void>;
 
   /**
    * Remove a single file from the target.

@@ -28,6 +28,7 @@ export {
 
 export {
   manifestPlacementItems,
+  mergeRollbackSnapshots,
   removeSupersededFiles,
   TargetWriteRejectedError,
   writeBundleSafely,

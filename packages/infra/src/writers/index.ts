@@ -5,6 +5,7 @@
 export * from './zip-writer';
 export * from './repo-scope-writer';
 export * from './git-info-exclude';
+export * from './restore-target-writes';
 
 /**
  * Built-in target layout defaults (single source of truth — `app`'s

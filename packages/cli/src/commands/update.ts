@@ -40,6 +40,8 @@ import type {
   HttpClient,
   HubSourceSpec,
   Installable,
+  InstallDestinationOwner,
+  InstallDestinationWritePolicy,
   RecordLevel,
   RecordLocation,
   RegistrySource,
@@ -88,6 +90,8 @@ import {
   finishRecordRun,
   formatOutput,
   inferTargetName,
+  installDestinationOwners,
+  installDestinationWritePolicy,
   loadInquirer,
   loadTargets,
   lockfilePathForTarget,
@@ -97,6 +101,7 @@ import {
   type PreparedRecordSelection,
   prepareOldFileOnly,
   prepareRecordDecision,
+  prepareRecordForTarget,
   readTargetsSafely,
   type RecordDecision,
   recordOutputFields,
@@ -109,6 +114,7 @@ import {
   resolveEffectiveTarget,
   type TargetOverrides,
   tokensForRecordSource,
+  unrecordedDestinationWritePolicy,
   writerEnv,
 } from '../framework';
 
@@ -204,6 +210,8 @@ export interface UpdateOptions {
   noHubSync?: boolean;
   scope?: 'user' | 'repository';
   commitMode?: RepositoryCommitMode;
+  /** Allow replacement of existing files with no prepared install-record owner. */
+  force?: boolean;
 }
 
 export class UpdateCommand extends BaseUpdateCommand {
@@ -224,6 +232,7 @@ export class UpdateCommand extends BaseUpdateCommand {
         --dry-run               Check for updates without applying
         --interactive           Interactive mode: select which updates to apply
         --no-hub-sync           Skip syncing hub before checking updates
+        --force                 Allow replacing existing files not recorded as installed
         -o, --output <format>  Output format (text, json, yaml, ndjson)
 
       Examples:
@@ -240,6 +249,7 @@ export class UpdateCommand extends BaseUpdateCommand {
   public dryRun = Option.Boolean('--dry-run', false);
   public interactive = Option.Boolean('--interactive', false);
   public noHubSync = Option.Boolean('--no-hub-sync', false);
+  public force = Option.Boolean('--force', false);
   public scope = Option.String('--scope');
   public commitMode = Option.String('--commit-mode');
 
@@ -256,6 +266,7 @@ export class UpdateCommand extends BaseUpdateCommand {
       dryRun: this.dryRun,
       interactive: this.interactive,
       noHubSync: this.noHubSync,
+      force: this.force,
       scope: this.scope as 'user' | 'repository' | undefined,
       commitMode: this.commitMode as RepositoryCommitMode | undefined
     };
@@ -266,7 +277,8 @@ export class UpdateCommand extends BaseUpdateCommand {
       // Without an inferred target the record decides; read-only first, so a failing run changes nothing.
       const input = { command: 'update', lockfile: this.lockfile, scope: opts.scope };
       const run: RecordUpdateBase = {
-        ctx, fmt, http, tokens, overrides: opts, dryRun: this.dryRun, interactive: this.interactive, noHubSync: this.noHubSync
+        ctx, fmt, http, tokens, overrides: opts, dryRun: this.dryRun, interactive: this.interactive,
+        noHubSync: this.noHubSync, force: this.force
       };
       const targetName = await inferTargetName(ctx, opts.target);
       if (targetName === undefined) {
@@ -328,7 +340,9 @@ export class UpdateCommand extends BaseUpdateCommand {
         return renderNoUpdates(ctx, fmt, bundleIds.length, skipped.length, discoveryFailures);
       }
 
-      const { updatedCount, updateResults, failures: updateFailures } = await applyUpdates(toInstall, target, scope, commitMode, lockPath, ctx, http, tokens);
+      const { updatedCount, updateResults, failures: updateFailures } = await applyUpdates(
+        toInstall, target, scope, commitMode, lockPath, ctx, http, tokens, opts.force === true
+      );
       const failures = [...discoveryFailures, ...updateFailures];
 
       formatOutput({
@@ -654,7 +668,13 @@ function writerFor(ctx: Context, target: Target, scope: string, commitMode: Repo
   }
   const transformer = TransformerRegistry.withBuiltIns().getTransformer(target.type);
   const layoutLoader = createLayoutLoader(ctx);
-  return new FileTreeTargetWriter({ fs: ctx.fs, env: writerEnv(ctx.env, effectiveScope), transformer, layoutLoader });
+  return new FileTreeTargetWriter({
+    fs: ctx.fs,
+    env: writerEnv(ctx.env, effectiveScope),
+    cwd: ctx.cwd(),
+    transformer,
+    layoutLoader
+  });
 }
 
 async function applyUpdates(
@@ -665,7 +685,8 @@ async function applyUpdates(
   lockPath: string,
   ctx: Context,
   http: HttpClient,
-  tokens: TokenProvider
+  tokens: TokenProvider,
+  force: boolean
 ): Promise<{ updatedCount: number; updateResults: UpdateEntry[]; failures: string[] }> {
   let updatedCount = 0;
   const updateResults: UpdateEntry[] = [];
@@ -673,7 +694,7 @@ async function applyUpdates(
 
   for (const candidate of toInstall) {
     try {
-      await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens);
+      await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens, force);
       updateResults.push({ bundleId: candidate.bundleId, from: candidate.from, to: candidate.to });
       updatedCount++;
     } catch (err) {
@@ -711,13 +732,29 @@ async function applyUpdate(
   lockPath: string,
   ctx: Context,
   http: HttpClient,
-  tokens: TokenProvider
+  tokens: TokenProvider,
+  force: boolean
 ): Promise<void> {
   const { dl, files, manifest } = await downloadCandidate(candidate, http, tokens);
   const isArtifactory = candidate.source.type === 'artifactory';
+  const lock = await readLockfile(lockPath, ctx.fs);
+  if (lock === null) {
+    return;
+  }
+  const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
+  const prepared = await prepareRecordForTarget(ctx, target);
+  const conflictPolicy = prepared === undefined
+    ? unrecordedDestinationWritePolicy(lockKey, manifest.version, force)
+    : await installDestinationWritePolicy(prepared.service, prepared.locations, lockKey, manifest.version, force);
 
   const writer = writerFor(ctx, target, scope, commitMode);
-  const { installableFiles: targetFiles, result } = await writeBundleSafely(writer, target, files, manifest);
+  const { installableFiles: targetFiles, result } = await writeBundleSafely(
+    writer,
+    target,
+    files,
+    manifest,
+    conflictPolicy
+  );
 
   const entry: LockfileBundleEntry = {
     version: manifest.version,
@@ -731,15 +768,15 @@ async function applyUpdate(
     entry.commitMode = commitMode;
   }
 
-  const lock = await readLockfile(lockPath, ctx.fs);
-  if (lock === null) {
-    return;
-  }
-  const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
   const previousFiles = lock.bundles[lockKey]?.files;
   let nextLock = upsertBundleEntry(lock, lockKey, entry);
   nextLock = upsertSource(nextLock, candidate.entry.sourceId, candidate.source);
-  await writeLockfile(lockPath, nextLock, ctx.fs);
+  try {
+    await writeLockfile(lockPath, nextLock, ctx.fs);
+  } catch (cause) {
+    await writer.rollback?.(target, result.written, result.rollbackSnapshots);
+    throw cause;
+  }
   await removeSupersededFiles(writer, target, previousFiles, entry.files);
 }
 
@@ -817,6 +854,7 @@ interface RecordUpdateRun {
   overrides: TargetOverrides;
   dryRun: boolean;
   interactive: boolean;
+  force: boolean;
 }
 
 /** What {@link updateFromRecord} reports. */
@@ -873,11 +911,20 @@ async function writeForTarget(
   target: Target,
   files: ExtractedFiles,
   manifest: ValidatedManifest,
-  exclusion?: RepositoryExclusion
-): Promise<string[]> {
+  exclusion?: RepositoryExclusion,
+  conflictPolicy?: InstallDestinationWritePolicy
+): Promise<{ written: string[]; rollback: () => Promise<void> }> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
-  const { result } = await writeBundleSafely(writer, target, files, manifest);
-  return [...result.written];
+  const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
+  return {
+    written: [...result.written],
+    rollback: async () => {
+      if (writer.rollback === undefined) {
+        throw new Error('target writer does not support rollback after record persistence fails');
+      }
+      await writer.rollback(target, result.written, result.rollbackSnapshots);
+    }
+  };
 }
 
 /**
@@ -931,13 +978,17 @@ async function planRecordUpdates(
  * @param item Plan item.
  * @param candidate Its update candidate, looked up from the decided source.
  * @param siblingTargets Mapped targets of the bundle's other tools.
+ * @param originalOwners
+ * @param releasedOwners
  * @returns The record changes and the siblings synced or left out of date.
  */
 async function applyRecordUpdate(
   run: RecordUpdateRun,
   item: RecordPlanItem,
   candidate: UpdateCandidate,
-  siblingTargets: ReadonlyMap<string, Target>
+  siblingTargets: ReadonlyMap<string, Target>,
+  originalOwners: readonly InstallDestinationOwner[],
+  releasedOwners: InstallDestinationOwner[]
 ): Promise<{
   version: string;
   changes: RecordInstallResult[];
@@ -955,10 +1006,28 @@ async function applyRecordUpdate(
   const record = async (tool: string, location: RecordLocation, target: Target, syncSiblings: false | ((sibling: string) => boolean)) => {
     // An MCP server another writer put in the tool's file refuses the update before any file is written.
     await checkPlannedInstallMcp(prepared.service, { bundleId, tool, location }, target, ctx, manifest.version, mcp);
-    return recordPlannedInstall(
-      prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      await writeForTarget(ctx, target, files, manifest, prepared.exclusion), syncSiblings, { name: manifest.id, files }, mcp
+    const conflictPolicy = await installDestinationWritePolicy(
+      prepared.service,
+      prepared.selection.locations,
+      item.bundleId,
+      item.entry.version,
+      run.force,
+      releasedOwners
     );
+    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
+    const recordResult = await recordPlannedInstall(
+      prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback
+    );
+    const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
+      path.resolve(recordResult.location.root, ...file.split('/'))
+    ));
+    for (const owner of originalOwners) {
+      if (relinquishedPaths.has(owner.path) && !releasedOwners.includes(owner)) {
+        releasedOwners.push(owner);
+      }
+    }
+    return recordResult;
   };
   // The primary save only finds the siblings: each keeps its entry, and the files it lists, until
   // its own update succeeds, so a failed sibling keeps its version and the cleanup keeps its files.
@@ -1054,6 +1123,8 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
     const rows = await service.listEntries(selection.locations);
     const done = new Set<string>();
     const changes: RecordInstallResult[] = [];
+    const originalOwners = await installDestinationOwners(service, selection.locations);
+    const releasedOwners: InstallDestinationOwner[] = [];
     for (const { item, candidate } of found.filter((pair) => chosen.has(pair.candidate))) {
       const key = entryKey(item.bundleId, item.entry.version, item.tool);
       if (done.has(key)) {
@@ -1069,7 +1140,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
         }
       }
       try {
-        const applied = await applyRecordUpdate(run, item, candidate, siblingTargets);
+        const applied = await applyRecordUpdate(run, item, candidate, siblingTargets, originalOwners, releasedOwners);
         changes.push(...applied.changes);
         done.add(key);
         data.updates.push({ bundleId: item.bundleId, tool: item.tool, from: candidate.from, to: applied.version });
@@ -1153,6 +1224,8 @@ async function updateOldFileOnly(run: RecordUpdateRun): Promise<OldFileUpdate | 
     return checkedOnly;
   }
   const toInstall = await selectUpdatesInteractively(run.interactive, candidates);
-  const applied = await applyUpdates(toInstall, target, target.scope, target.commitMode ?? 'commit', lockPath, ctx, http, tokens);
+  const applied = await applyUpdates(
+    toInstall, target, target.scope, target.commitMode ?? 'commit', lockPath, ctx, http, tokens, run.force
+  );
   return { ...checkedOnly, updated: applied.updatedCount, updates: applied.updateResults, failures: [...failures, ...applied.failures] };
 }

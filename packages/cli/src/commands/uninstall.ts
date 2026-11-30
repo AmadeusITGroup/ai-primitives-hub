@@ -380,6 +380,7 @@ export const createWriterFactory = (
     return new FileTreeTargetWriter({
       fs: ctx.fs,
       env: writerEnv(ctx.env, scope),
+      cwd: ctx.cwd(),
       transformer,
       layoutLoader
     });

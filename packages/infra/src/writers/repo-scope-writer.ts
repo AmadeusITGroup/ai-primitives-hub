@@ -18,17 +18,23 @@ import type {
   ExtractedFile,
   ExtractedFiles,
   FileSystem,
+  InstallDestinationConflict,
+  InstallDestinationWritePolicy,
   PrimitiveKind,
   RepositoryExclusion,
   Target,
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
+  TargetWriteSnapshot,
 } from '@ai-primitives-hub/core';
 import {
   applyFileMode,
   categoryOf,
+  checksumBytes,
+  classifyInstallDestination,
   getSkillName,
+  InstallDestinationConflictError,
   isPrimitiveKind,
   normalizePrimitiveKind,
   verifyWrittenBytes,
@@ -39,6 +45,10 @@ import {
 import {
   GitInfoExclude,
 } from './git-info-exclude';
+import {
+  restoreTargetWrites,
+  rollbackAfterFailure,
+} from './restore-target-writes';
 
 /**
  * Commit mode for repository-scoped installations.
@@ -90,6 +100,7 @@ interface WriteResult {
   writtenBundlePaths: string[];
   /** Bundle path → installed path relative to `.github/`, using `/`. */
   installedPaths: Record<string, string>;
+  rollbackSnapshots: TargetWriteSnapshot[];
 }
 
 /**
@@ -120,6 +131,13 @@ export class RepositoryScopeWriter {
     this.workspaceRoot = opts.workspaceRoot;
     this.commitMode = opts.commitMode;
     this.exclusion = opts.exclusion ?? new GitInfoExclude({ fs: opts.fs, workspaceRoot: opts.workspaceRoot });
+  }
+
+  private async restoreFiles(
+    written: readonly string[],
+    snapshotByPath: ReadonlyMap<string, TargetWriteSnapshot>
+  ): Promise<void> {
+    await restoreTargetWrites(this.fs, written, [...snapshotByPath.values()]);
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await -- Intentionally async for interface compatibility
@@ -226,6 +244,7 @@ export class RepositoryScopeWriter {
    * @param directories Accumulates installed directory paths.
    * @param writtenBundlePaths Accumulates bundle-relative paths written.
    * @param installedPaths Accumulates where each bundle path was written.
+   * @param snapshots
    */
   private async installDirectoryItem(
     p: { file: string; id?: string },
@@ -234,7 +253,8 @@ export class RepositoryScopeWriter {
     written: string[],
     directories: string[],
     writtenBundlePaths: string[],
-    installedPaths: Record<string, string>
+    installedPaths: Record<string, string>,
+    snapshots: Map<string, TargetWriteSnapshot>
   ): Promise<void> {
     // Match whole path segments: item `foo` must not pick up `foo-bar/` files.
     const sourcePrefix = `${path.posix.dirname(p.file)}/`;
@@ -243,6 +263,7 @@ export class RepositoryScopeWriter {
       if (bundlePath.startsWith(sourcePrefix)) {
         const relativePath = bundlePath.slice(sourcePrefix.length);
         const targetPath = path.join(directory, relativePath);
+        await this.captureSnapshot(targetPath, snapshots);
         await this.writeBytesVerified(targetPath, bytes);
         written.push(targetPath);
         writtenBundlePaths.push(bundlePath);
@@ -271,7 +292,8 @@ export class RepositoryScopeWriter {
     directories: string[],
     writtenBundlePaths: string[],
     installedPaths: Record<string, string>,
-    allowedKinds: ReadonlySet<PrimitiveKind> | null
+    allowedKinds: ReadonlySet<PrimitiveKind> | null,
+    snapshots: Map<string, TargetWriteSnapshot>
   ): Promise<void> {
     // Directory items resolving to one destination (e.g. skills/a/x and
     // skills/b/x) would overwrite each other: the first one wins.
@@ -295,12 +317,22 @@ export class RepositoryScopeWriter {
         if (hasFiles) {
           taken.add(destination);
         }
-        await this.installDirectoryItem(p, subdirectory, files, written, directories, writtenBundlePaths, installedPaths);
+        await this.installDirectoryItem(
+          p,
+          subdirectory,
+          files,
+          written,
+          directories,
+          writtenBundlePaths,
+          installedPaths,
+          snapshots
+        );
       } else {
         const bytes = files.get(p.file);
         if (bytes) {
           const targetPath = this.getTargetPath({ type: p.type, file: p.file });
           if (targetPath) {
+            await this.captureSnapshot(targetPath, snapshots);
             await this.writeBytesVerified(targetPath, bytes);
             written.push(targetPath);
             writtenBundlePaths.push(p.file);
@@ -319,6 +351,73 @@ export class RepositoryScopeWriter {
    */
   private toInstalledPath(targetPath: string): string {
     return path.relative(path.join(this.workspaceRoot, '.github'), targetPath).split(path.sep).join('/');
+  }
+
+  private async captureSnapshot(
+    targetPath: string,
+    snapshots: Map<string, TargetWriteSnapshot>
+  ): Promise<void> {
+    if (snapshots.has(targetPath)) {
+      return;
+    }
+    if (!await this.fs.exists(targetPath)) {
+      snapshots.set(targetPath, { path: targetPath, bytes: null });
+      return;
+    }
+    const [bytes, stats] = await Promise.all([
+      this.fs.readFileBytes(targetPath),
+      this.fs.stat(targetPath)
+    ]);
+    const mode = stats.mode;
+    snapshots.set(targetPath, {
+      path: targetPath,
+      bytes,
+      ...(mode === undefined
+        ? {}
+        : {
+          executable: [0o100, 0o010, 0o001].some(
+            (executableBit) => Math.floor(mode / executableBit) % 2 === 1
+          )
+        })
+    });
+  }
+
+  private async findConflicts(
+    targetPaths: readonly string[],
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<InstallDestinationConflict[]> {
+    if (conflictPolicy === undefined) {
+      return [];
+    }
+    const conflicts: InstallDestinationConflict[] = [];
+    for (const targetPath of new Set(targetPaths)) {
+      const exists = await this.fs.exists(targetPath);
+      let observedChecksum: string | undefined;
+      if (exists && (
+        conflictPolicy.owners.some((owner) =>
+          owner.path === targetPath
+          && (owner.bundleId === conflictPolicy.bundleId
+            || (conflictPolicy.bundleIdentity !== undefined && owner.identity === conflictPolicy.bundleIdentity))
+        )
+        || conflictPolicy.releasedOwners?.some((owner) => owner.path === targetPath) === true
+      )) {
+        observedChecksum = checksumBytes(await this.fs.readFileBytes(targetPath));
+      }
+      const conflict = classifyInstallDestination({
+        path: targetPath,
+        bundleId: conflictPolicy.bundleId,
+        bundleIdentity: conflictPolicy.bundleIdentity,
+        force: conflictPolicy.force,
+        exists,
+        observedChecksum,
+        owners: conflictPolicy.owners,
+        releasedOwners: conflictPolicy.releasedOwners
+      });
+      if (conflict !== undefined) {
+        conflicts.push(conflict);
+      }
+    }
+    return conflicts;
   }
 
   /**
@@ -400,11 +499,13 @@ export class RepositoryScopeWriter {
    * Plan a repository write without changing the filesystem.
    * @param files Extracted bundle files.
    * @param allowedKinds Optional canonical target allowlist.
+   * @param conflictPolicy
    * @returns Bundle-relative writable and skipped paths.
    */
   public async preflight(
     files: ExtractedFiles,
-    allowedKinds?: readonly PrimitiveKind[]
+    allowedKinds?: readonly PrimitiveKind[],
+    conflictPolicy?: InstallDestinationWritePolicy
   ): Promise<TargetWritePlan> {
     const manifestBytes = files.get('deployment-manifest.yml');
     if (manifestBytes === undefined) {
@@ -414,6 +515,7 @@ export class RepositoryScopeWriter {
     const allowed = allowedKinds === undefined ? null : new Set(allowedKinds);
     const writable: string[] = [];
     const skipped: string[] = [];
+    const targetPaths: string[] = [];
 
     const taken = new Set<string>();
 
@@ -437,67 +539,150 @@ export class RepositoryScopeWriter {
         } else {
           taken.add(destination);
           writable.push(...matches);
+          const targetDirectory = path.join(this.workspaceRoot, '.github', destination);
+          targetPaths.push(...matches.map((bundlePath) =>
+            path.join(targetDirectory, bundlePath.slice(prefix.length))
+          ));
         }
         continue;
       }
       if (files.has(item.file) && this.getTargetPath({ type: item.type, file: item.file }) !== null) {
         writable.push(item.file);
+        const targetPath = this.getTargetPath({ type: item.type, file: item.file });
+        if (targetPath !== null) {
+          targetPaths.push(targetPath);
+        }
       } else {
         skipped.push(item.file);
       }
     }
 
-    return { writable, skipped };
+    const conflicts = await this.findConflicts(targetPaths, conflictPolicy);
+    return conflictPolicy === undefined
+      ? { writable, skipped }
+      : { writable, skipped, conflicts };
   }
 
   /**
    * Write bundle files to repository scope.
    * @param files - Extracted bundle files.
    * @param allowedKinds
+   * @param conflictPolicy
    * @returns Write result with written paths.
    */
-  public async write(files: ExtractedFiles, allowedKinds?: readonly PrimitiveKind[]): Promise<WriteResult> {
+  public async write(
+    files: ExtractedFiles,
+    allowedKinds?: readonly PrimitiveKind[],
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<WriteResult> {
+    const plan = await this.preflight(files, allowedKinds, conflictPolicy);
+    if ((plan.conflicts?.length ?? 0) > 0) {
+      throw new InstallDestinationConflictError(plan.conflicts ?? []);
+    }
     const written: string[] = [];
     const skipped: string[] = [];
     const directories: string[] = [];
     const writtenBundlePaths: string[] = [];
     const installedPaths: Record<string, string> = {};
+    const snapshots = new Map<string, TargetWriteSnapshot>();
     const allowed = allowedKinds === undefined ? null : new Set(allowedKinds);
+    let previouslyExcluded: Set<string> | undefined;
 
     const manifestBytes = files.get('deployment-manifest.yml');
     if (!manifestBytes) {
-      return { written, skipped, skillDirs: directories, writtenBundlePaths, installedPaths };
+      return {
+        written,
+        skipped,
+        skillDirs: directories,
+        writtenBundlePaths,
+        installedPaths,
+        rollbackSnapshots: []
+      };
     }
 
     const manifest = await this.parseManifest(manifestBytes);
 
-    await this.processManifestItems(
-      this.getManifestItems(manifest),
-      files,
-      written,
-      skipped,
-      directories,
-      writtenBundlePaths,
-      installedPaths,
-      allowed
-    );
+    try {
+      await this.processManifestItems(
+        this.getManifestItems(manifest),
+        files,
+        written,
+        skipped,
+        directories,
+        writtenBundlePaths,
+        installedPaths,
+        allowed,
+        snapshots
+      );
 
-    // Update git exclude for local-only mode
-    if (this.commitMode === 'local-only') {
-      await this.exclusion.add(written);
+      if (this.commitMode === 'local-only') {
+        previouslyExcluded = new Set(await this.exclusion.listExcluded(written));
+        for (const snapshot of snapshots.values()) {
+          snapshot.previouslyExcluded = previouslyExcluded.has(snapshot.path);
+        }
+        await this.exclusion.add(written);
+      }
+    } catch (cause) {
+      const excludedBeforeWrite = previouslyExcluded;
+      return rollbackAfterFailure(cause, async () => {
+        const failures: unknown[] = [];
+        try {
+          await this.restoreFiles([...snapshots.keys()], snapshots);
+        } catch (error) {
+          failures.push(error);
+        }
+        if (excludedBeforeWrite !== undefined) {
+          try {
+            await this.exclusion.remove(written.filter((targetPath) => !excludedBeforeWrite.has(targetPath)));
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (failures.length > 0) {
+          throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
+        }
+      });
     }
 
-    return { written, skipped, skillDirs: directories, writtenBundlePaths, installedPaths };
+    return {
+      written,
+      skipped,
+      skillDirs: directories,
+      writtenBundlePaths,
+      installedPaths,
+      rollbackSnapshots: [...snapshots.values()]
+    };
   }
 
   /**
    * Remove paths written by a rejected repository installation.
    * @param written Absolute paths returned by `write`.
+   * @param snapshots
    */
-  public async rollback(written: readonly string[]): Promise<void> {
-    await this.removePaths([...written]);
+  public async rollback(
+    written: readonly string[],
+    snapshots: readonly TargetWriteSnapshot[] = []
+  ): Promise<void> {
+    const snapshotByPath = new Map(snapshots.map((snapshot) => [snapshot.path, snapshot]));
+    const operations = [(): Promise<void> => this.restoreFiles(written, snapshotByPath)];
     if (this.commitMode === 'local-only') {
-      await this.exclusion.remove([...written]);
+      const newlyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded !== true);
+      const previouslyExcluded = written.filter((targetPath) => snapshotByPath.get(targetPath)?.previouslyExcluded === true);
+      operations.push(() => this.exclusion.remove(newlyExcluded));
+      if (previouslyExcluded.length > 0) {
+        operations.push(() => this.exclusion.add(previouslyExcluded));
+      }
+    }
+    const failures: unknown[] = [];
+    for (const operation of operations) {
+      try {
+        await operation();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
     }
   }
 
@@ -645,23 +830,37 @@ export class RepositoryScopeWriterAdapter implements TargetWriter {
    * RepositoryScopeWriter already has workspaceRoot and commitMode.
    * @param _target
    * @param files
+   * @param conflictPolicy
    */
-  public async write(_target: Target, files: ExtractedFiles): Promise<TargetWriteResult> {
-    const result = await this.writer.write(files, _target.allowedKinds);
+  public async write(
+    _target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<TargetWriteResult> {
+    const result = await this.writer.write(files, _target.allowedKinds, conflictPolicy);
     return {
       written: result.written,
       skipped: result.skipped,
       writtenBundlePaths: result.writtenBundlePaths,
-      installedPaths: result.installedPaths
+      installedPaths: result.installedPaths,
+      rollbackSnapshots: result.rollbackSnapshots
     };
   }
 
-  public async preflight(target: Target, files: ExtractedFiles): Promise<TargetWritePlan> {
-    return this.writer.preflight(files, target.allowedKinds);
+  public async preflight(
+    target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy
+  ): Promise<TargetWritePlan> {
+    return this.writer.preflight(files, target.allowedKinds, conflictPolicy);
   }
 
-  public async rollback(_target: Target, written: readonly string[]): Promise<void> {
-    await this.writer.rollback(written);
+  public async rollback(
+    _target: Target,
+    written: readonly string[],
+    snapshots?: readonly TargetWriteSnapshot[]
+  ): Promise<void> {
+    await this.writer.rollback(written, snapshots);
   }
 
   /**
