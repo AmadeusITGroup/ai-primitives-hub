@@ -2128,6 +2128,7 @@ function handleInstallError(
  * @param verbose Whether to write `[verbose]` progress lines to stdout.
  * @param sourceAwareDependencyCache Optional command-scoped source-aware cache.
  * @returns The extracted files, or `null` if the bundle couldn't be resolved/fetched.
+ * @throws {RegistryError} `CONFIG.UNSUPPORTED_SOURCE_TYPE` for a source type it cannot install from.
  */
 export async function fetchFilesForSource(
   src: LockfileSourceEntry,
@@ -2145,6 +2146,21 @@ export async function fetchFilesForSource(
     }
     const files = await readLocalBundle(src.url, ctx.fs);
     return new Map(files);
+  }
+  if (src.type === 'local-awesome-copilot') {
+    const resolver = new SourceDispatcher({ fs: ctx.fs }).resolverFor({
+      id: entry.sourceId, name: entry.sourceId, type: 'local-awesome-copilot', url: src.url,
+      enabled: true, priority: 0,
+      config: { collectionsPath: src.collectionsPath }
+    });
+    const installable = await resolver?.resolve({ bundleId, bundleVersion: entry.version });
+    if (installable?.inlineBytes === undefined) {
+      if (verbose) {
+        ctx.stdout.write(`[verbose] No collection ${bundleId} in ${src.url}\n`);
+      }
+      return null;
+    }
+    return new Map(await new ZipBundleExtractor().extract(installable.inlineBytes));
   }
   if (src.type === 'artifactory') {
     const sourceConfig: RegistrySource = {
@@ -2265,8 +2281,10 @@ export async function fetchFilesForSource(
     const files = await new ZipBundleExtractor().extract(dl.bytes);
     return new Map(files);
   }
-  if (verbose) {
-    ctx.stdout.write(`[verbose] Unsupported source type: ${src.type}\n`);
-  }
-  return null;
+  throw new RegistryError({
+    code: 'CONFIG.UNSUPPORTED_SOURCE_TYPE',
+    message: `bundles from "${src.type}" sources cannot be installed by profile install, profile activate or record replay`,
+    hint: 'Supported source types: local, local-awesome-copilot, github, awesome-copilot, artifactory.',
+    context: { sourceType: src.type, sourceUrl: src.url, bundleId }
+  });
 }
