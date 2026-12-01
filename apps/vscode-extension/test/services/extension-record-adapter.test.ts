@@ -1119,7 +1119,7 @@ suite('user record', function () {
     assert.deepStrictEqual(snapshotTree(home), new Map(), 'nothing written under home');
     assert.strictEqual(fs.readFileSync(userRecordPath(), 'utf8'), malformed);
     assert.strictEqual(showError.callCount, 1);
-    assert.ok(String(showError.firstCall.args[0]).includes(userRecordPath()), String(showError.firstCall.args[0]));
+    assert.ok(String(showError.firstCall.args[0]).includes(fs.realpathSync.native(userRecordPath())), String(showError.firstCall.args[0]));
   });
 
   test('in WSL a user-scope install is recorded in RegistryStorage, the user record is never created, and that is logged once', async () => {

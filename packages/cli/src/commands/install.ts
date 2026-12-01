@@ -510,6 +510,11 @@ export class InstallCommand extends BaseInstallCommand {
     try {
       if (typedTarget) {
         const target = await resolveCommandTarget(ctx, 'install', opts.target, opts);
+        const { bundle: noBundle, lockfile: noLockfile } = validateInputs(opts, { flags: ['bundle', 'lockfile'] });
+        if (noBundle && noLockfile && !opts.from && !opts.source && !opts.interactive) {
+          return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
+            this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles, [target]);
+        }
         return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
           this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles);
       }

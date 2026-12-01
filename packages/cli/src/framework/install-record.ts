@@ -558,27 +558,29 @@ export const withInstallRecordLocks = async <T>(
 };
 
 /**
- * Hold both possible default record levels while an unscoped command selects its level.
+ * Hold both possible default record levels while a command selects its level.
  * @param ctx - CLI context.
  * @param work - The operation after level selection.
  * @param additionalRecordFiles - Explicit record files whose directories must also be locked.
+ * @param targets - Targets whose record roots must join the same canonical acquisition batch.
  */
 export const withPotentialInstallRecordLocks = async <T>(
   ctx: Context,
   work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
-  additionalRecordFiles: readonly string[] = []
+  additionalRecordFiles: readonly string[] = [],
+  targets: readonly Target[] = []
 ): Promise<T> => {
   const services = createRecordServices();
   const [repository] = await services.store.resolveRepository({ start: ctx.cwd() });
   const user = userRecordLocation(services.store, ctx.env);
-  return withRecordFileLocks(services.service, [repository.path, user.path, ...additionalRecordFiles], (lockedDirectories) => {
+  return withInstallRecordLocks(ctx, targets, (lockedDirectories) => {
     const mapped = new Map(lockedDirectories);
     const directory = lockedDirectories.get(path.resolve(repository.root));
     if (directory !== undefined) {
       mapped.set(path.resolve(ctx.cwd()), path.resolve(directory, path.relative(repository.root, ctx.cwd())));
     }
     return work(mapped);
-  });
+  }, [repository.path, user.path, ...additionalRecordFiles]);
 };
 
 /**

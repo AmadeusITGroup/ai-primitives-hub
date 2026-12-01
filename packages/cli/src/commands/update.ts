@@ -276,6 +276,9 @@ export class UpdateCommand extends BaseUpdateCommand {
       commitMode: this.commitMode as RepositoryCommitMode | undefined
     };
 
+    if (opts.dryRun === true) {
+      return this.executeLocked(opts, http, tokens, fmt);
+    }
     const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
       ? []
       : [path.resolve(ctx.cwd(), opts.lockfile)];

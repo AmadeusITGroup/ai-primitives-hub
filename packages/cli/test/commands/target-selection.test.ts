@@ -258,6 +258,31 @@ describe('target selection without target-state.json', () => {
     expect(await readFile(record, 'utf8')).toBe(before);
   });
 
+  it.each(['repository', 'user'] as const)('locks the inferred %s replay root before typed-target migration', async (level) => {
+    const seedTarget = level === 'repository' ? 'repo-vscode' : 'copilot';
+    await addTargets([[seedTarget, level === 'repository' ? 'vscode' : 'copilot-cli']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', seedTarget, '-o', 'json']);
+    const record = level === 'repository' ? repoRecord() : userRecord();
+    const old = level === 'repository' ? oldRepoLock() : resolveUserConfigPaths(env()).userLockfile;
+    await writeOldLock(old, { 'old-bundle': '.github/prompts/old.prompt.md' });
+    const before = await readFile(record, 'utf8');
+    const oldBefore = await readFile(old, 'utf8');
+    const external = path.join(root, 'external');
+    await initGitRoot(external);
+    await ok(['target', 'add', 'external', '--type', 'vscode', '--scope', 'repository', '--workspace-root', external, '-o', 'json']);
+    const sidecar = path.join(path.dirname(record), '.aiph.sqlite');
+    await rm(sidecar);
+    await mkdir(sidecar);
+
+    const result = await run(['install', '--target', 'external', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(result.stdout).toContain('RECORD.LOCK_FAILED');
+    expect(await readFile(record, 'utf8')).toBe(before);
+    expect(await readFile(old, 'utf8')).toBe(oldBefore);
+    expect(await exists(path.join(external, 'ai-primitives-hub.lock.json'))).toBe(false);
+  });
+
   it('locks the sole inferred update target outside the current repository before migration', async () => {
     const external = path.join(root, 'external');
     await initGitRoot(external);
@@ -276,6 +301,37 @@ describe('target selection without target-state.json', () => {
     expect(result.stdout).toContain('RECORD.LOCK_FAILED');
     expect(await exists(old)).toBe(true);
     expect(await readFile(record, 'utf8')).toBe(before);
+  });
+
+  it.each([
+    { blocked: false, explicitTarget: false },
+    { blocked: false, explicitTarget: true },
+    { blocked: true, explicitTarget: false },
+    { blocked: true, explicitTarget: true }
+  ])('previews an update without touching the lifecycle sidecar ($blocked, $explicitTarget)', async ({ blocked, explicitTarget }) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    const localBundle = path.join(repo, 'bundle');
+    await cp(bundle, localBundle, { recursive: true });
+    await ok(['install', 'local-foo', '--from', localBundle, '--target', 'repo-vscode', '-o', 'json']);
+    const sidecar = path.join(repo, '.aiph.sqlite');
+    await rm(sidecar);
+    if (blocked) {
+      await mkdir(sidecar);
+    }
+    const before = await tree(root);
+
+    const result = await run([
+      'update', '--dry-run', '--no-hub-sync',
+      ...(explicitTarget ? ['--target', 'repo-vscode'] : []), '-o', 'json'
+    ]);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(await tree(root)).toEqual(before);
+    if (blocked) {
+      expect(await readdir(sidecar)).toEqual([]);
+    } else {
+      expect(await exists(sidecar)).toBe(false);
+    }
   });
 
   it.each([false, true])('previews a local install without touching the lifecycle sidecar (blocked: %s)', async (blocked) => {
