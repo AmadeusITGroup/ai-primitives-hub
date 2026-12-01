@@ -21,4 +21,5 @@ export {
   getTargetFileName,
   isSkillDirectory,
   normalizePromptId,
+  stripTypeSuffix,
 } from '@ai-primitives-hub/core';

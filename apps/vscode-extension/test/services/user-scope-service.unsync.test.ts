@@ -96,6 +96,30 @@ suite('UserScopeService - Unsync Bundle Fix', () => {
     assert.strictEqual(fs.existsSync(targetFile), false, 'Target file should be deleted because content matched');
   });
 
+  test('removes a file synced under the name earlier releases used for an id ending in its type (#184)', async () => {
+    const bundleId = 'built-ids-bundle';
+    const bundlePath = path.join(bundlesDir, bundleId);
+    fs.mkdirSync(bundlePath, { recursive: true });
+    const content = '# Summarize';
+    fs.writeFileSync(path.join(bundlePath, 'summarize.prompt.md'), content);
+    fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), JSON.stringify({
+      id: bundleId,
+      version: '1.0.0',
+      name: 'Built Ids',
+      prompts: [{ id: 'summarize.prompt', name: 'Summarize', file: 'summarize.prompt.md', type: 'prompt' }]
+    }));
+    // Name before the fix: the id's `.prompt` became `-prompt`.
+    const earlierName = path.join(copilotDir, 'summarize-prompt.prompt.md');
+    fs.symlinkSync(path.join(bundlePath, 'summarize.prompt.md'), earlierName);
+    const unrelated = path.join(copilotDir, 'mine.prompt.md');
+    fs.writeFileSync(unrelated, content);
+
+    await service.unsyncBundle(bundleId);
+
+    assert.strictEqual(fs.existsSync(earlierName), false, 'The file under the earlier name should be removed');
+    assert.strictEqual(fs.existsSync(unrelated), true, 'Other files stay');
+  });
+
   test('should NOT delete copied file if content differs', async () => {
     const bundleId = 'test-bundle-diff';
     const bundlePath = path.join(bundlesDir, bundleId);

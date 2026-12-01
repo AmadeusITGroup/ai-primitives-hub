@@ -36,6 +36,7 @@ import {
   getSkillName,
   getTargetFileName,
   normalizePromptId,
+  stripTypeSuffix,
 } from '@ai-primitives-hub/core';
 import type {
   CopilotFileType,
@@ -414,8 +415,9 @@ export class UserScopeService implements IScopeService {
     // Use manifest type if provided, otherwise detect from file
     const type: CopilotFileType = promptDef.type ? promptDef.type as CopilotFileType : determineFileType(sourcePath, tags);
 
-    // Create target path: promptId.type.md directly in the generic Copilot directory
-    const targetFileName = getTargetFileName(normalizePromptId(promptDef.id), type);
+    // Create target path: promptId.type.md directly in the generic Copilot directory.
+    // An id built from a file name keeps its type marker (`x.agent`); drop it so the name is not `x-agent.agent.md`.
+    const targetFileName = getTargetFileName(normalizePromptId(stripTypeSuffix(String(promptDef.id), type)), type);
     const targetDir = this.getCopilotPrimitiveDirectory(type);
     const targetPath = resolveContainedPath(targetDir, targetFileName, 'Copilot target path');
 
@@ -640,6 +642,16 @@ export class UserScopeService implements IScopeService {
       }
       // checkPathExists sees broken symlinks too (fs.existsSync does not).
       targets.push({ kind: 'file', bundleFile: promptDef.file, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      // @migration-cleanup(type-suffix-file-names): earlier releases kept the id's type marker in the name (`x-agent.agent.md`).
+      const legacyPath = path.join(path.dirname(copilotFile.targetPath), getTargetFileName(normalizePromptId(promptDef.id), copilotFile.type));
+      if (legacyPath !== copilotFile.targetPath) {
+        targets.push({
+          kind: 'file',
+          bundleFile: promptDef.file,
+          copilotFile: { ...copilotFile, targetPath: legacyPath },
+          existing: await checkPathExists(legacyPath)
+        });
+      }
     }
     return targets;
   }

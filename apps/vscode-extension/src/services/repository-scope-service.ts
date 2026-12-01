@@ -48,6 +48,7 @@ import {
   getSkillName,
   getTargetFileName,
   normalizePromptId,
+  stripTypeSuffix,
 } from '../utils/copilot-file-type-utils';
 import {
   ensureDirectory,
@@ -326,6 +327,7 @@ export class RepositoryScopeService implements IScopeService {
    * @param target - Target describing this workspace's repository scope.
    * @param bundlePath
    * @param promptDef
+   * @param promptDef.id
    * @param promptDef.file
    * @param promptDef.type
    * @param promptDef.tags
@@ -336,7 +338,7 @@ export class RepositoryScopeService implements IScopeService {
     writer: FileTreeTargetWriter,
     target: Target,
     bundlePath: string,
-    promptDef: { file: string; type?: string; tags?: string[] },
+    promptDef: { id: string; file: string; type?: string; tags?: string[] },
     promptId: string,
     tracker: InstallationTracker
   ): Promise<void> {
@@ -350,7 +352,9 @@ export class RepositoryScopeService implements IScopeService {
 
     const fileType = promptDef.type as CopilotFileType || determineFileType(promptDef.file, promptDef.tags);
     const files = new Map<string, Uint8Array>([[promptDef.file, await readFile(sourcePath)]]);
-    const item: ManifestPlacementItem = { id: promptId, file: promptDef.file, type: fileType, tags: promptDef.tags };
+    // An id built from a file name keeps its type marker (`x.agent`); drop it so the name is not `x-agent.agent.md`.
+    const itemId = normalizePromptId(stripTypeSuffix(String(promptDef.id), fileType));
+    const item: ManifestPlacementItem = { id: itemId, file: promptDef.file, type: fileType, tags: promptDef.tags };
     const result = await writer.writeManifestItems(target, files, [item]);
 
     if (result.written.length === 0) {
