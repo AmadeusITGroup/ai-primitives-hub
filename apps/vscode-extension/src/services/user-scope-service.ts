@@ -620,6 +620,8 @@ export class UserScopeService implements IScopeService {
       return undefined;
     }
     const targets: SyncedTarget[] = [];
+    const legacy: { bundleFile: string; copilotFile: CopilotFile }[] = [];
+    const listed = new Set<string>();
     for (const promptDef of manifest?.prompts ?? []) {
       if (promptDef.type === 'skill') {
         const skillName = getSkillName(promptDef.file);
@@ -640,17 +642,23 @@ export class UserScopeService implements IScopeService {
         this.logger.warn(`Skipping prompt with invalid target ID of bundle ${bundleId}: ${promptDef.id} (${String(error)})`);
         continue;
       }
-      // checkPathExists sees broken symlinks too (fs.existsSync does not).
-      targets.push({ kind: 'file', bundleFile: promptDef.file, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      // Two ids can give one name (`review` and `review.agent`); list each path once.
+      if (!listed.has(copilotFile.targetPath)) {
+        listed.add(copilotFile.targetPath);
+        // checkPathExists sees broken symlinks too (fs.existsSync does not).
+        targets.push({ kind: 'file', bundleFile: promptDef.file, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      }
       // @migration-cleanup(type-suffix-file-names): earlier releases kept the id's type marker in the name (`x-agent.agent.md`).
       const legacyPath = path.join(path.dirname(copilotFile.targetPath), getTargetFileName(normalizePromptId(promptDef.id), copilotFile.type));
       if (legacyPath !== copilotFile.targetPath) {
-        targets.push({
-          kind: 'file',
-          bundleFile: promptDef.file,
-          copilotFile: { ...copilotFile, targetPath: legacyPath },
-          existing: await checkPathExists(legacyPath)
-        });
+        legacy.push({ bundleFile: promptDef.file, copilotFile: { ...copilotFile, targetPath: legacyPath } });
+      }
+    }
+    // An earlier name can be another item's current name (`foo.prompt` and `foo-prompt.prompt`).
+    for (const { bundleFile, copilotFile } of legacy) {
+      if (!listed.has(copilotFile.targetPath)) {
+        listed.add(copilotFile.targetPath);
+        targets.push({ kind: 'file', bundleFile, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
       }
     }
     return targets;

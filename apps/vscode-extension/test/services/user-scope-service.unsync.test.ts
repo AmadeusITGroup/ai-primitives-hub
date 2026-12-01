@@ -120,6 +120,37 @@ suite('UserScopeService - Unsync Bundle Fix', () => {
     assert.strictEqual(fs.existsSync(unrelated), true, 'Other files stay');
   });
 
+  test('removes every file when two items share a name', async () => {
+    const bundleId = 'overlapping-names-bundle';
+    const bundlePath = path.join(bundlesDir, bundleId);
+    fs.mkdirSync(bundlePath, { recursive: true });
+    fs.writeFileSync(path.join(bundlePath, 'a.md'), '# A');
+    fs.writeFileSync(path.join(bundlePath, 'b.md'), '# B');
+    fs.writeFileSync(path.join(bundlePath, 'c.md'), '# C');
+    fs.writeFileSync(path.join(bundlePath, 'd.md'), '# D');
+    fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), JSON.stringify({
+      id: bundleId,
+      version: '1.0.0',
+      name: 'Overlapping Names',
+      prompts: [
+        // The earlier name of `foo.prompt` is `foo-prompt.prompt.md`, the current name of `foo-prompt.prompt`.
+        { id: 'foo.prompt', name: 'Foo', file: 'a.md', type: 'prompt' },
+        { id: 'foo-prompt.prompt', name: 'Foo Prompt', file: 'b.md', type: 'prompt' },
+        // Both are named `bar.prompt.md`.
+        { id: 'bar', name: 'Bar', file: 'c.md', type: 'prompt' },
+        { id: 'bar.prompt', name: 'Bar Prompt', file: 'd.md', type: 'prompt' }
+      ]
+    }));
+    const synced = ['foo.prompt.md', 'foo-prompt.prompt.md', 'bar.prompt.md'];
+    fs.symlinkSync(path.join(bundlePath, 'a.md'), path.join(copilotDir, synced[0]));
+    fs.symlinkSync(path.join(bundlePath, 'b.md'), path.join(copilotDir, synced[1]));
+    fs.symlinkSync(path.join(bundlePath, 'd.md'), path.join(copilotDir, synced[2]));
+
+    await service.unsyncBundle(bundleId);
+
+    assert.deepStrictEqual(synced.filter((name) => fs.existsSync(path.join(copilotDir, name))), []);
+  });
+
   test('should NOT delete copied file if content differs', async () => {
     const bundleId = 'test-bundle-diff';
     const bundlePath = path.join(bundlesDir, bundleId);
