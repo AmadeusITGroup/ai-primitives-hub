@@ -29,6 +29,7 @@ export * from './registry';
 export * from './release';
 export * from './search';
 export * from './security';
+export * from './source';
 export * from './transform';
 export * from './replicate/replicate';
 
