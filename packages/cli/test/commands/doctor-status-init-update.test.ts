@@ -37,6 +37,7 @@ import {
   addTarget,
   buildZip,
   NodeFileSystem,
+  NodeRecordFs,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -44,6 +45,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   DoctorCommand,
@@ -669,6 +671,25 @@ profiles: []
       await expect(readFile(promptFile('extra.prompt.md'), 'utf8')).rejects.toThrow();
     });
 
+    it('restores updated files when record persistence fails', async () => {
+      await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
+      const persistence = vi.spyOn(NodeRecordFs.prototype, 'rename').mockRejectedValue(
+        Object.assign(new Error('Record persistence denied'), { code: 'EACCES' })
+      );
+
+      let result: Awaited<ReturnType<typeof runRecord>>;
+      try {
+        result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);
+      } finally {
+        persistence.mockRestore();
+      }
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('The install record could not be written');
+      expect(await versions()).toEqual({ vscode: '1.0.0' });
+      await expect(readFile(promptFile('hello.prompt.md'), 'utf8')).resolves.toBe('# Hello 1.0.0\n');
+    });
+
     it('keeps a sibling whose own update fails at its version, with the files the new version drops', async () => {
       await installAt100([['repo-vscode', 'vscode'], ['repo-insiders', 'vscode-insiders']], GITHUB_SOURCE);
       // The sibling's target no longer accepts prompts, so its own update fails after the primary one.
@@ -855,7 +876,15 @@ profiles: []
     it('reports an entry whose tool is unknown as needing a reinstall', async () => {
       await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
       const record = await readRecordJson();
-      record.bundles['legacy-bar'] = { tools: { unknown: { ...record.bundles['local-foo'].tools.vscode, version: '0.5.0' } } };
+      record.bundles['legacy-bar'] = {
+        tools: {
+          unknown: {
+            ...record.bundles['local-foo'].tools.vscode,
+            version: '0.5.0',
+            files: []
+          }
+        }
+      };
       await writeRecord(workspace, record);
 
       const result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);

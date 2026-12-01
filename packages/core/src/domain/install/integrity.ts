@@ -42,6 +42,14 @@ export function verifyArchiveIntegrity(bytes: Uint8Array, integrity: string): bo
   return digest !== null && createHash('sha256').update(bytes).digest('hex') === digest;
 }
 
+/**
+ * Return the canonical SHA-256 checksum for bytes already read from disk.
+ * @param bytes
+ */
+export function checksumBytes(bytes: Uint8Array): string {
+  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+}
+
 /** Short aliases for callers that work with generic integrity values. */
 export const parseIntegrity = parseArchiveIntegrity;
 export const verifyIntegrity = verifyArchiveIntegrity;

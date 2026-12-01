@@ -45,6 +45,8 @@ import {
   expandPath,
   IMPORTED_USER_LOCKFILE_FIELD,
   type InstallationScope,
+  type InstallDestinationOwner,
+  type InstallDestinationWritePolicy,
   isRecordError,
   matchKindRoute,
   type RecordedMcpServer,
@@ -103,6 +105,8 @@ export const writerEnv = (env: Record<string, string | undefined>, scope: Instal
 export interface PreparedRepositoryRecord {
   /** The file the install is recorded in, from the commit mode. */
   location: RecordLocation;
+  /** All record files at this level, used to determine current file ownership. */
+  locations: readonly RecordLocation[];
   service: InstallRecordService;
   /** Workspace root the writer installs into (where merged MCP config files sit). */
   workspaceRoot: string;
@@ -113,6 +117,70 @@ export interface PreparedRepositoryRecord {
   /** Layout layers, built-in first, for the tool's MCP file; the built-in layout alone when absent. */
   layers?: TargetLayoutsConfig[];
 }
+
+/**
+ * Ownership policy from the files already listed by this install level's records.
+ * @param service
+ * @param locations
+ * @param bundleId
+ * @param version
+ * @param force
+ * @param releasedOwners
+ */
+export const installDestinationWritePolicy = async (
+  service: PreparedRepositoryRecord['service'],
+  locations: readonly RecordLocation[],
+  bundleId: string,
+  version: string,
+  force = false,
+  releasedOwners: readonly InstallDestinationOwner[] = []
+): Promise<InstallDestinationWritePolicy> => {
+  const owners = await installDestinationOwners(service, locations);
+  return {
+    bundleId,
+    bundleIdentity: recordIdentityOf(bundleId, version),
+    force,
+    owners,
+    releasedOwners
+  };
+};
+
+/**
+ * Current file owners at a record level, with paths resolved against their record root.
+ * @param service
+ * @param locations
+ */
+export const installDestinationOwners = async (
+  service: PreparedRepositoryRecord['service'],
+  locations: readonly RecordLocation[]
+): Promise<InstallDestinationOwner[]> => {
+  const entries = await service.listToolEntries(locations);
+  return entries.flatMap(({ location, bundleId: ownerBundleId, entry }) =>
+    entry.files.map((file) => ({
+      path: path.resolve(location.root, ...file.path.split('/')),
+      bundleId: ownerBundleId,
+      identity: recordIdentityOf(ownerBundleId, entry.version),
+      checksum: file.checksum
+    }))
+  );
+};
+
+/**
+ * Policy for a write with no prepared install record; existing paths are unrecorded.
+ * @param bundleId
+ * @param version
+ * @param force
+ */
+export const unrecordedDestinationWritePolicy = (
+  bundleId: string,
+  version: string,
+  force = false
+): InstallDestinationWritePolicy => ({
+  bundleId,
+  bundleIdentity: recordIdentityOf(bundleId, version),
+  force,
+  owners: []
+});
 
 /**
  * The text lines of a migration report, printed before the `Record:` line.
@@ -588,6 +656,7 @@ export const prepareRepositoryRecord = async (
     }
     return {
       location: records.location,
+      locations: records.locations,
       service: records.service,
       workspaceRoot: records.workspaceRoot,
       exclusion: records.exclusion,
@@ -635,22 +704,31 @@ export const prepareUserRecord = async (
     }
     const migration = await migrateLevel({ store, fs, targets: [location], env: ctx.env });
     await store.load(location);
-    return { location, service, workspaceRoot: home, layers: await loadLayoutLayers(ctx), ...(migration === undefined ? {} : { migration }) };
+    return {
+      location,
+      locations: [location],
+      service,
+      workspaceRoot: home,
+      layers: await loadLayoutLayers(ctx),
+      ...(migration === undefined ? {} : { migration })
+    };
   } catch (error) {
     throw isRecordError(error) ? toInstallRecordError(error) : error;
   }
 };
 
 /**
- * Record a repository install, then remove the files it superseded. On failure
- * the written files stay and the error lists them.
+ * Record a repository install, then remove the files it superseded. A supplied
+ * rollback runs only when recording fails, before the new entry is committed.
  * @param prepared - From {@link prepareRepositoryRecord}.
  * @param install - What was installed.
+ * @param rollback - Restore files written by this install if record persistence fails.
  * @throws {RegistryError} A `RECORD.*` error naming the file and the written files.
  */
 export const recordRepositoryInstall = async (
   prepared: PreparedRepositoryRecord,
-  install: RepositoryInstallToRecord
+  install: RepositoryInstallToRecord,
+  rollback?: () => Promise<void>
 ): Promise<RecordedRepositoryInstall> => {
   let change;
   const mcpWarnings: string[] = [];
@@ -675,7 +753,23 @@ export const recordRepositoryInstall = async (
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers })
     });
   } catch (error) {
-    throw isRecordError(error) ? toInstallRecordError(error, install.writtenPaths) : error;
+    if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
+      throw toInstallRecordError(error);
+    }
+    try {
+      await rollback?.();
+    } catch (recoveryError) {
+      const failureMessage = error instanceof Error ? error.message : String(error);
+      const recoveryMessage = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+      throw new AggregateError(
+        [error, recoveryError],
+        `${failureMessage}; rolling back bundle files also failed: ${recoveryMessage}; files may remain: ${install.writtenPaths.join(', ')}`,
+        { cause: error }
+      );
+    }
+    throw isRecordError(error)
+      ? toInstallRecordError(error, rollback === undefined ? install.writtenPaths : undefined)
+      : error;
   }
   const removal = await prepared.service.deleteSuperseded(change);
   return {
@@ -1350,6 +1444,7 @@ export const checkPlannedInstallMcp = async (
  * @param syncSiblings - Which sibling entries to sync.
  * @param bundle - The installed bundle's manifest id and files.
  * @param mcp
+ * @param rollback - Restore payload files when writing MCP configuration or the record fails.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 export const recordPlannedInstall = async (
@@ -1361,28 +1456,45 @@ export const recordPlannedInstall = async (
   written: readonly string[],
   syncSiblings: RecordInstallInput['syncSiblings'],
   bundle?: InstalledBundleContent,
-  mcp?: BundleMcpServers
+  mcp?: BundleMcpServers,
+  rollback?: () => Promise<void>
 ): Promise<RecordInstallResult & { mcpWarnings: string[] }> => {
   // User level: home is the workspace root, as the user-scope install records it.
   const workspaceRoot = item.location.level === 'user' ? item.location.root : (target.rootPath ?? ctx.cwd());
-  const mcpWrite = mcp === undefined
-    ? undefined
-    : await writeBundleMcpServers(service, item.location, { tool: item.tool, workspaceRoot, bundleId: item.bundleId, version, mcp }, await loadLayoutLayers(ctx));
-  const change = await service.recordInstall({
-    location: item.location,
-    bundleId: item.bundleId,
-    version,
-    tool: item.tool,
-    source: { sourceId: item.sourceId, ...item.source, ...(item.hubId === undefined ? {} : { hubId: item.hubId }) },
-    ...(item.hub === undefined ? {} : { hub: item.hub }),
-    sourceType: item.sourceType,
-    writtenPaths: written,
-    workspaceRoot,
-    syncSiblings,
-    ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
-    ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers })
-  });
-  return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
+  try {
+    const mcpWrite = mcp === undefined
+      ? undefined
+      : await writeBundleMcpServers(service, item.location, { tool: item.tool, workspaceRoot, bundleId: item.bundleId, version, mcp }, await loadLayoutLayers(ctx));
+    const change = await service.recordInstall({
+      location: item.location,
+      bundleId: item.bundleId,
+      version,
+      tool: item.tool,
+      source: { sourceId: item.sourceId, ...item.source, ...(item.hubId === undefined ? {} : { hubId: item.hubId }) },
+      ...(item.hub === undefined ? {} : { hub: item.hub }),
+      sourceType: item.sourceType,
+      writtenPaths: written,
+      workspaceRoot,
+      syncSiblings,
+      ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
+      ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers })
+    });
+    return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
+  } catch (error) {
+    if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
+      throw error;
+    }
+    try {
+      await rollback?.();
+    } catch (rollbackError) {
+      const errorMessage = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        `${errorMessage(error)}; rolling back bundle files also failed: ${errorMessage(rollbackError)}; files may remain: ${written.join(', ')}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
 };
 
 /**

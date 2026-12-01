@@ -7,24 +7,51 @@
  * external writers that only implement `write`.
  * @module install/target-write
  */
-import type {
-  CopilotFileType,
-  ExtractedFiles,
-  Target,
-  TargetWriter,
-  TargetWriteResult,
-  ValidatedManifest,
-} from '@ai-primitives-hub/core';
 import {
+  type CopilotFileType,
   determineFileType,
+  type ExtractedFiles,
   getFileExtension,
   getInstallableBundleFiles,
+  type InstallDestinationConflict,
+  type InstallDestinationWritePolicy,
+  type Target,
+  type TargetWritePlan,
+  type TargetWriter,
+  type TargetWriteResult,
+  type TargetWriteSnapshot,
+  type ValidatedManifest,
 } from '@ai-primitives-hub/core';
+import {
+  rollbackAfterFailure,
+} from '@ai-primitives-hub/infra';
 import {
   FileTreeTargetWriter,
   type ManifestPlacementItem,
   skillSourcePrefix,
 } from '../writers/file-tree-writer';
+
+/**
+ * Keep initial bytes/mode and the earliest defined exclusion observation across writers.
+ * @param previous
+ * @param incoming
+ */
+export const mergeRollbackSnapshots = (
+  previous: readonly TargetWriteSnapshot[],
+  incoming: readonly TargetWriteSnapshot[]
+): TargetWriteSnapshot[] => {
+  const snapshots = new Map(previous.map((snapshot) => [snapshot.path, snapshot]));
+  for (const snapshot of incoming) {
+    const original = snapshots.get(snapshot.path);
+    if (original === undefined) {
+      snapshots.set(snapshot.path, snapshot);
+    } else if (original.previouslyExcluded === undefined && snapshot.previouslyExcluded !== undefined) {
+      // Prior holders share this snapshot, including writers without exclusion support.
+      original.previouslyExcluded = snapshot.previouslyExcluded;
+    }
+  }
+  return [...snapshots.values()];
+};
 
 /**
  * Raised when a target cannot install every routed bundle file.
@@ -39,35 +66,71 @@ export class TargetWriteRejectedError extends Error {
 }
 
 /**
+ * Raised when an install would replace a destination it does not safely own.
+ */
+export class TargetWriteConflictError extends Error {
+  public readonly code = 'BUNDLE.DESTINATION_CONFLICT';
+
+  public constructor(public readonly conflicts: readonly InstallDestinationConflict[]) {
+    super(
+      `install destination conflict: ${conflicts.map((conflict) => formatConflict(conflict)).toSorted().join('; ')}`
+    );
+    this.name = 'TargetWriteConflictError';
+  }
+}
+
+const formatConflict = (conflict: InstallDestinationConflict): string => {
+  switch (conflict.reason) {
+    case 'unrecorded-file': {
+      return `${conflict.path} already exists and is not recorded`;
+    }
+    case 'owned-by-another-bundle': {
+      return `${conflict.path} is owned by bundle ${conflict.ownerBundleId ?? 'unknown'}`;
+    }
+    case 'modified-managed-file': {
+      return `${conflict.path} was modified after bundle ${conflict.ownerBundleId ?? 'unknown'} installed it`;
+    }
+  }
+};
+
+const assertNoDestinationConflicts = (plan: TargetWritePlan): void => {
+  const conflicts = plan.conflicts;
+  if (conflicts !== undefined && conflicts.length > 0) {
+    throw new TargetWriteConflictError(conflicts);
+  }
+};
+
+/**
  * Preflight and execute a target write without accepting partial content.
  * @param writer Target writer.
  * @param target Target configuration.
  * @param files Extracted bundle files.
+ * @param conflictPolicy
  * @returns The successful writer result.
  * @throws {TargetWriteRejectedError} When content is skipped.
  */
 export async function writeTargetSafely(
   writer: TargetWriter,
   target: Target,
-  files: ExtractedFiles
+  files: ExtractedFiles,
+  conflictPolicy?: InstallDestinationWritePolicy
 ): Promise<TargetWriteResult> {
   if (writer.preflight !== undefined) {
-    const plan = await writer.preflight(target, files);
+    const plan = await writer.preflight(target, files, conflictPolicy);
+    assertNoDestinationConflicts(plan);
     if (plan.skipped.length > 0) {
       throw new TargetWriteRejectedError(plan.skipped);
     }
   }
 
-  const result = await writer.write(target, files);
+  const result = await writer.write(target, files, conflictPolicy);
   if (result.skipped.length > 0) {
-    if (writer.rollback !== undefined && result.written.length > 0) {
-      try {
-        await writer.rollback(target, result.written);
-      } catch {
-        // Preserve the policy failure; rollback is explicitly best effort.
-      }
+    const failure = new TargetWriteRejectedError(result.skipped);
+    const rollback = writer.rollback?.bind(writer);
+    if (rollback !== undefined && result.written.length > 0) {
+      return rollbackAfterFailure(failure, () => rollback(target, result.written, result.rollbackSnapshots));
     }
-    throw new TargetWriteRejectedError(result.skipped);
+    throw failure;
   }
   return result;
 }
@@ -190,6 +253,7 @@ export interface BundleTargetWrite {
  * @param target Target configuration.
  * @param files Extracted bundle files (full archive).
  * @param manifest Validated manifest of `files`.
+ * @param conflictPolicy
  * @returns The installable files and the successful writer result.
  * @throws {TargetWriteRejectedError} When content cannot be placed.
  */
@@ -197,44 +261,49 @@ export async function writeBundleSafely(
   writer: TargetWriter,
   target: Target,
   files: ExtractedFiles,
-  manifest: ValidatedManifest
+  manifest: ValidatedManifest,
+  conflictPolicy?: InstallDestinationWritePolicy
 ): Promise<BundleTargetWrite> {
   const installableFiles = getInstallableBundleFiles(files, manifest);
   const items = writer instanceof FileTreeTargetWriter
     ? manifestPlacementItems(manifest).filter((item) => isInstallableItem(item, installableFiles))
     : [];
   if (!(writer instanceof FileTreeTargetWriter) || items.length === 0) {
-    return { installableFiles, result: await writeTargetSafely(writer, target, installableFiles) };
+    return { installableFiles, result: await writeTargetSafely(writer, target, installableFiles, conflictPolicy) };
   }
 
-  const itemPlan = await writer.preflightManifestItems(target, installableFiles, items);
+  const itemPlan = await writer.preflightManifestItems(target, installableFiles, items, conflictPolicy);
+  assertNoDestinationConflicts(itemPlan);
   if (itemPlan.skipped.length > 0) {
     throw new TargetWriteRejectedError(itemPlan.skipped);
   }
   const covered = new Set(itemPlan.writable);
   const rest: ExtractedFiles = new Map([...installableFiles].filter(([bundlePath]) => !covered.has(bundlePath)));
-  const restPlan = await writer.preflight(target, rest);
+  const restPlan = await writer.preflight(target, rest, conflictPolicy);
+  assertNoDestinationConflicts(restPlan);
   if (restPlan.skipped.length > 0) {
     throw new TargetWriteRejectedError(restPlan.skipped);
   }
 
-  const itemResult = await writer.writeManifestItems(target, installableFiles, items);
+  const itemResult = await writer.writeManifestItems(target, installableFiles, items, conflictPolicy);
   let restResult: TargetWriteResult;
   try {
-    restResult = await writer.write(target, rest);
+    restResult = await writer.write(target, rest, conflictPolicy, itemResult.written);
   } catch (cause) {
-    await writer.rollback(target, itemResult.written);
-    throw cause;
+    return rollbackAfterFailure(cause, () => writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots));
   }
   const result: TargetWriteResult = {
     written: [...itemResult.written, ...restResult.written],
     skipped: [...itemResult.skipped, ...restResult.skipped],
     writtenBundlePaths: [...(itemResult.writtenBundlePaths ?? []), ...(restResult.writtenBundlePaths ?? [])],
-    installedPaths: itemResult.installedPaths ?? {}
+    installedPaths: itemResult.installedPaths ?? {},
+    rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])]
   };
   if (result.skipped.length > 0) {
-    await writer.rollback(target, result.written);
-    throw new TargetWriteRejectedError(result.skipped);
+    return rollbackAfterFailure(
+      new TargetWriteRejectedError(result.skipped),
+      () => writer.rollback(target, result.written, result.rollbackSnapshots)
+    );
   }
   return { installableFiles, result };
 }

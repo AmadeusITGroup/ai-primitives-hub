@@ -38,6 +38,7 @@ import {
   type Lockfile,
   type LockfileBundleEntry,
   type LockfileSourceEntry,
+  mergeRollbackSnapshots,
   type MigrationReport,
   type ProfileLifecycleDeps,
   readLockfile,
@@ -66,6 +67,7 @@ import {
   type RecordLevel,
   type RegistrySource,
   type Target,
+  type TargetWriteSnapshot,
   type TokenProvider,
   validateManifest,
 } from '@ai-primitives-hub/core';
@@ -73,6 +75,7 @@ import {
   HubStore,
   isGitHubAppAuthEnabled,
   ProfileActivationStore,
+  rollbackAfterFailure,
 } from '@ai-primitives-hub/infra';
 import * as yaml from 'js-yaml';
 import {
@@ -86,6 +89,7 @@ import {
   createHubManager,
   failWith,
   formatOutput,
+  installDestinationWritePolicy,
   type InstalledBundleContent,
   loadTargets,
   type LockedRecordDirectories,
@@ -106,6 +110,7 @@ import {
   resolveEffectiveTarget,
   targetAtLockedDirectory,
   toCommandRecordError,
+  unrecordedDestinationWritePolicy,
   usesInstallRecord,
   withInstallRecordLocks,
 } from '../framework';
@@ -137,7 +142,10 @@ const toProfileRecordError = (command: string, error: unknown): unknown => {
   if (!isRecordError(error)) {
     return error;
   }
-  const original = isRecordError(error.cause) ? error.cause : error;
+  const original = isRecordError(error.cause)
+    && (error.context?.payloadRollbackUnsafe !== true || error.cause.context?.payloadRollbackUnsafe === true)
+    ? error.cause
+    : error;
   return toCommandRecordError(command, original);
 };
 
@@ -420,7 +428,13 @@ export class ProfileCurrentCommand extends BaseProfileCommand {
  */
 type ActivateBundleOutcome =
   | {
-    ok: true; written: string[]; entry: LockfileBundleEntry; sourceEntry: LockfileSourceEntry; source: RecordSourceInput; hub?: RecordHubInput;
+    ok: true;
+    written: string[];
+    rollbackSnapshots: TargetWriteSnapshot[];
+    entry: LockfileBundleEntry;
+    sourceEntry: LockfileSourceEntry;
+    source: RecordSourceInput;
+    hub?: RecordHubInput;
     bundle: InstalledBundleContent;
     mcp: BundleMcpServers;
   }
@@ -440,6 +454,7 @@ type ActivateBundleOutcome =
  * @param ctx CLI context.
  * @param sourceAwareDependencyCache
  * @param record - The target's prepared install record; its MCP servers are checked before any file is written.
+ * @param force
  * @returns The written files and lockfile entries on success, or a failure reason.
  */
 async function activateBundleForTarget(
@@ -451,7 +466,8 @@ async function activateBundleForTarget(
   tokens: TokenProvider,
   ctx: Context,
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache,
-  record?: PreparedRepositoryRecord
+  record?: PreparedRepositoryRecord,
+  force = false
 ): Promise<ActivateBundleOutcome> {
   const src = sources[bundleRef.source];
   if (!src) {
@@ -496,7 +512,18 @@ async function activateBundleForTarget(
     const mcp = bundleMcpOf(manifest, ctx.env, src.type === 'github' ? src.url : undefined);
     // An MCP server another writer put in the tool's file refuses the bundle before any file is written.
     await checkRepositoryInstallMcp(record, { bundleId: bundleRef.id, version: manifest.version, tool: target.type, mcp });
-    const { installableFiles: targetFiles, result } = await writeBundleSafely(writer, target, files, manifest);
+    const conflictPolicy = record === undefined
+      ? unrecordedDestinationWritePolicy(bundleRef.id, manifest.version, force)
+      : await installDestinationWritePolicy(
+        record.service, record.locations, bundleRef.id, manifest.version, force
+      );
+    const { installableFiles: targetFiles, result } = await writeBundleSafely(
+      writer,
+      target,
+      files,
+      manifest,
+      conflictPolicy
+    );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
       sourceId: src.id,
@@ -508,7 +535,15 @@ async function activateBundleForTarget(
       entry.commitMode = target.commitMode ?? 'commit';
     }
     return {
-      ok: true, written: result.written, entry, sourceEntry, source, ...(hub === undefined ? {} : { hub }), bundle: { name: manifest.id, files }, mcp
+      ok: true,
+      written: result.written,
+      rollbackSnapshots: result.rollbackSnapshots ?? [],
+      entry,
+      sourceEntry,
+      source,
+      ...(hub === undefined ? {} : { hub }),
+      bundle: { name: manifest.id, files },
+      mcp
     };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
@@ -653,6 +688,7 @@ export interface ProfileActivationResult {
  * @param hubId Hub the profile belongs to.
  * @param profile Profile to activate.
  * @param targets Targets to activate the profile on.
+ * @param force
  * @returns The new activation state plus per-target written files and per-bundle failures.
  */
 export async function runProfileActivation(
@@ -660,7 +696,8 @@ export async function runProfileActivation(
   built: BuiltHubMgr,
   hubId: string,
   profile: HubProfile,
-  targets: Target[]
+  targets: Target[],
+  force = false
 ): Promise<ProfileActivationResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
   return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) => {
@@ -671,7 +708,8 @@ export async function runProfileActivation(
       hubId,
       profile,
       lockedTargets,
-      lockedDirectories
+      lockedDirectories,
+      force
     );
   });
 }
@@ -682,7 +720,8 @@ async function runProfileActivationLocked(
   hubId: string,
   profile: HubProfile,
   effectiveTargets: Target[],
-  lockedDirectories: LockedRecordDirectories
+  lockedDirectories: LockedRecordDirectories,
+  force: boolean
 ): Promise<ProfileActivationResult> {
   // Before the prior profile is cleaned up, so a refused activation changes nothing.
   await refuseSameToolTargets(ctx, effectiveTargets, lockedDirectories);
@@ -703,29 +742,27 @@ async function runProfileActivationLocked(
     lifecycle,
     profile,
     targets: effectiveTargets,
+    force,
     sources: Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]))
   });
   const result = await activateProfile({ ...lifecycle, profileSync: sync }, hubId, profile.id, { installBundles: true });
   // app's lifecycle logs and swallows install errors; the CLI surfaces them.
   // It saved the activation state and hub `active` flag before installing,
   // so undo this activation first instead of leaving the profile active.
-  if (sync.report.error !== undefined) {
-    await rollbackProfileActivation(ctx, lifecycle, hubId, profile.id, effectiveTargets, sync.report);
-    throw sync.report.error;
-  }
-  if (!result.success) {
-    await rollbackProfileActivation(ctx, lifecycle, hubId, profile.id, effectiveTargets, sync.report);
+  if (sync.report.error !== undefined || !result.success) {
     const missing = result.missingRequiredBundles ?? [];
-    if (missing.length > 0) {
-      throw requiredBundleMissingError('activate', hubId, profile.id, missing, sync.report.failures);
+    const failure = sync.report.error ?? (missing.length > 0
+      ? requiredBundleMissingError('activate', hubId, profile.id, missing, sync.report.failures)
+      : new RegistryError({
+        code: 'HUB.ACTIVATION_FAILED',
+        message: `profile activate: ${result.error ?? 'activation failed'}`,
+        hint: 'Check that the hubs configuration directory is writable, then re-run the command.',
+        context: { hubId, profileId: profile.id }
+      }));
+    if (isRecordError(failure) && failure.context?.payloadRollbackUnsafe === true) {
+      throw failure;
     }
-    // e.g. the activation state could not be saved after the install.
-    throw new RegistryError({
-      code: 'HUB.ACTIVATION_FAILED',
-      message: `profile activate: ${result.error ?? 'activation failed'}`,
-      hint: 'Check that the hubs configuration directory is writable, then re-run the command.',
-      context: { hubId, profileId: profile.id }
-    });
+    return rollbackAfterFailure(failure, () => rollbackProfileActivation(ctx, lifecycle, hubId, profile.id, effectiveTargets, sync.report));
   }
   const state = await built.activations.get(hubId, profile.id);
   if (state === null) {
@@ -827,8 +864,8 @@ const unknownBundleWarning = (kept: ProfileUnknownBundle): string =>
  * Best-effort undo of a failed activation: deactivate the profile from
  * the state app's lifecycle saved (removes the bundles recorded in target
  * lockfiles, clears the activation state and hub `active` flag), then roll
- * back any file the sync wrote that no lockfile recorded. Never throws, so
- * the caller can rethrow the original failure.
+ * back any file the sync wrote that no lockfile recorded. Reports incomplete
+ * recovery after attempting every target.
  * @param ctx CLI context.
  * @param lifecycle Hub config and activation stores.
  * @param hubId Hub the profile belongs to.
@@ -844,13 +881,14 @@ async function rollbackProfileActivation(
   targets: Target[],
   report: TargetProfileSyncReport
 ): Promise<void> {
+  const failures: unknown[] = [];
   try {
     const state = await lifecycle.activationStore.get(hubId, profileId);
     if (state !== null) {
       await deactivateTrackedProfile(ctx, lifecycle, state, targets);
     }
-  } catch {
-    // Best effort; the original failure is what the caller reports.
+  } catch (error) {
+    failures.push(error);
   }
   for (const target of targets) {
     const written = report.written[target.name] ?? [];
@@ -859,10 +897,13 @@ async function rollbackProfileActivation(
       continue;
     }
     try {
-      await writer.rollback(target, written);
-    } catch {
-      // Best effort.
+      await writer.rollback(target, written, report.rollbackSnapshots);
+    } catch (error) {
+      failures.push(error);
     }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
   }
 }
 
@@ -871,6 +912,7 @@ async function rollbackProfileActivation(
  */
 interface TargetProfileSyncReport {
   written: Record<string, string[]>;
+  rollbackSnapshots: TargetWriteSnapshot[];
   failures: { bundleId: string; target: string; reason: string }[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
@@ -885,6 +927,7 @@ interface TargetProfileSyncOptions {
   lifecycle: ProfileLifecycleStores;
   profile: HubProfile;
   targets: Target[];
+  force: boolean;
   sources: Record<string, RegistrySource>;
 }
 
@@ -898,10 +941,15 @@ interface TargetProfileSyncOptions {
 function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
-  const report: TargetProfileSyncReport = { written: {}, failures: [], records: [], migrations: [], warnings: [] };
+  const report: TargetProfileSyncReport = {
+    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: []
+  };
   return {
     report,
     deactivateProfile: async (profileId) => {
+      if (isRecordError(report.error) && report.error.context?.payloadRollbackUnsafe === true) {
+        throw report.error;
+      }
       const states = (await opts.built.activations.listAll()).filter((s) => s.profileId === profileId);
       for (const state of states) {
         await deactivateTrackedProfile(opts.ctx, opts.lifecycle, state, opts.targets);
@@ -1032,13 +1080,18 @@ async function installProfileBundles(
         built.tokens,
         ctx,
         sourceAwareDependencyCache,
-        record
+        record,
+        opts.force
       );
       if (!outcome.ok) {
         report.failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
         continue;
       }
       written.push(...outcome.written);
+      report.rollbackSnapshots = mergeRollbackSnapshots(
+        report.rollbackSnapshots,
+        outcome.rollbackSnapshots
+      );
       if (lock !== undefined) {
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
       } else if (record !== undefined) {
@@ -1147,6 +1200,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit activation
+        --force                  Allow overwriting unrecorded destination files
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1159,6 +1213,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
 
   public profileId = Option.String({ required: false });
   public targets = Option.String('--target');
+  public force = Option.Boolean('--force', false);
   public dryRun = Option.Boolean('--dry-run', false);
 
   public async execute() {
@@ -1193,7 +1248,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
 
     let activation: ProfileActivationResult;
     try {
-      activation = await runProfileActivation(ctx, built, hubId, profile, targets);
+      activation = await runProfileActivation(ctx, built, hubId, profile, targets, this.force);
     } catch (err) {
       if (err instanceof RegistryError) {
         return failWith(ctx, fmt, 'profile', err);
@@ -1252,6 +1307,7 @@ type InstallStatus = 'new' | 'updated' | 'unchanged';
  * @param hubId Hub the profile belongs to.
  * @param profile Profile whose bundles to install.
  * @param targets Targets to install onto.
+ * @param force
  * @returns The batch outcome plus per-target failures and the record files written.
  * @throws {RegistryError} A `RECORD.*` error naming the file, or `USAGE.INVALID_FLAG` for two same-tool targets; nothing was written.
  */
@@ -1260,7 +1316,8 @@ async function runProfileInstall(
   built: BuiltHubMgr,
   hubId: string,
   profile: HubProfile,
-  targets: Target[]
+  targets: Target[],
+  force = false
 ): Promise<ProfileInstallRunResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
   return withInstallRecordLocks(ctx, effectiveTargets, (lockedDirectories) =>
@@ -1269,7 +1326,8 @@ async function runProfileInstall(
       built,
       hubId,
       profile,
-      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories))
+      effectiveTargets.map((target) => targetAtLockedDirectory(ctx, target, lockedDirectories)),
+      force
     ));
 }
 
@@ -1278,7 +1336,8 @@ async function runProfileInstallLocked(
   built: BuiltHubMgr,
   hubId: string,
   profile: HubProfile,
-  effectiveTargets: Target[]
+  effectiveTargets: Target[],
+  force: boolean
 ): Promise<ProfileInstallRunResult> {
   const sources: Record<string, RegistrySource> = Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]));
   const failures: TargetProfileSyncReport['failures'] = [];
@@ -1331,6 +1390,10 @@ async function runProfileInstallLocked(
   // target and bundle, and the entries it created, per target and bundle,
   // with the bundle's status there.
   const addedFiles = new Map<string, Map<string, string[]>>();
+  const addedSnapshots = new Map<string, Map<string, TargetWriteSnapshot[]>>();
+  // Targets can share a physical destination; later snapshots must not retain earlier batch writes.
+  const originalSnapshots = new Map<string, TargetWriteSnapshot>();
+  const retainedFiles = new Set<string>();
   const createdEntries = new Map<string, Map<string, InstallStatus>>();
   const statusRank = { unchanged: 0, updated: 1, new: 2 } as const;
   // Each bundle's install outcome across targets (the strongest change wins).
@@ -1358,12 +1421,14 @@ async function runProfileInstallLocked(
       const uninstall = await prepareUninstallForTarget(ctx, target);
       for (const [bundleId] of drop) {
         if (uninstall !== undefined) {
-          await recordRepositoryUninstall(uninstall, bundleId);
+          const restored = (addedSnapshots.get(target.name)?.get(bundleId) ?? [])
+            .filter((snapshot) => snapshot.bytes !== undefined && snapshot.bytes !== null)
+            .map((snapshot) => path.relative(uninstall.location.root, snapshot.path).split(path.sep).join('/'))
+            .filter((relative) => relative !== '..' && !relative.startsWith('../') && !path.isAbsolute(relative));
+          const keepPaths = new Map(uninstall.keepPaths);
+          keepPaths.set(bundleId, new Set([...(keepPaths.get(bundleId) ?? []), ...restored]));
+          await recordRepositoryUninstall({ ...uninstall, keepPaths }, bundleId);
         }
-      }
-      const written = drop.flatMap(([bundleId]) => addedFiles.get(target.name)?.get(bundleId) ?? []);
-      if (target.scope === 'repository' && target.commitMode === 'local-only' && written.length > 0) {
-        await uninstall?.exclusion?.remove(written);
       }
       return;
     }
@@ -1389,16 +1454,26 @@ async function runProfileInstallLocked(
       const writer = createWriterFactory(ctx, {})(target);
       const leftover = new Set<string>();
       for (const bundleId of bundleIds) {
-        const written = addedFiles.get(target.name)?.get(bundleId) ?? [];
+        const written = (addedFiles.get(target.name)?.get(bundleId) ?? [])
+          .filter((file) => !retainedFiles.has(file));
+        const snapshots = addedSnapshots.get(target.name)?.get(bundleId) ?? [];
         try {
           await (writer.rollback === undefined
             ? Promise.all(written.map((file) => ctx.fs.remove(file)))
-            : writer.rollback(target, written));
+            : writer.rollback(target, written, snapshots));
         } catch {
           // Checked file by file below.
         }
         for (const file of written) {
           if (await ctx.fs.exists(file)) {
+            const snapshot = snapshots.find((item) => item.path === file);
+            if (snapshot?.bytes !== undefined && snapshot.bytes !== null) {
+              const current = await ctx.fs.readFileBytes(file);
+              if (current.length === snapshot.bytes.length
+                && current.every((byte, index) => byte === snapshot.bytes?.[index])) {
+                continue;
+              }
+            }
             leftovers.push(file);
             leftover.add(bundleId);
           }
@@ -1412,17 +1487,57 @@ async function runProfileInstallLocked(
   };
 
   /**
-   * Note a bundle's install on a target: the files it added and the entry it created.
+   * Record a new bundle's files and their pre-write state for batch rollback.
+   * @param target - effective target
+   * @param bundleId - bundle id
+   * @param written - files written
+   * @param rollbackSnapshots - previous state of files written
+   */
+  const noteAddedWrite = (
+    target: Target,
+    bundleId: string,
+    written: string[],
+    rollbackSnapshots: readonly TargetWriteSnapshot[]
+  ): void => {
+    const files = addedFiles.get(target.name) ?? new Map<string, string[]>();
+    addedFiles.set(target.name, files.set(bundleId, written));
+    const snapshots = addedSnapshots.get(target.name) ?? new Map<string, TargetWriteSnapshot[]>();
+    for (const snapshot of mergeRollbackSnapshots([...originalSnapshots.values()], rollbackSnapshots)) {
+      originalSnapshots.set(snapshot.path, snapshot);
+    }
+    const originalState = rollbackSnapshots.flatMap((snapshot) => {
+      const original = originalSnapshots.get(snapshot.path);
+      return original === undefined ? [] : [original];
+    });
+    addedSnapshots.set(target.name, snapshots.set(
+      bundleId,
+      mergeRollbackSnapshots(snapshots.get(bundleId) ?? [], originalState)
+    ));
+  };
+
+  /**
+   * Record a bundle's install outcome on a target.
    * @param target - effective target
    * @param bundleId - bundle id
    * @param version - installed version
    * @param status - how the install changed the target
    * @param written - files written
+   * @param rollbackSnapshots - previous state of files written
    */
-  const noteInstalled = (target: Target, bundleId: string, version: string, status: InstallStatus, written: string[]): void => {
+  const noteInstalled = (
+    target: Target,
+    bundleId: string,
+    version: string,
+    status: InstallStatus,
+    written: string[],
+    rollbackSnapshots: readonly TargetWriteSnapshot[]
+  ): void => {
     if (status === 'new') {
-      const files = addedFiles.get(target.name) ?? new Map<string, string[]>();
-      addedFiles.set(target.name, files.set(bundleId, written));
+      noteAddedWrite(target, bundleId, written, rollbackSnapshots);
+    } else {
+      for (const file of written) {
+        retainedFiles.add(file);
+      }
     }
     createdEntries.set(target.name, (createdEntries.get(target.name) ?? new Map<string, InstallStatus>()).set(bundleId, status));
     const previous = installed.get(bundleId);
@@ -1447,7 +1562,7 @@ async function runProfileInstallLocked(
     const superseded: { previous: LockfileBundleEntry['files']; next: LockfileBundleEntry['files'] }[] = [];
     for (const bundleRef of bundleRefs) {
       const outcome = await activateBundleForTarget(
-        bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record
+        bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record, force
       );
       if (!outcome.ok) {
         failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
@@ -1470,7 +1585,7 @@ async function runProfileInstallLocked(
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files.
         if (status === 'new') {
           // Noted before recording, so a failed record still undoes the files.
-          addedFiles.set(target.name, (addedFiles.get(target.name) ?? new Map<string, string[]>()).set(bundleRef.id, outcome.written));
+          noteAddedWrite(target, bundleRef.id, outcome.written, outcome.rollbackSnapshots);
         }
         const recorded = await recordRepositoryInstall(record, {
           bundleId: bundleRef.id,
@@ -1487,7 +1602,7 @@ async function runProfileInstallLocked(
         }
         warnings.push(...recorded.warnings);
       }
-      noteInstalled(target, bundleRef.id, outcome.entry.version, status, outcome.written);
+      noteInstalled(target, bundleRef.id, outcome.entry.version, status, outcome.written, outcome.rollbackSnapshots);
     }
     if (lock !== undefined) {
       await writeLockfile(lockPath, lock, ctx.fs);
@@ -1507,6 +1622,9 @@ async function runProfileInstallLocked(
         // e.g. record or lockfile I/O: undo what this command added, then
         // report the error, together with what could not be undone.
         const error = toProfileRecordError('profile install', err);
+        if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
+          throw error;
+        }
         const newBundles = [...new Set([...addedFiles.values()].flatMap((files) => [...files.keys()]))];
         const undoError = await removeAdded(newBundles).then(() => undefined, (e: unknown) => e);
         if (undoError === undefined) {
@@ -1550,6 +1668,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit the install
+        --force                  Allow overwriting unrecorded destination files
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1562,6 +1681,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
 
   public profileId = Option.String({ required: false });
   public targets = Option.String('--target');
+  public force = Option.Boolean('--force', false);
   public dryRun = Option.Boolean('--dry-run', false);
 
   public async execute() {
@@ -1596,7 +1716,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
 
     let run: ProfileInstallRunResult;
     try {
-      run = await runProfileInstall(ctx, built, hubId, profile, targets);
+      run = await runProfileInstall(ctx, built, hubId, profile, targets, this.force);
     } catch (err) {
       return failWith(ctx, fmt, 'profile', err instanceof RegistryError
         ? err

@@ -116,6 +116,10 @@ items:
   class RecordingExclusion implements RepositoryExclusion {
     public readonly added: string[][] = [];
     public readonly removed: string[][] = [];
+    public listExcluded(_paths: readonly string[]): Promise<string[]> {
+      return Promise.resolve([]);
+    }
+
     public add(paths: readonly string[]): Promise<void> {
       this.added.push([...paths]);
       return Promise.resolve();

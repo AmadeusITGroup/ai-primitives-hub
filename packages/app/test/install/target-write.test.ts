@@ -5,13 +5,16 @@
 import * as path from 'node:path';
 import type {
   Target,
+  TargetWriter,
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
   applyReleaseLayout,
+  checksumBytes,
   isReleaseDeploymentManifest,
   serializeReleaseManifest,
   validateManifest,
+  withFileMode,
 } from '@ai-primitives-hub/core';
 import {
   describe,
@@ -25,6 +28,7 @@ import {
   manifestPlacementItems,
   TargetWriteRejectedError,
   writeBundleSafely,
+  writeTargetSafely,
 } from '../../src/install/target-write';
 import {
   FileTreeTargetWriter,
@@ -33,7 +37,7 @@ import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 
-const localPath = (...segments: string[]): string => path.join(...segments);
+const localPath = (...segments: string[]): string => path.resolve(...segments);
 const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 const env = { HOME: '/home/u' };
 
@@ -61,6 +65,22 @@ const copilotManifest = (): ValidatedManifest => ({
     { id: 'copilot-instructions', name: 'Policy', file: '.github/copilot-instructions.md', type: 'instructions' }
   ],
   mcpServers: { 'sample-server': { type: 'http', url: 'https://example.invalid/sse' } }
+});
+
+describe('writeTargetSafely', () => {
+  it('reports incomplete recovery alongside a late unsupported-content failure', async () => {
+    const writer: TargetWriter = {
+      write: () => Promise.resolve({ written: ['/out/prompts/a.md'], skipped: ['skills/a/SKILL.md'] }),
+      rollback: () => Promise.reject(new Error('restore denied')),
+      remove: () => Promise.resolve()
+    };
+    const result = writeTargetSafely(writer, { name: 'test', type: 'vscode', scope: 'user' }, new Map());
+
+    await expect(result).rejects.toMatchObject({
+      cause: expect.objectContaining({ code: 'BUNDLE.UNSUPPORTED_CONTENT' })
+    });
+    await expect(result).rejects.toThrow('restore denied');
+  });
 });
 
 describe('manifestPlacementItems', () => {
@@ -125,6 +145,190 @@ describe('writeBundleSafely', () => {
     expect([...installableFiles.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'prompts/hello.prompt.md']);
     expect(result.written).toEqual([localPath('/target', 'prompts', 'hello.prompt.md')]);
     expect(await fs.readFile(localPath('/target', 'prompts', 'hello.prompt.md'))).toBe('# Hello Prompt\n');
+  });
+
+  it('restores overwritten bytes when a later destination write fails', async () => {
+    const firstPath = localPath('/target', 'prompts', 'first.prompt.md');
+    const secondPath = localPath('/target', 'prompts', 'second.prompt.md');
+    class FailingWriterFs extends InMemoryFileSystem {
+      public override async writeFile(filePath: string, contents: string): Promise<void> {
+        if (filePath === secondPath) {
+          throw new Error('injected write failure');
+        }
+        await super.writeFile(filePath, contents);
+      }
+    }
+    const fs = new FailingWriterFs();
+    fs.seed(firstPath, '# Original prompt\n');
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user', path: '/target' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: restore-test\n')],
+      ['prompts/first.prompt.md', text('# Replacement prompt\n')],
+      ['prompts/second.prompt.md', text('# Failing prompt\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'restore-test',
+      version: '1.0.0',
+      name: 'Restore Test',
+      prompts: [
+        { id: 'first', file: 'prompts/first.prompt.md', type: 'prompt' },
+        { id: 'second', file: 'prompts/second.prompt.md', type: 'prompt' }
+      ]
+    };
+
+    await expect(writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'restore-test',
+      force: true,
+      owners: []
+    })).rejects.toThrow('injected write failure');
+
+    expect(await fs.readFile(firstPath)).toBe('# Original prompt\n');
+    expect(await fs.exists(secondPath)).toBe(false);
+  });
+
+  it('allows a fresh install to route the same destination in both write phases', async () => {
+    const destination = localPath('/home/u', '.copilot', 'prompts', 'shared.prompt.md');
+    const fs = new InMemoryFileSystem();
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: duplicate-write\n')],
+      ['prompts/alias.prompt.md', text('# Manifest placement\n')],
+      ['prompts/shared.prompt.md', text('# Path-routed write\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'duplicate-write',
+      version: '1.0.0',
+      name: 'Duplicate Write',
+      prompts: [{ id: 'shared', file: 'prompts/alias.prompt.md', type: 'prompt' }]
+    };
+    const { result } = await writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'duplicate-write',
+      force: false,
+      owners: []
+    });
+
+    expect(result.written).toEqual([destination, destination]);
+    expect(result.rollbackSnapshots).toHaveLength(2);
+    expect(result.rollbackSnapshots[0]?.bytes).toBeNull();
+    expect(new TextDecoder().decode(result.rollbackSnapshots[1]?.bytes)).toBe('# Manifest placement\n');
+    await writer.rollback(target, result.written, result.rollbackSnapshots);
+
+    expect(await fs.exists(destination)).toBe(false);
+  });
+
+  it('allows a managed destination written in the manifest phase to be routed again', async () => {
+    const destination = localPath('/home/u', '.copilot', 'prompts', 'shared.prompt.md');
+    const original = text('# Original prompt\n');
+    const fs = new InMemoryFileSystem();
+    fs.seed(destination, original);
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: duplicate-write\n')],
+      ['prompts/alias.prompt.md', text('# Manifest placement\n')],
+      ['prompts/shared.prompt.md', text('# Path-routed write\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'duplicate-write',
+      version: '1.0.0',
+      name: 'Duplicate Write',
+      prompts: [{ id: 'shared', file: 'prompts/alias.prompt.md', type: 'prompt' }]
+    };
+
+    const { result } = await writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'duplicate-write',
+      force: false,
+      owners: [{ path: destination, bundleId: 'duplicate-write', checksum: checksumBytes(original) }]
+    });
+
+    expect(result.written).toEqual([destination, destination]);
+    expect(await fs.readFile(destination)).toBe('# Path-routed write\n');
+  });
+
+  it('does not remove an existing destination when snapshot capture fails', async () => {
+    const firstPath = localPath('/target', 'prompts', 'first.prompt.md');
+    class SnapshotFailureFs extends InMemoryFileSystem {
+      public override async readFileBytes(filePath: string): Promise<Uint8Array> {
+        if (filePath === firstPath) {
+          throw new Error('injected snapshot failure');
+        }
+        return super.readFileBytes(filePath);
+      }
+    }
+    const fs = new SnapshotFailureFs();
+    fs.seed(firstPath, '# Original prompt\n');
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user', path: '/target' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: restore-test\n')],
+      ['prompts/first.prompt.md', text('# Replacement prompt\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'restore-test',
+      version: '1.0.0',
+      name: 'Restore Test',
+      prompts: [{ id: 'first', file: 'prompts/first.prompt.md', type: 'prompt' }]
+    };
+
+    await expect(writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'restore-test',
+      force: true,
+      owners: []
+    })).rejects.toThrow('injected snapshot failure');
+
+    expect(await fs.readFile(firstPath)).toBe('# Original prompt\n');
+  });
+
+  it('restores the original executable state when rolling back an overwritten file', async () => {
+    const firstPath = localPath('/target', 'prompts', 'first.prompt.md');
+    const secondPath = localPath('/target', 'prompts', 'second.prompt.md');
+    class FailingModeFileSystem extends InMemoryFileSystem {
+      public override async writeFile(filePath: string, contents: string): Promise<void> {
+        if (filePath === secondPath) {
+          throw new Error('injected write failure');
+        }
+        await super.writeFile(filePath, contents);
+      }
+
+      public async setExecutable(filePath: string, executable: boolean): Promise<void> {
+        const mode = (await this.stat(filePath)).mode;
+        if (mode !== undefined) {
+          // eslint-disable-next-line no-bitwise -- simulate executable permission changes in the in-memory filesystem
+          this.setMode(filePath, executable ? mode | 0o111 : mode & ~0o111);
+        }
+      }
+    }
+    const fs = new FailingModeFileSystem({ modes: true });
+    fs.seed(firstPath, '# Original executable prompt\n');
+    fs.setMode(firstPath, 0o755);
+    const writer = new FileTreeTargetWriter({ fs, env });
+    const target: Target = { name: 'vsc', type: 'vscode', scope: 'user', path: '/target' };
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: restore-test\n')],
+      ['prompts/first.prompt.md', withFileMode(text('# Replacement prompt\n'), 0o644)],
+      ['prompts/second.prompt.md', text('# Failing prompt\n')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'restore-test',
+      version: '1.0.0',
+      name: 'Restore Test',
+      prompts: [
+        { id: 'first', file: 'prompts/first.prompt.md', type: 'prompt' },
+        { id: 'second', file: 'prompts/second.prompt.md', type: 'prompt' }
+      ]
+    };
+
+    await expect(writeBundleSafely(writer, target, files, manifest, {
+      bundleId: 'restore-test',
+      force: true,
+      owners: []
+    })).rejects.toThrow('injected write failure');
+
+    expect(await fs.readFile(firstPath)).toBe('# Original executable prompt\n');
+    expect((await fs.stat(firstPath)).mode).toBe(0o755);
+    expect(await fs.exists(secondPath)).toBe(false);
   });
 
   it.each(['', '.github/'])('installs selected APM skill content instead of its %s root copies', async (prefix) => {

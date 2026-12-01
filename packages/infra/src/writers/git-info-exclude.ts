@@ -50,6 +50,24 @@ export class GitInfoExclude implements RepositoryExclusion {
   }
 
   /**
+   * Return requested paths already listed in the exclude file.
+   * @param paths Absolute paths below the workspace root.
+   */
+  public async listExcluded(paths: readonly string[]): Promise<string[]> {
+    if (!await this.fs.exists(this.excludePath)) {
+      return [];
+    }
+    const lines = (await this.fs.readFile(this.excludePath)).split('\n');
+    return paths.filter((filePath) => {
+      const entry = toGitIgnorePath(this.workspaceRoot, filePath);
+      return lines.some((line) => {
+        const trimmed = line.trim();
+        return trimmed === entry || trimmed === `/${entry}`;
+      });
+    });
+  }
+
+  /**
    * Add paths to the section, creating the file and the header when absent.
    * @param paths Absolute paths below the workspace root.
    */

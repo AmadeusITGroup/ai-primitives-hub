@@ -26,6 +26,9 @@ import type {
   CopilotFileType,
   ExtractedFile,
   ExtractedFiles,
+  FileStat,
+  InstallDestinationConflict,
+  InstallDestinationWritePolicy,
   LayoutConfigLoader,
   PrimitiveKind,
   ResourceTransformer,
@@ -34,14 +37,18 @@ import type {
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
+  TargetWriteSnapshot,
 } from '@ai-primitives-hub/core';
 import {
   applyFileMode,
+  checksumBytes,
+  classifyInstallDestination,
   decodeUtf8Strict,
   determineFileType,
   expandPath,
   getSkillDirectory,
   getTargetFileName,
+  InstallDestinationConflictError,
   matchKindRoute,
   normalizePrimitiveKind,
   normalizePromptId,
@@ -50,6 +57,8 @@ import {
 } from '@ai-primitives-hub/core';
 import {
   defaultLayouts as builtInLayouts,
+  restoreTargetWrites,
+  rollbackAfterFailure,
 } from '@ai-primitives-hub/infra';
 import {
   resolveLayoutFromLayers,
@@ -77,6 +86,7 @@ export interface WriterFs {
   mkdir(p: string, opts?: { recursive?: boolean }): Promise<void>;
   remove(p: string): Promise<void>;
   exists(p: string): Promise<boolean>;
+  stat?(p: string): Promise<FileStat>;
   /**
    * Optional: add or clear a file's execute bits (see core's `FileSystem`
    * port). Without it, installed files keep their default mode.
@@ -186,6 +196,8 @@ export interface FileTreeTargetWriterOptions {
   fs: WriterFs;
   /** Process env, used for ${VAR} expansion. */
   env: Record<string, string | undefined>;
+  /** Working directory used to resolve relative layout base directories. */
+  cwd?: string;
   /** Optional resource transformer for target-specific content transformations. */
   transformer?: ResourceTransformer;
   /** Optional hierarchical layout loader; built-in defaults are used when omitted. */
@@ -209,9 +221,16 @@ export class FileTreeTargetWriter implements TargetWriter {
    * changing the target filesystem.
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
+   * @param conflictPolicy
+   * @param alreadyWrittenPaths - Destinations written earlier in the same bundle operation.
    * @returns Deterministic writable/skipped bundle-relative paths.
    */
-  public async preflight(target: Target, files: ExtractedFiles): Promise<TargetWritePlan> {
+  public async preflight(
+    target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
+  ): Promise<TargetWritePlan> {
     const layout = await this.resolveLayout(target);
     const skip = new Set(layout.skipPaths);
     const allowed = target.allowedKinds === undefined
@@ -237,18 +256,37 @@ export class FileTreeTargetWriter implements TargetWriter {
       writable.push(bundlePath);
     }
 
-    return { writable, skipped };
+    const baseDir = this.resolveBaseDir(layout);
+    const conflicts = await this.findConflicts(
+      writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes)),
+      conflictPolicy,
+      alreadyWrittenPaths
+    );
+    return conflictPolicy === undefined
+      ? { writable, skipped }
+      : { writable, skipped, conflicts };
   }
 
   /**
    * Write the bundle into the target.
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
+   * @param conflictPolicy
+   * @param alreadyWrittenPaths - Destinations written earlier in the same bundle operation.
    * @returns TargetWriteResult.
    */
-  public async write(target: Target, files: ExtractedFiles): Promise<TargetWriteResult> {
+  public async write(
+    target: Target,
+    files: ExtractedFiles,
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
+  ): Promise<TargetWriteResult> {
+    const plan = await this.preflight(target, files, conflictPolicy, alreadyWrittenPaths);
+    if ((plan.conflicts?.length ?? 0) > 0) {
+      throw new InstallDestinationConflictError(plan.conflicts ?? []);
+    }
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const skip = new Set(layout.skipPaths);
     const allowed = target.allowedKinds === undefined
       ? null
@@ -256,6 +294,7 @@ export class FileTreeTargetWriter implements TargetWriter {
     const written: string[] = [];
     const writtenBundlePaths: string[] = [];
     const skipped: string[] = [];
+    const snapshots = new Map<string, TargetWriteSnapshot>();
     let pendingWritePath: string | null = null;
 
     try {
@@ -283,9 +322,9 @@ export class FileTreeTargetWriter implements TargetWriter {
           continue;
         }
 
-        const outPath = path.join(baseDir, route.outPrefix, route.tail);
-        // Keep the path visible to the catch block before write starts:
-        // a filesystem can persist the file and then throw.
+        const outPath = this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes);
+        await this.captureSnapshot(outPath, snapshots);
+        // A filesystem can persist the file and then throw.
         pendingWritePath = outPath;
         await this.writeContent(target, bundlePath, bytes, outPath);
         pendingWritePath = null;
@@ -296,25 +335,23 @@ export class FileTreeTargetWriter implements TargetWriter {
       const rollbackPaths = pendingWritePath === null
         ? written
         : [...written, pendingWritePath];
-      await this.rollback(target, rollbackPaths);
-      throw cause;
+      return rollbackAfterFailure(cause, () => this.rollback(target, rollbackPaths, [...snapshots.values()]));
     }
-    return { written, skipped, writtenBundlePaths };
+    return { written, skipped, writtenBundlePaths, rollbackSnapshots: [...snapshots.values()] };
   }
 
   /**
    * Remove files written by a failed or rejected installation.
    * @param _target - Target chosen via `--target <name>`.
    * @param written - Absolute paths returned by `write`.
+   * @param snapshots
    */
-  public async rollback(_target: Target, written: readonly string[]): Promise<void> {
-    for (const filePath of written) {
-      try {
-        await this.opts.fs.remove(filePath);
-      } catch {
-        // Rollback is best effort; preserve the original install failure.
-      }
-    }
+  public async rollback(
+    _target: Target,
+    written: readonly string[],
+    snapshots: readonly TargetWriteSnapshot[] = []
+  ): Promise<void> {
+    await restoreTargetWrites(this.opts.fs, written, snapshots);
   }
 
   /**
@@ -395,20 +432,27 @@ export class FileTreeTargetWriter implements TargetWriter {
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
    * @param items - Manifest-derived placement instructions.
+   * @param conflictPolicy
    * @returns TargetWriteResult.
    */
   public async writeManifestItems(
     target: Target,
     files: ExtractedFiles,
-    items: readonly ManifestPlacementItem[]
+    items: readonly ManifestPlacementItem[],
+    conflictPolicy?: InstallDestinationWritePolicy
   ): Promise<TargetWriteResult> {
+    const plan = await this.preflightManifestItems(target, files, items, conflictPolicy);
+    if ((plan.conflicts?.length ?? 0) > 0) {
+      throw new InstallDestinationConflictError(plan.conflicts ?? []);
+    }
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     const allowed = allowedKindSet(target);
     const written: string[] = [];
     const writtenBundlePaths: string[] = [];
     const installedPaths: Record<string, string> = {};
     const skipped: string[] = [];
+    const snapshots = new Map<string, TargetWriteSnapshot>();
     const record = (bundlePath: string, outPath: string): void => {
       written.push(outPath);
       writtenBundlePaths.push(bundlePath);
@@ -429,8 +473,8 @@ export class FileTreeTargetWriter implements TargetWriter {
         for (const { bundlePath, tail } of placement.sources) {
           const outPath = path.join(baseDir, placement.outDir, tail);
           const bytes = files.get(bundlePath) as ExtractedFile;
-          // Keep the path visible to the catch block before write starts:
-          // a filesystem can persist the file and then throw.
+          await this.captureSnapshot(outPath, snapshots);
+          // A filesystem can persist the file and then throw.
           pendingWritePath = outPath;
           if (placement.type === 'skill') {
             // Skill directories carry arbitrary assets (scripts, images,
@@ -448,11 +492,16 @@ export class FileTreeTargetWriter implements TargetWriter {
       const rollbackPaths = pendingWritePath === null
         ? written
         : [...written, pendingWritePath];
-      await this.rollback(target, rollbackPaths);
-      throw cause;
+      return rollbackAfterFailure(cause, () => this.rollback(target, rollbackPaths, [...snapshots.values()]));
     }
 
-    return { written, skipped, writtenBundlePaths, installedPaths };
+    return {
+      written,
+      skipped,
+      writtenBundlePaths,
+      installedPaths,
+      rollbackSnapshots: [...snapshots.values()]
+    };
   }
 
   /**
@@ -461,6 +510,7 @@ export class FileTreeTargetWriter implements TargetWriter {
    * @param target - Target chosen via `--target <name>`.
    * @param files - Extracted bundle files.
    * @param items - Manifest-derived placement instructions.
+   * @param conflictPolicy
    * @returns `writable` lists every bundle path the items would write
    *   (a skill item contributes every file of its directory); `skipped`
    *   lists the `file` of each item that cannot be placed, including an
@@ -469,12 +519,15 @@ export class FileTreeTargetWriter implements TargetWriter {
   public async preflightManifestItems(
     target: Target,
     files: ExtractedFiles,
-    items: readonly ManifestPlacementItem[]
+    items: readonly ManifestPlacementItem[],
+    conflictPolicy?: InstallDestinationWritePolicy
   ): Promise<TargetWritePlan> {
     const layout = await this.resolveLayout(target);
+    const baseDir = this.resolveBaseDir(layout);
     const allowed = allowedKindSet(target);
     const writable: string[] = [];
     const skipped: string[] = [];
+    const outputPaths: string[] = [];
     const taken = new Set<string>();
     for (const item of items) {
       const placement = placeManifestItem(item, files, layout, allowed);
@@ -485,8 +538,97 @@ export class FileTreeTargetWriter implements TargetWriter {
         continue;
       }
       writable.push(...placement.sources.map((source) => source.bundlePath));
+      outputPaths.push(...placement.sources.map(({ tail }) => path.join(baseDir, placement.outDir, tail)));
     }
-    return { writable, skipped };
+    const conflicts = await this.findConflicts(outputPaths, conflictPolicy);
+    return conflictPolicy === undefined
+      ? { writable, skipped }
+      : { writable, skipped, conflicts };
+  }
+
+  private routedOutputPath(
+    baseDir: string,
+    bundlePath: string,
+    kindRoutes: TargetLayout['kindRoutes']
+  ): string {
+    const route = matchKindRoute(bundlePath, kindRoutes);
+    if (route === null) {
+      throw new Error(`no target route for writable bundle path "${bundlePath}"`);
+    }
+    return path.join(baseDir, route.outPrefix, route.tail);
+  }
+
+  private async findConflicts(
+    outputPaths: readonly string[],
+    conflictPolicy?: InstallDestinationWritePolicy,
+    alreadyWrittenPaths: readonly string[] = []
+  ): Promise<InstallDestinationConflict[]> {
+    if (conflictPolicy === undefined) {
+      return [];
+    }
+
+    const conflicts: InstallDestinationConflict[] = [];
+    const previouslyWritten = new Set(alreadyWrittenPaths);
+    for (const outputPath of new Set(outputPaths)) {
+      if (previouslyWritten.has(outputPath)) {
+        continue;
+      }
+      const exists = await this.opts.fs.exists(outputPath);
+      let observedChecksum: string | undefined;
+      if (exists && (
+        conflictPolicy.owners.some((owner) =>
+          owner.path === outputPath
+          && (owner.bundleId === conflictPolicy.bundleId
+            || (conflictPolicy.bundleIdentity !== undefined && owner.identity === conflictPolicy.bundleIdentity))
+        )
+        || conflictPolicy.releasedOwners?.some((owner) => owner.path === outputPath) === true
+      )) {
+        observedChecksum = checksumBytes(await this.opts.fs.readFileBytes(outputPath));
+      }
+      const conflict = classifyInstallDestination({
+        path: outputPath,
+        bundleId: conflictPolicy.bundleId,
+        bundleIdentity: conflictPolicy.bundleIdentity,
+        force: conflictPolicy.force,
+        exists,
+        observedChecksum,
+        owners: conflictPolicy.owners,
+        releasedOwners: conflictPolicy.releasedOwners
+      });
+      if (conflict !== undefined) {
+        conflicts.push(conflict);
+      }
+    }
+    return conflicts;
+  }
+
+  private async captureSnapshot(
+    outputPath: string,
+    snapshots: Map<string, TargetWriteSnapshot>
+  ): Promise<void> {
+    if (snapshots.has(outputPath)) {
+      return;
+    }
+    if (!await this.opts.fs.exists(outputPath)) {
+      snapshots.set(outputPath, { path: outputPath, bytes: null });
+      return;
+    }
+    const [bytes, stats] = await Promise.all([
+      this.opts.fs.readFileBytes(outputPath),
+      this.opts.fs.stat?.(outputPath)
+    ]);
+    const mode = stats?.mode;
+    snapshots.set(outputPath, {
+      path: outputPath,
+      bytes,
+      ...(mode === undefined
+        ? {}
+        : {
+          executable: [0o100, 0o010, 0o001].some(
+            (executableBit) => Math.floor(mode / executableBit) % 2 === 1
+          )
+        })
+    });
   }
 
   private async resolveLayout(target: Target): Promise<TargetLayout> {
@@ -494,6 +636,10 @@ export class FileTreeTargetWriter implements TargetWriter {
       return resolveLayout(target);
     }
     return await resolveLayoutAsync(target, this.opts.layoutLoader);
+  }
+
+  private resolveBaseDir(layout: TargetLayout): string {
+    return path.resolve(this.opts.cwd ?? '.', expandPath(layout.baseDir, this.opts.env));
   }
 
   /**
@@ -533,7 +679,7 @@ export class FileTreeTargetWriter implements TargetWriter {
    */
   public async remove(target: Target, filePath: string, installedPath?: string): Promise<void> {
     const layout = await this.resolveLayout(target);
-    const baseDir = expandPath(layout.baseDir, this.opts.env);
+    const baseDir = this.resolveBaseDir(layout);
     if (installedPath !== undefined) {
       await this.opts.fs.remove(resolveInstalledPath(baseDir, installedPath));
       return;

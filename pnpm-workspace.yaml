@@ -7,8 +7,10 @@ packages:
 
 overrides:
   '@hono/node-server': 2.1.6
+  archiver-utils>glob: ^14.0.2
   browserslist: ^4.28.7
   fast-uri: ^4.0.0
+  follow-redirects: ^1.16.2
   js-yaml: ^4.1.1
   mocha>chokidar: ^5.0.0
   mocha>diff: ^9.0.0

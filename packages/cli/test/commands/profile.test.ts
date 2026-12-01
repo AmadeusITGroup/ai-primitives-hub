@@ -48,6 +48,7 @@ import type {
 import {
   buildZip,
   NodeFileSystem,
+  NodeRecordFs,
 } from '@ai-primitives-hub/infra';
 import {
   dump,
@@ -59,6 +60,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   HubAddCommand,
@@ -271,6 +273,23 @@ profiles:
     expect(currentResult.exitCode).toBe(0);
     const currentEnvelope = parseJson<{ active: { hubId: string; profileId: string } }>(currentResult.stdout);
     expect(currentEnvelope.data.active).toEqual({ hubId: 'test-hub', profileId: 'backend' });
+  });
+
+  it('requires --force before profile activation replaces an unrecorded destination', async () => {
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+
+    const refused = await run(['profile', 'activate', 'backend', '--target', 'copilot', '-o', 'json']);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout).toContain('already exists and is not recorded');
+    expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
+
+    const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
+
+    expect(forced.exitCode, forced.stdout).toBe(0);
+    expect(await readFile(prompt, 'utf8')).toContain('Hello Prompt');
   });
 
   it.skipIf(process.platform === 'win32')('activates a profile with the bundle\'s executable bits (#577)', async () => {
@@ -597,7 +616,7 @@ describe('profile activate with a GitHub hub source and {owner}-{repo}-{manifest
   };
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-profile-github-test-'));
+    workspace = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cli-profile-github-test-')));
     targetDir = path.join(workspace, 'target');
     await mkdir(targetDir, { recursive: true });
     const hubConfigFile = path.join(workspace, 'hub-config.yml');
@@ -693,13 +712,17 @@ profiles:
   });
 
   it('removes the bundles a failed activation installed when another required bundle is missing', async () => {
-    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '-o', 'json']);
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+
+    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
 
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
     expect(result.stdout).toContain('acme-org-sample-skills-other-bundle');
     // The bundle that did install is rolled back: its files and user record entry are gone.
-    await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
+    expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
     const record = await readInstallRecord<{ bundles?: object }>(userRecordPath(env())).catch(() => ({ bundles: {} }));
     expect(Object.keys(record.bundles ?? {})).not.toContain('acme-org-sample-skills-sample-skills');
     const current = await run(['profile', 'current', '-o', 'json']);
@@ -751,6 +774,25 @@ profiles:
       expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
     });
 
+    it('requires --force before profile install replaces an unrecorded destination', async () => {
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+
+      const refused = await run(['profile', 'install', 'organization-sample-developer', '--target', 'copilot', '-o', 'json']);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toContain('already exists and is not recorded');
+      expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
+
+      const forced = await run([
+        'profile', 'install', 'organization-sample-developer', '--target', 'copilot', '--force', '-o', 'json'
+      ]);
+
+      expect(forced.exitCode, forced.stdout).toBe(0);
+      expect(await readFile(prompt, 'utf8')).toContain('Hello Prompt');
+    });
+
     it('keeps the active profile active and reports bundles already installed at the pinned version', async () => {
       expect((await run(['profile', 'activate', 'organization-sample-developer', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
 
@@ -766,12 +808,33 @@ profiles:
     });
 
     it('removes what it installed when a required bundle is missing', async () => {
-      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '-o', 'json']);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
       expect(result.stdout).toContain('acme-org-sample-skills-other-bundle');
-      await expect(readFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
+      expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
+      expect(await recordedBundleIds()).toEqual([]);
+    });
+
+    it('keeps a restored original file when its bytes match the installed bundle', async () => {
+      expect((await run(['profile', 'install', 'install-only', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      const originalBytes = await readFile(prompt);
+      const userRecord = userRecordPath(env());
+      const record = await readInstallRecord(userRecord);
+      delete record.bundles?.[bundleId];
+      await writeFile(userRecord, JSON.stringify(record, null, 2));
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(await readFile(prompt)).toEqual(originalBytes);
       expect(await recordedBundleIds()).toEqual([]);
     });
 
@@ -927,6 +990,161 @@ profiles:
       // repo2: the bundle was new there, so it is removed.
       expect(await repoVersions(repo2)).toEqual({});
       await expect(readFile(path.join(repo2, '.github', 'prompts', 'hello.prompt.md'), 'utf8')).rejects.toThrow();
+    });
+
+    it.each([
+      { command: 'install', description: 'an existing personal file', original: '# Personal prompt\n' },
+      { command: 'install', description: 'an initially absent file', original: undefined },
+      { command: 'activate', description: 'an existing personal file', original: '# Personal prompt\n' },
+      { command: 'activate', description: 'an initially absent file', original: undefined }
+    ])('restores $description shared by repository targets after failed $command', async ({ command, original }) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      class TrackingFileSystem extends NodeFileSystem {
+        public bundleWrites = 0;
+
+        public override async writeFileBytes(filePath: string, bytes: Uint8Array): Promise<void> {
+          if (filePath === prompt && new TextDecoder().decode(bytes) === '# Hello Prompt\n') {
+            this.bundleWrites += 1;
+          }
+          await super.writeFileBytes(filePath, bytes);
+        }
+      }
+      const fs = new TrackingFileSystem();
+      if (original !== undefined) {
+        await mkdir(path.dirname(prompt), { recursive: true });
+        await writeFile(prompt, original);
+      }
+
+      const result = await run(
+        ['profile', command, 'partial-required', '--target', 'repo-vscode,repo-insiders', '--force', '-o', 'json'],
+        fs
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(fs.bundleWrites).toBeGreaterThanOrEqual(2);
+      await (original === undefined ? expect(readFile(prompt, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' }) : expect(readFile(prompt, 'utf8')).resolves.toBe(original));
+    });
+
+    it.each([
+      { command: 'install', targets: 'repo-commit,repo-local' },
+      { command: 'install', targets: 'repo-local,repo-commit' },
+      { command: 'activate', targets: 'repo-commit,repo-local' },
+      { command: 'activate', targets: 'repo-local,repo-commit' }
+    ])('keeps a personal exclusion after failed $command on $targets', async ({ command, targets }) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-commit']);
+      expect((await run([
+        'target', 'add', 'repo-local', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const configFile = path.join(workspace, 'ai-primitives-hub.yml');
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { name: string; commitMode?: string }[] };
+      for (const configured of config.targets.filter((target) => target.name === 'repo-local')) {
+        configured.commitMode = 'local-only';
+      }
+      await writeFile(configFile, dump(config));
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      await mkdir(path.dirname(prompt), { recursive: true });
+      await writeFile(prompt, '# Personal prompt\n');
+      const exclude = path.join(repoDir, '.git', 'info', 'exclude');
+      await mkdir(path.dirname(exclude), { recursive: true });
+      await writeFile(exclude, '# Prompt Registry (local)\n.github/prompts/hello.prompt.md\n');
+
+      const result = await run(['profile', command, 'partial-required', '--target', targets, '--force', '-o', 'json']);
+
+      expect(result.exitCode, result.stdout).toBe(1);
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Personal prompt\n');
+      await expect(readFile(exclude, 'utf8')).resolves.toContain('.github/prompts/hello.prompt.md');
+    });
+
+    it('keeps an updated shared destination when removing a newly added target entry', async () => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const seeded = await run(['profile', 'install', 'organization-sample-developer', '--target', 'repo-insiders', '-o', 'json']);
+      expect(seeded.exitCode, seeded.stdout).toBe(0);
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      const original = '# Older prompt\n';
+      await writeFile(prompt, original);
+      await editRecord(recordPathIn(repoDir), (record) => {
+        const entry = record.bundles![bundleId].tools['vscode-insiders'];
+        entry.version = '1.0.0';
+        entry.files[0].checksum = `sha256:${createHash('sha256').update(original).digest('hex')}`;
+      });
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'repo-vscode,repo-insiders', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
+      expect(await repoVersions(repoDir)).toEqual({});
+      expect(await versionsIn(recordPathIn(repoDir), 'vscode-insiders')).toEqual({ [bundleId]: '1.8.1' });
+    });
+
+    it.each(['install', 'activate'])('retains the saved payload when record recovery fails during %s', async (command) => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      const configFile = path.join(workspace, 'ai-primitives-hub.yml');
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { name: string; commitMode?: string }[] };
+      for (const configured of config.targets.filter((target) => target.name === 'repo-insiders')) {
+        configured.commitMode = 'local-only';
+      }
+      await writeFile(configFile, dump(config));
+      const seeded = await run(['profile', 'install', 'organization-sample-developer', '--target', 'repo-insiders', '-o', 'json']);
+      expect(seeded.exitCode, seeded.stdout).toBe(0);
+      const prompt = path.join(repoDir, '.github', 'prompts', 'hello.prompt.md');
+      await writeFile(prompt, '# Older prompt\n');
+      await editRecord(recordPathIn(repoDir, LOCAL_RECORD_FILE_NAME), (record) => {
+        const entry = record.bundles![bundleId].tools['vscode-insiders'];
+        entry.version = '1.0.0';
+        entry.files[0].checksum = `sha256:${createHash('sha256').update('# Older prompt\n').digest('hex')}`;
+      });
+      const existing = JSON.parse(await readFile(recordPathIn(repoDir, LOCAL_RECORD_FILE_NAME), 'utf8')) as InstallRecord;
+      await writeFile(recordPathIn(repoDir), JSON.stringify({ ...existing, bundles: {}, sources: {} }));
+      const fs = new NodeRecordFs();
+      const rename = fs.rename.bind(fs);
+      let saves = 0;
+      let payloadWritten = false;
+      class TrackingPayloadFs extends NodeFileSystem {
+        public override async writeFileBytes(file: string, bytes: Uint8Array): Promise<void> {
+          await super.writeFileBytes(file, bytes);
+          if (file === prompt && new TextDecoder().decode(bytes) === '# Hello Prompt\n') {
+            payloadWritten = true;
+          }
+        }
+      }
+      const failure = vi.spyOn(NodeRecordFs.prototype, 'rename').mockImplementation((from, to) => {
+        if (payloadWritten && to.endsWith('.lock.json') && ++saves >= 2) {
+          return Promise.reject(new Error('record save and recovery denied'));
+        }
+        return rename(from, to);
+      });
+      let result: { exitCode: number; stdout: string };
+      try {
+        result = await run(['profile', command, 'organization-sample-developer', '--target', 'repo-vscode', '-o', 'json'], new TrackingPayloadFs());
+      } finally {
+        failure.mockRestore();
+      }
+
+      expect(result.exitCode).toBe(1);
+      await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
+      expect(await repoVersions(repoDir)).toEqual({ [bundleId]: '1.8.1' });
+      expect(result.stdout).toContain('Repair the record files');
     });
 
     it('leaves bundles installed before the batch in place when a required bundle is missing', async () => {
