@@ -84,7 +84,12 @@ describe('MCP servers in the install record', () => {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true });
     fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const store = new RecordStore({ fs: recordFs, validator: new RecordSchemaValidator(), generatedBy: 'ai-primitives-hub-cli@0.3.0', now: () => NOW });
-    service = new InstallRecordService({ store, fs: recordFs, now: () => NOW });
+    service = new InstallRecordService({
+      store,
+      fs: recordFs,
+      lifecycleLock: { runExclusive: async (recordFile, work) => work(path.dirname(recordFile)) },
+      now: () => NOW
+    });
     [committed] = await store.resolveRepository({ start: root });
     fs.writeFileSync(committed.path, JSON.stringify({
       $schema: 'https://github.com/AmadeusITGroup/ai-primitives-hub/schemas/lockfile.schema.json',
@@ -275,7 +280,12 @@ describe('MCP servers in the install record: checks before writing', () => {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true });
     fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const store = new RecordStore({ fs: recordFs, validator: new RecordSchemaValidator(), generatedBy: 'ai-primitives-hub-cli@0.3.0', now: () => NOW });
-    service = new InstallRecordService({ store, fs: recordFs, now: () => NOW });
+    service = new InstallRecordService({
+      store,
+      fs: recordFs,
+      lifecycleLock: { runExclusive: async (recordFile, work) => work(path.dirname(recordFile)) },
+      now: () => NOW
+    });
     [committed] = await store.resolveRepository({ start: root });
   });
 

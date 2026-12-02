@@ -238,9 +238,31 @@ export class BundleInstaller {
     return ScopeServiceFactory.create(scope, this.context);
   }
 
+  private async withInstallLifecycleLock<T>(scope: InstallationScope, work: () => Promise<T>): Promise<T> {
+    let recordPath: string | undefined;
+    let workspaceDirectory: string | undefined;
+    if (scope === 'repository') {
+      workspaceDirectory = this.currentWorkspaceRoot();
+      const workspaceRoot = workspaceDirectory;
+      if (workspaceRoot !== undefined) {
+        recordPath = (await this.records.locations(workspaceRoot))[0].path;
+      }
+    } else if (scope === 'user' && this.records.usesSharedUserRecord()) {
+      recordPath = this.records.userLocation().path;
+    }
+    return recordPath === undefined ? work() : this.records.withLock(recordPath, work, workspaceDirectory);
+  }
+
+  private currentWorkspaceRoot(): string | undefined {
+    const workspaceRoot = getWorkspaceRoot();
+    return workspaceRoot === undefined
+      ? undefined
+      : this.records.lockedDirectoryFor(workspaceRoot) ?? workspaceRoot;
+  }
+
   /** The repository scope service for the open workspace, wired to the shared record. */
   private getRepositoryScopeService(): RepositoryScopeService {
-    const workspaceRoot = getWorkspaceRoot();
+    const workspaceRoot = this.currentWorkspaceRoot();
     if (!workspaceRoot) {
       throw new Error('Repository scope requires an open workspace. Please open a workspace and try again.');
     }
@@ -269,7 +291,7 @@ export class BundleInstaller {
     commitMode: RepositoryCommitMode,
     inPlace?: RepositoryUpdateInPlace
   ): Promise<PreparedRepositoryInstall> {
-    const workspaceRoot = getWorkspaceRoot();
+    const workspaceRoot = this.currentWorkspaceRoot();
     if (!workspaceRoot) {
       throw new Error('Repository scope requires an open workspace. Please open a workspace and try again.');
     }
@@ -381,7 +403,7 @@ export class BundleInstaller {
     if (userEntry !== undefined) {
       return userEntry.entry.mcpServers ?? [];
     }
-    const workspaceRoot = installed.scope === 'repository' ? getWorkspaceRoot() : undefined;
+    const workspaceRoot = installed.scope === 'repository' ? this.currentWorkspaceRoot() : undefined;
     if (workspaceRoot === undefined) {
       return [];
     }
@@ -487,7 +509,7 @@ export class BundleInstaller {
   private async findLoneUnknownEntry(installed: InstalledBundle): Promise<LocatedToolEntry | undefined> {
     try {
       if (installed.scope === 'repository') {
-        const workspaceRoot = getWorkspaceRoot();
+        const workspaceRoot = this.currentWorkspaceRoot();
         return workspaceRoot ? await this.records.findLoneUnknownEntry(installed.bundleId, workspaceRoot) : undefined;
       }
       if (installed.scope === 'user' && installed.recordOrigin === 'install-record' && this.records.usesSharedUserRecord()) {
@@ -880,7 +902,7 @@ export class BundleInstaller {
     try {
       // Handle repository scope with workspace-specific installation
       if (scope === 'repository') {
-        const workspaceRoot = getWorkspaceRoot();
+        const workspaceRoot = this.currentWorkspaceRoot();
         if (!workspaceRoot) {
           this.logger.warn(`Cannot install MCP servers for repository scope: no workspace root`);
           return { servers: [] };
@@ -951,7 +973,7 @@ export class BundleInstaller {
     try {
       // Handle repository scope with workspace-specific uninstallation
       if (scope === 'repository') {
-        const workspaceRoot = getWorkspaceRoot();
+        const workspaceRoot = this.currentWorkspaceRoot();
         if (!workspaceRoot) {
           this.logger.warn(`Cannot uninstall MCP servers for repository scope: no workspace root`);
           return;
@@ -1019,7 +1041,7 @@ export class BundleInstaller {
     bundleBuffer: Buffer,
     sourceType: string | undefined
   ): Promise<InstalledBundle> {
-    const workspaceRoot = getWorkspaceRoot();
+    const workspaceRoot = this.currentWorkspaceRoot();
     if (!workspaceRoot) {
       throw new Error('Repository scope requires an open workspace. Please open a workspace and try again.');
     }
@@ -1071,7 +1093,7 @@ export class BundleInstaller {
    * @param inPlace - The old entry.
    */
   private async checkUpdateSourceHub(bundle: Bundle, options: InstallOptions, inPlace: RepositoryUpdateInPlace): Promise<void> {
-    const workspaceRoot = getWorkspaceRoot();
+    const workspaceRoot = this.currentWorkspaceRoot();
     const repository = options.scope === 'repository' && workspaceRoot !== undefined;
     if (!repository && !(options.scope === 'user' && this.records.usesSharedUserRecord())) {
       return;
@@ -1093,7 +1115,7 @@ export class BundleInstaller {
    * @returns RepositoryScopeService or undefined if no workspace is open
    */
   public createRepositoryScopeService(): RepositoryScopeService | undefined {
-    const workspaceRoot = getWorkspaceRoot();
+    const workspaceRoot = this.currentWorkspaceRoot();
     if (!workspaceRoot) {
       return undefined;
     }
@@ -1110,6 +1132,18 @@ export class BundleInstaller {
    *   For a user update on the shared user record, only `previousBundleId` is read.
    */
   public async installFromBuffer(
+    bundle: Bundle,
+    bundleBuffer: Buffer,
+    options: InstallOptions,
+    sourceType?: string,
+    inPlace?: RepositoryUpdateInPlace
+  ): Promise<InstalledBundle> {
+    return this.withInstallLifecycleLock(options.scope, () =>
+      this.installFromBufferLocked(bundle, bundleBuffer, options, sourceType, inPlace));
+  }
+
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this locked body beside its public entry point.
+  private async installFromBufferLocked(
     bundle: Bundle,
     bundleBuffer: Buffer,
     options: InstallOptions,
@@ -1408,6 +1442,11 @@ export class BundleInstaller {
    * @throws {RegistryError} A `RECORD.*` error, after it was shown once.
    */
   public async uninstall(installed: InstalledBundle): Promise<void> {
+    return this.withInstallLifecycleLock(installed.scope, () => this.uninstallLocked(installed));
+  }
+
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this locked body beside its public entry point.
+  private async uninstallLocked(installed: InstalledBundle): Promise<void> {
     this.logger.info(`Uninstalling bundle: ${installed.bundleId}`);
 
     try {
@@ -1418,7 +1457,7 @@ export class BundleInstaller {
       }
 
       const mcpLevel = installed.scope === 'repository' ? 'repository' : (installed.scope === 'user' ? 'user' : undefined);
-      const mcpRoot = installed.scope === 'repository' ? getWorkspaceRoot() : undefined;
+      const mcpRoot = installed.scope === 'repository' ? this.currentWorkspaceRoot() : undefined;
       // Tracked servers move to their record entries first, so the record removes them with the entry.
       if (mcpLevel !== undefined) {
         await this.mcpManager.migrateTrackingToRecord(mcpLevel, mcpRoot);
@@ -1484,6 +1523,17 @@ export class BundleInstaller {
    * @deprecated - RegistryManager should handle updates directly using downloadBundle() + installFromBuffer()
    */
   public async update(
+    installed: InstalledBundle,
+    bundle: Bundle,
+    bundleBuffer: Buffer,
+    sourceType?: string
+  ): Promise<InstalledBundle> {
+    return this.withInstallLifecycleLock(installed.scope, () =>
+      this.updateLocked(installed, bundle, bundleBuffer, sourceType));
+  }
+
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this locked body beside its public entry point.
+  private async updateLocked(
     installed: InstalledBundle,
     bundle: Bundle,
     bundleBuffer: Buffer,

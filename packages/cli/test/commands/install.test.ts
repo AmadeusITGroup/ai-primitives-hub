@@ -41,6 +41,7 @@ import {
 import {
   buildZip,
   NodeFileSystem,
+  NodeRecordFs,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -163,7 +164,7 @@ describe('install command (local --from mode)', () => {
   });
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-install-test-'));
+    workspace = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'cli-install-test-')));
     bundleDir = path.join(workspace, 'bundle');
     targetDir = path.join(workspace, 'target');
 
@@ -576,7 +577,7 @@ describe('install command (local --from mode)', () => {
     await expect(readFile(path.join(targetDir, 'README.md'), 'utf8')).rejects.toThrow();
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores replayed files when record persistence fails', async () => {
+  it('restores replayed files when record persistence fails', async () => {
     const firstInstall = await run([
       'install', 'local-foo', '--from', bundleDir, '--target', 'copilot', '-o', 'json'
     ]);
@@ -584,14 +585,15 @@ describe('install command (local --from mode)', () => {
     const record = parseJson<{ lockfile: string }>(firstInstall.stdout).data.lockfile;
     const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
     await rm(prompt);
-    const recordDirectory = path.dirname(record);
-    await chmod(recordDirectory, 0o555);
+    const persistence = vi.spyOn(NodeRecordFs.prototype, 'rename').mockRejectedValue(
+      Object.assign(new Error('Record persistence denied'), { code: 'EACCES' })
+    );
 
     let replay: Awaited<ReturnType<typeof run>>;
     try {
       replay = await run(['install', '--lockfile', record, '--target', 'copilot', '-o', 'json']);
     } finally {
-      await chmod(recordDirectory, 0o755);
+      persistence.mockRestore();
     }
 
     expect(replay.exitCode).toBe(1);

@@ -177,6 +177,10 @@ const CATALOG: Record<string, CatalogEntry> = {
     summary: 'The install record could not be written (permissions, full disk, or a failed rename). The previous record file was left intact.',
     remediation: 'Check that the repository folder is writable and has free space, then run the install again to record the files it wrote.'
   },
+  'RECORD.LOCK_FAILED': {
+    summary: 'The install lifecycle lock could not be acquired or released. Acquisition failure stops before work; a release failure may follow file changes.',
+    remediation: 'For acquisition failures, check record-directory permissions and wait for other installs. For release failures, check the installation state before retrying.'
+  },
   'RECORD.CLI_MANAGED': {
     summary: 'The bundle was installed with the ai-primitives-hub CLI into the shared install record, so the VS Code extension does not update, uninstall or move it yet.',
     remediation: 'Manage this bundle with the ai-primitives-hub CLI for now.'

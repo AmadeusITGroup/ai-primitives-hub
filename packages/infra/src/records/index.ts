@@ -3,4 +3,5 @@
  * @module records
  */
 export * from './node-record-fs';
+export * from './node-install-lifecycle-lock';
 export * from './record-schema-validator';

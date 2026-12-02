@@ -538,6 +538,8 @@ export interface MigrateLevelInput {
   targets: readonly RecordLocation[];
   /** Environment for the CLI's old user lockfile path; read at user level only. */
   env: Record<string, string | undefined>;
+  /** Pre-resolved legacy user lockfile, when the caller has pinned its directory. */
+  oldUserLockfile?: string;
   /** User level, extension only: this profile's `RegistryStorage` user entries. */
   profileEntries?: readonly MigratedEntry[];
   now?: () => Date;
@@ -557,7 +559,7 @@ export const migrateLevel = (input: MigrateLevelInput): Promise<MigrationReport 
     root: input.targets[0].root,
     targets: input.targets,
     ...(level === 'user'
-      ? { oldUserLockfile: resolveUserConfigPaths(input.env).userLockfile, profileEntries: input.profileEntries ?? [] }
+      ? { oldUserLockfile: input.oldUserLockfile ?? resolveUserConfigPaths(input.env).userLockfile, profileEntries: input.profileEntries ?? [] }
       : {}),
     now: input.now ?? (() => new Date())
   });

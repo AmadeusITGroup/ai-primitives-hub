@@ -83,6 +83,7 @@ import {
   Command,
   configuredRecordSources,
   type Context,
+  contextAtLockedDirectory,
   createHubManager,
   createLayoutLoader,
   failWith,
@@ -94,6 +95,8 @@ import {
   installDestinationWritePolicy,
   loadInquirer,
   loadTargets,
+  type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   migrateDecision,
   Option,
@@ -112,9 +115,12 @@ import {
   renderRecordLine,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  targetAtLockedDirectory,
   type TargetOverrides,
   tokensForRecordSource,
   unrecordedDestinationWritePolicy,
+  withInstallRecordLock,
+  withPotentialInstallRecordLocks,
   writerEnv,
 } from '../framework';
 
@@ -271,27 +277,76 @@ export class UpdateCommand extends BaseUpdateCommand {
       commitMode: this.commitMode as RepositoryCommitMode | undefined
     };
 
-    await detectUpdateContext(opts, ctx);
+    if (opts.dryRun === true) {
+      return this.executeLocked(opts, http, tokens, fmt);
+    }
+    const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), opts.lockfile)];
+    try {
+      const targetName = await inferTargetName(ctx, opts.target);
+      if (targetName !== undefined) {
+        const target = await resolveCommandTarget(ctx, 'update', targetName, opts);
+        return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
+          this.executeLocked(opts, http, tokens, fmt, lockedDirectories), recordFiles);
+      }
+      return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
+        this.executeLocked(opts, http, tokens, fmt, lockedDirectories), recordFiles);
+    } catch (err) {
+      if (err instanceof RegistryError) {
+        return failWith(ctx, fmt, 'update', err);
+      }
+      throw err;
+    }
+  }
 
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this private transaction beside execute.
+  private async executeLocked(
+    opts: UpdateOptions,
+    http: HttpClient,
+    tokens: TokenProvider,
+    fmt: OutputFormat,
+    lockedDirectories: LockedRecordDirectories = new Map()
+  ): Promise<number> {
+    const lockfile = lockfileAtLockedDirectory(this.commandContext.ctx, opts.lockfile, lockedDirectories);
+    opts.lockfile = lockfile;
+    const ctx = contextAtLockedDirectory(this.commandContext.ctx, lockedDirectories);
+    await detectUpdateContext(opts, ctx);
     try {
       // Without an inferred target the record decides; read-only first, so a failing run changes nothing.
-      const input = { command: 'update', lockfile: this.lockfile, scope: opts.scope };
+      const input = { command: 'update', lockfile, scope: opts.scope };
       const run: RecordUpdateBase = {
-        ctx, fmt, http, tokens, overrides: opts, dryRun: this.dryRun, interactive: this.interactive,
-        noHubSync: this.noHubSync, force: this.force
+        ctx,
+        fmt,
+        http,
+        tokens,
+        overrides: opts,
+        dryRun: this.dryRun,
+        interactive: this.interactive,
+        noHubSync: this.noHubSync,
+        force: this.force,
+        lockedDirectories
       };
       const targetName = await inferTargetName(ctx, opts.target);
       if (targetName === undefined) {
-        const decided = await runRecordUpdate(run, await prepareRecordWithoutTarget(ctx, input, this.dryRun));
+        const decided = await runRecordUpdate(
+          run,
+          await prepareRecordWithoutTarget(ctx, input, this.dryRun, lockedDirectories),
+          undefined
+        );
         if (decided !== undefined) {
           return decided;
         }
       }
 
-      const target = await resolveCommandTarget(ctx, 'update', targetName, opts);
+      const target = targetAtLockedDirectory(ctx, await resolveCommandTarget(ctx, 'update', targetName, opts), lockedDirectories);
 
       // Select the record first, so a bad record stops before anything is fetched or written; a dry run never migrates.
-      const decision = await prepareRecordDecision(ctx, input, { write: this.dryRun !== true, target });
+      const decision = await prepareRecordDecision(ctx, input, {
+        write: this.dryRun !== true,
+        target,
+        lockedDirectories
+      });
       const recorded = await runRecordUpdate(run, decision, this.target !== undefined && this.target.length > 0 ? target : undefined);
       if (recorded !== undefined) {
         return recorded;
@@ -402,15 +457,17 @@ const remoteBundleIds = (lock: Lockfile, bundleIds: readonly string[]): string[]
  * @param ctx CLI context.
  * @param input Command name and the typed `--lockfile` / `--scope`.
  * @param dryRun `true` for `--dry-run`.
+ * @param lockedDirectories
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 async function prepareRecordWithoutTarget(
   ctx: Context,
   input: Omit<RecordSelectionInput, 'write'>,
-  dryRun: boolean
+  dryRun: boolean,
+  lockedDirectories: LockedRecordDirectories
 ): Promise<RecordDecision | undefined> {
-  const decision = await prepareRecordDecision(ctx, input);
-  return decision.rows.length === 0 ? undefined : migrateDecision(ctx, decision, { dryRun });
+  const decision = await prepareRecordDecision(ctx, input, { lockedDirectories });
+  return decision.rows.length === 0 ? undefined : migrateDecision(ctx, decision, { dryRun, lockedDirectories });
 }
 
 /** What every record-driven update run shares, whatever its target. */
@@ -854,6 +911,7 @@ interface RecordUpdateRun {
   overrides: TargetOverrides;
   dryRun: boolean;
   interactive: boolean;
+  lockedDirectories: LockedRecordDirectories;
   force: boolean;
 }
 
@@ -955,7 +1013,7 @@ async function planRecordUpdates(
       entry: item.entry,
       sourceId: item.entry.sourceId,
       source: toLockfileSourceEntry(item.source),
-      target: resolveEffectiveTarget(ctx, item.target),
+      target: targetAtLockedDirectory(ctx, resolveEffectiveTarget(ctx, item.target), run.lockedDirectories),
       fromRecord: item.fromRecordOnly,
       ...(item.source.hubId === undefined ? {} : { hubId: item.source.hubId }),
       ...(item.hub === undefined ? {} : { hub: item.hub })
@@ -1136,7 +1194,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
       for (const row of rows.filter((other) => sameBundle(other) && other.tool !== item.tool && !other.needsReinstall)) {
         const mapping = await mapTool(row.tool);
         if ('target' in mapping) {
-          siblingTargets.set(row.tool, resolveEffectiveTarget(ctx, mapping.target));
+          siblingTargets.set(row.tool, targetAtLockedDirectory(ctx, resolveEffectiveTarget(ctx, mapping.target), run.lockedDirectories));
         }
       }
       try {

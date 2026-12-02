@@ -12,6 +12,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -110,7 +111,7 @@ const listFiles = async (root: string): Promise<string[]> => {
   try {
     const entries = await readdir(root, { recursive: true, withFileTypes: true });
     return entries
-      .filter((entry) => entry.isFile())
+      .filter((entry) => entry.isFile() && entry.name !== '.aiph.sqlite')
       .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
       .toSorted();
   } catch {
@@ -175,7 +176,7 @@ describe('install --skip-unsupported', () => {
   };
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-skip-unsupported-test-'));
+    workspace = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cli-skip-unsupported-test-')));
     bundleDir = path.join(workspace, 'bundle');
     kiroDir = path.join(workspace, '.kiro');
     await writeBundle(bundleDir, MIXED_FILES);

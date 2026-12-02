@@ -38,3 +38,4 @@ export * from './security-scan-engine';
 export * from './security-scan-input';
 export * from './security-report-store';
 export * from './record-fs';
+export * from './install-lifecycle-lock';

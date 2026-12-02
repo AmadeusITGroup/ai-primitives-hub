@@ -54,12 +54,15 @@ import {
 import {
   Command,
   type Context,
+  contextAtLockedDirectory,
   createLayoutLoader,
   failWith,
   findProjectLockfile,
   formatOutput,
   inferTargetName,
   loadTargets,
+  type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   Option,
   otherKeysOfIdentity,
@@ -74,8 +77,8 @@ import {
   readTargetsSafely,
   type RecordDecision,
   recordedTools,
-  recordOutputFields,
   type RecordOutputFields,
+  recordOutputFields,
   recordRepositoryUninstall,
   recordUnknownUninstall,
   RegistryError,
@@ -83,7 +86,10 @@ import {
   renderRecordLine,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  targetAtLockedDirectory,
   validateInputs,
+  withInstallRecordLock,
+  withPotentialInstallRecordLocks,
   writerEnv,
 } from '../framework';
 
@@ -168,6 +174,7 @@ const isBundleMode = (opts: UninstallOptions): boolean => opts.bundle !== undefi
  * @param ctx CLI context.
  * @param fmt Output format.
  * @param decision The read-only record decision.
+ * @param lockedDirectories
  * @returns Exit code, or `undefined` when the record has no entry for the bundle.
  * @throws {RegistryError} `USAGE.MISSING_FLAG`, or a `RECORD.*` error naming the file.
  */
@@ -175,7 +182,8 @@ async function uninstallWithoutTarget(
   opts: UninstallOptions,
   ctx: Context,
   fmt: OutputFormat,
-  decision: RecordDecision
+  decision: RecordDecision,
+  lockedDirectories: LockedRecordDirectories
 ): Promise<number | undefined> {
   const bundleId = opts.bundle as string;
   let current = decision;
@@ -187,7 +195,7 @@ async function uninstallWithoutTarget(
     }
     const [tool] = tools;
     if (tool === UNKNOWN_TOOL_NAME) {
-      const prepared = await prepareUnknownUninstall(ctx, current, bundleId, { dryRun: opts.dryRun });
+      const prepared = await prepareUnknownUninstall(ctx, current, bundleId, { dryRun: opts.dryRun, lockedDirectories });
       if ('changed' in prepared) {
         assertSingleTool(prepared.changed.rows, bundleId);
         current = prepared.changed;
@@ -206,7 +214,7 @@ async function uninstallWithoutTarget(
         context: { bundle: bundleId, tool, reason: mapping.skip }
       });
     }
-    const target = resolveEffectiveTarget(ctx, mapping.target, opts);
+    const target = targetAtLockedDirectory(ctx, resolveEffectiveTarget(ctx, mapping.target, opts), lockedDirectories);
     return performBundleUninstall(opts, target, ctx, fmt, false, mapping.note === undefined ? [] : [mapping.note]);
   }
   return undefined;
@@ -267,12 +275,31 @@ export class UninstallCommand extends BaseUninstallCommand {
 
   public async execute(): Promise<number> {
     const { ctx } = this.commandContext;
+    if (this.target !== undefined && this.target.length > 0) {
+      return this.executeLocked(new Map());
+    }
+    const recordFiles = this.lockfile === undefined || this.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), this.lockfile)];
+    try {
+      return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) => this.executeLocked(lockedDirectories), recordFiles);
+    } catch (error) {
+      if (error instanceof RegistryError) {
+        return failWith(ctx, this.output ?? 'text', 'uninstall', error);
+      }
+      throw error;
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this private transaction beside execute.
+  private async executeLocked(lockedDirectories: LockedRecordDirectories): Promise<number> {
+    const ctx = contextAtLockedDirectory(this.commandContext.ctx, lockedDirectories);
     const fmt = (this.output ?? 'text');
 
     const opts: UninstallOptions = {
       output: fmt,
       bundle: this.bundle,
-      lockfile: this.lockfile,
+      lockfile: lockfileAtLockedDirectory(this.commandContext.ctx, this.lockfile, lockedDirectories),
       target: this.target,
       all: this.all,
       dryRun: this.dryRun,
@@ -287,7 +314,7 @@ export class UninstallCommand extends BaseUninstallCommand {
     try {
       // Checked before the target is inferred, so one configured target never picks one of several recorded tools.
       if (!typedTarget && bundleMode) {
-        decision = await prepareRecordDecision(ctx, { command: 'uninstall', scope: opts.scope });
+        decision = await prepareRecordDecision(ctx, { command: 'uninstall', scope: opts.scope }, { lockedDirectories });
         assertSingleTool(decision.rows, opts.bundle as string);
       }
     } catch (err) {
@@ -315,23 +342,43 @@ export class UninstallCommand extends BaseUninstallCommand {
     try {
       const targetName = await inferTargetName(ctx, opts.target);
       if (decision !== undefined && targetName === undefined) {
-        const code = await uninstallWithoutTarget(opts, ctx, fmt, decision);
+        const code = await uninstallWithoutTarget(opts, ctx, fmt, decision, lockedDirectories);
         if (code !== undefined) {
           return code;
         }
       }
 
-      const target = await resolveCommandTarget(ctx, 'uninstall', targetName, opts);
+      const target = targetAtLockedDirectory(ctx, await resolveCommandTarget(ctx, 'uninstall', targetName, opts), lockedDirectories);
 
       if (opts.all === true) {
-        return await performAllUninstall(opts, target, ctx, fmt);
+        return await withInstallRecordLock(ctx, target, (nestedDirectories) =>
+          performAllUninstall(
+            opts,
+            targetAtLockedDirectory(ctx, target, nestedDirectories),
+            contextAtLockedDirectory(ctx, nestedDirectories),
+            fmt
+          ));
       }
 
       if (opts.lockfile !== undefined && opts.lockfile.length > 0) {
-        return await performLockfileUninstall(opts, target, ctx, fmt);
+        return await withInstallRecordLock(ctx, target, (nestedDirectories) =>
+          performLockfileUninstall(
+            { ...opts, lockfile: lockfileAtLockedDirectory(ctx, opts.lockfile, nestedDirectories) },
+            targetAtLockedDirectory(ctx, target, nestedDirectories),
+            contextAtLockedDirectory(ctx, nestedDirectories),
+            fmt,
+            nestedDirectories
+          ), [opts.lockfile]);
       }
 
-      return await performBundleUninstall(opts, target, ctx, fmt, typedTarget);
+      return await withInstallRecordLock(ctx, target, (nestedDirectories) =>
+        performBundleUninstall(
+          opts,
+          targetAtLockedDirectory(ctx, target, nestedDirectories),
+          contextAtLockedDirectory(ctx, nestedDirectories),
+          fmt,
+          typedTarget
+        ));
     } catch (err) {
       if (err instanceof RegistryError) {
         return failWith(ctx, fmt, 'uninstall', err);
@@ -894,17 +941,19 @@ async function performRecordLockfileUninstall(run: UninstallRun, prepared: Prepa
  * @param target Target configuration.
  * @param ctx CLI context.
  * @param fmt Output format.
+ * @param lockedDirectories
  * @returns Exit code.
  */
 async function performLockfileUninstall(
   opts: UninstallOptions,
   target: Target,
   ctx: Context,
-  fmt: OutputFormat
+  fmt: OutputFormat,
+  lockedDirectories: LockedRecordDirectories
 ): Promise<number> {
   const lockfile = opts.lockfile as string;
   // A record file is loaded and checked first; any other file keeps the old path.
-  const selected = await prepareRecordSelection(ctx, { command: 'uninstall', lockfile }, target);
+  const selected = await prepareRecordSelection(ctx, { command: 'uninstall', lockfile }, target, undefined, lockedDirectories);
   if (selected.selection.locations.length > 0) {
     return performRecordLockfileUninstall({ opts, target, ctx, fmt }, selected);
   }

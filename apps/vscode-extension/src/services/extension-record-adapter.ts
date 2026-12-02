@@ -6,6 +6,9 @@
  * logic lives in app.
  * @module services/extension-record-adapter
  */
+import {
+  AsyncLocalStorage,
+} from 'node:async_hooks';
 import * as path from 'node:path';
 import {
   assertUserFolderInsideHome,
@@ -26,6 +29,7 @@ import {
   migrateLevel,
   type MigrationReport,
   orderConfiguredSources,
+  preferredRecordEntry as preferredEntry,
   readLockfile,
   RECORD_SOURCE_TYPES,
   recordHubIdOf,
@@ -172,16 +176,6 @@ const migrationMessage = (report: MigrationReport): string => {
 
 const toSlashes = (recordedPath: string): string => recordedPath.replaceAll('\\', '/');
 
-/**
- * The entry under `bundleId`, first in file order; otherwise the latest installed.
- * @param found - Entries of one bundle identity.
- * @param bundleId - Key asked for.
- */
-const preferredEntry = (found: readonly LocatedToolEntry[], bundleId: string): LocatedToolEntry | undefined =>
-  found.find((located) => located.bundleId === bundleId)
-  ?? found.reduce<LocatedToolEntry | undefined>((latest, located) =>
-    latest === undefined || Date.parse(located.entry.installedAt) > Date.parse(latest.entry.installedAt) ? located : latest, undefined);
-
 /** `LockfileFs` over `RecordFs`, writing atomically. */
 class RecordLockfileFs implements LockfileFs {
   public constructor(private readonly fs: RecordFs) {}
@@ -222,6 +216,12 @@ export class ExtensionRecordAdapter {
   /** Shown migration reports when no memento is given. */
   private readonly shownMigrations = new Set<string>();
   private loggedWslUserRecord = false;
+  private readonly lockedDirectory = new AsyncLocalStorage<{
+    recordPath: string;
+    directory: string;
+    workspaceDirectory?: string;
+  }>();
+
   /** Tail of each record file's job queue, by resolved path. */
   private readonly recordQueues = new Map<string, Promise<unknown>>();
 
@@ -270,11 +270,8 @@ export class ExtensionRecordAdapter {
   }
 
   // The host tool's entries under the key, or under another key of the same identity at that entry's version.
-  private async hostEntriesIn(locations: readonly RecordLocation[], bundleId: string, version?: string): Promise<LocatedToolEntry[]> {
-    const identity = version === undefined ? bundleId : recordIdentityOf(bundleId, version);
-    return (await this.allEntriesIn(locations)).filter((located) =>
-      located.tool === this.hostTool
-      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
+  private hostEntriesIn(locations: readonly RecordLocation[], bundleId: string, version?: string): Promise<LocatedToolEntry[]> {
+    return this.service.findIdentityEntries(locations, bundleId, this.hostTool, version);
   }
 
   // Refuse a bundle whose entries in these files all belong to another tool.
@@ -370,12 +367,6 @@ export class ExtensionRecordAdapter {
         `Migrated the user install record, but could not remove the old profile entries of ${failed.join(', ')}. They are removed on the next change.`
       );
     }
-  }
-
-  // Callers always pass the committed file first, so the nested queues cannot deadlock.
-  private serializeAll<T>(recordPaths: readonly string[], work: () => Promise<T>): Promise<T> {
-    const [first, ...rest] = recordPaths;
-    return first === undefined ? work() : this.serialize(first, () => this.serializeAll(rest, work));
   }
 
   /**
@@ -480,7 +471,42 @@ export class ExtensionRecordAdapter {
   }
 
   public locations(workspaceFolder: string): Promise<[RecordLocation, RecordLocation]> {
-    return this.store.resolveRepository({ start: workspaceFolder });
+    return this.store.resolveRepository({ start: this.lockedDirectoryFor(workspaceFolder) ?? workspaceFolder });
+  }
+
+  /**
+   * Run a complete install lifecycle with the canonical directory held by its record lock.
+   * @param recordPath - Record file used to acquire the lock.
+   * @param work - The locked lifecycle.
+   * @param workspaceDirectory
+   */
+  public withLock<T>(recordPath: string, work: () => Promise<T>, workspaceDirectory?: string): Promise<T> {
+    return this.service.withLock(recordPath, (directory) =>
+      this.lockedDirectory.run({
+        recordPath,
+        directory,
+        ...(workspaceDirectory === undefined ? {} : { workspaceDirectory })
+      }, work));
+  }
+
+  /**
+   * The canonical directory for a path participating in the active lifecycle lock.
+   * @param directory - Repository or record directory.
+   */
+  public lockedDirectoryFor(directory: string): string | undefined {
+    const active = this.lockedDirectory.getStore();
+    if (active === undefined) {
+      return undefined;
+    }
+    const root = path.resolve(path.dirname(active.recordPath));
+    const candidate = path.resolve(directory);
+    if (candidate === root) {
+      return active.directory;
+    }
+    if (active.workspaceDirectory !== undefined && candidate === path.resolve(active.workspaceDirectory)) {
+      return path.resolve(active.directory, path.relative(root, candidate));
+    }
+    return undefined;
   }
 
   /**
@@ -491,7 +517,10 @@ export class ExtensionRecordAdapter {
    * @throws {RegistryError} Any `RECORD.*` error from loading.
    */
   public async prepareInstall(workspaceFolder: string, commitMode: RepositoryCommitMode): Promise<RecordLocation> {
-    return (await this.store.loadRepository({ start: workspaceFolder, commitMode })).location;
+    return (await this.store.loadRepository({
+      start: this.lockedDirectoryFor(workspaceFolder) ?? workspaceFolder,
+      commitMode
+    })).location;
   }
 
   /**
@@ -581,7 +610,11 @@ export class ExtensionRecordAdapter {
     if (this.userRecordPath === undefined) {
       throw new Error('No user record path is configured for the extension record adapter');
     }
-    return this.store.resolveUser({ home: this.home, path: this.userRecordPath });
+    const location = this.store.resolveUser({ home: this.home, path: this.userRecordPath });
+    const directory = this.lockedDirectoryFor(path.dirname(location.path));
+    return directory === undefined
+      ? location
+      : { ...location, path: path.join(directory, path.basename(location.path)) };
   }
 
   /**
@@ -844,7 +877,7 @@ export class ExtensionRecordAdapter {
 
   /**
    * Migrate the older records of a level before a write action's first record
-   * change, in the queue of every file it changes. At user level (not in WSL)
+   * change, under the level's lifecycle lock. At user level (not in WSL)
    * this profile's user installs are imported and then removed from RegistryStorage.
    * @param level - Level the action changes.
    * @param root - Repository: a workspace folder or its git root. User: ignored.
@@ -855,8 +888,9 @@ export class ExtensionRecordAdapter {
     if (level === 'user' && !this.usesSharedUserRecord()) {
       return undefined;
     }
-    const targets = level === 'user' ? [this.userLocation()] : await this.locations(root);
-    return this.serializeAll(targets.map((target) => target.path), async () => {
+    const recordPath = level === 'user' ? this.userLocation().path : (await this.locations(root))[0].path;
+    return this.withLock(recordPath, async () => {
+      const targets = level === 'user' ? [this.userLocation()] : await this.locations(root);
       const profileEntries = level === 'user' ? await this.buildProfileEntries() : [];
       let report: MigrationReport | undefined;
       try {
@@ -870,7 +904,7 @@ export class ExtensionRecordAdapter {
         this.showMigrationReport(report, targets[0].path);
       }
       return report;
-    });
+    }, level === 'repository' ? root : undefined);
   }
 
   /**
