@@ -12,6 +12,7 @@ import {
   getTargetFileName,
   isSkillDirectory,
   normalizePromptId,
+  stripTypeSuffix,
 } from '../../../src/domain/install/copilot-file-type';
 
 describe('normalizePromptId', () => {
@@ -106,6 +107,22 @@ describe('getRepositoryTargetDirectory', () => {
 
   it('routes chatmode into the agents directory', () => {
     expect(getRepositoryTargetDirectory('chatmode')).toBe(getRepositoryTargetDirectory('agent'));
+  });
+});
+
+describe('stripTypeSuffix', () => {
+  it('drops a trailing type marker, as ids from bundle build end in one', () => {
+    expect(stripTypeSuffix('my-agent.agent', 'agent')).toBe('my-agent');
+    expect(stripTypeSuffix('code-style.instructions', 'instructions')).toBe('code-style');
+    expect(stripTypeSuffix('summarize.prompt', 'prompt')).toBe('summarize');
+    expect(getTargetFileName(stripTypeSuffix('my-agent.agent', 'agent'), 'agent')).toBe('my-agent.agent.md');
+  });
+
+  it('keeps ids without the marker, a marker of another type, a bare marker and skill ids', () => {
+    expect(stripTypeSuffix('my-agent', 'agent')).toBe('my-agent');
+    expect(stripTypeSuffix('notes.prompt', 'agent')).toBe('notes.prompt');
+    expect(stripTypeSuffix('.agent', 'agent')).toBe('.agent');
+    expect(stripTypeSuffix('my-skill.skill', 'skill')).toBe('my-skill.skill');
   });
 });
 

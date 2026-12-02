@@ -11,10 +11,10 @@ import {
   type CopilotFileType,
   determineFileType,
   type ExtractedFiles,
-  getFileExtension,
   getInstallableBundleFiles,
   type InstallDestinationConflict,
   type InstallDestinationWritePolicy,
+  stripTypeSuffix,
   type Target,
   type TargetWritePlan,
   type TargetWriter,
@@ -186,23 +186,6 @@ export function manifestPlacementItems(manifest: ValidatedManifest): ManifestPla
   }
   return items;
 }
-
-/**
- * Drop a trailing type marker from an item id (`x.instructions` →
- * `x`, `x.prompt` → `x`). Manifests built by `bundle build` derive ids
- * from file names, so `getTargetFileName` would otherwise produce
- * `x.instructions.instructions.md`. Skills are named by directory and
- * keep their id.
- * @param id Manifest item id.
- * @param type Item type.
- * @returns The id without a trailing `.{type}` marker.
- */
-const stripTypeSuffix = (id: string, type: CopilotFileType): string => {
-  const marker = getFileExtension(type).replace(/\.md$/, '');
-  return marker.length > 0 && id.length > marker.length && id.toLowerCase().endsWith(marker)
-    ? id.slice(0, -marker.length)
-    : id;
-};
 
 /**
  * Whether a placement item has installable content. Archives hold files,

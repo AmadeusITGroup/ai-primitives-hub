@@ -36,6 +36,7 @@ import {
   getSkillName,
   getTargetFileName,
   normalizePromptId,
+  stripTypeSuffix,
 } from '@ai-primitives-hub/core';
 import type {
   CopilotFileType,
@@ -414,8 +415,9 @@ export class UserScopeService implements IScopeService {
     // Use manifest type if provided, otherwise detect from file
     const type: CopilotFileType = promptDef.type ? promptDef.type as CopilotFileType : determineFileType(sourcePath, tags);
 
-    // Create target path: promptId.type.md directly in the generic Copilot directory
-    const targetFileName = getTargetFileName(normalizePromptId(promptDef.id), type);
+    // Create target path: promptId.type.md directly in the generic Copilot directory.
+    // An id built from a file name keeps its type marker (`x.agent`); drop it so the name is not `x-agent.agent.md`.
+    const targetFileName = getTargetFileName(normalizePromptId(stripTypeSuffix(String(promptDef.id), type)), type);
     const targetDir = this.getCopilotPrimitiveDirectory(type);
     const targetPath = resolveContainedPath(targetDir, targetFileName, 'Copilot target path');
 
@@ -618,6 +620,8 @@ export class UserScopeService implements IScopeService {
       return undefined;
     }
     const targets: SyncedTarget[] = [];
+    const legacy: { bundleFile: string; copilotFile: CopilotFile }[] = [];
+    const listed = new Set<string>();
     for (const promptDef of manifest?.prompts ?? []) {
       if (promptDef.type === 'skill') {
         const skillName = getSkillName(promptDef.file);
@@ -638,8 +642,24 @@ export class UserScopeService implements IScopeService {
         this.logger.warn(`Skipping prompt with invalid target ID of bundle ${bundleId}: ${promptDef.id} (${String(error)})`);
         continue;
       }
-      // checkPathExists sees broken symlinks too (fs.existsSync does not).
-      targets.push({ kind: 'file', bundleFile: promptDef.file, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      // Two ids can give one name (`review` and `review.agent`); list each path once.
+      if (!listed.has(copilotFile.targetPath)) {
+        listed.add(copilotFile.targetPath);
+        // checkPathExists sees broken symlinks too (fs.existsSync does not).
+        targets.push({ kind: 'file', bundleFile: promptDef.file, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      }
+      // @migration-cleanup(type-suffix-file-names): earlier releases kept the id's type marker in the name (`x-agent.agent.md`).
+      const legacyPath = path.join(path.dirname(copilotFile.targetPath), getTargetFileName(normalizePromptId(promptDef.id), copilotFile.type));
+      if (legacyPath !== copilotFile.targetPath) {
+        legacy.push({ bundleFile: promptDef.file, copilotFile: { ...copilotFile, targetPath: legacyPath } });
+      }
+    }
+    // An earlier name can be another item's current name (`foo.prompt` and `foo-prompt.prompt`).
+    for (const { bundleFile, copilotFile } of legacy) {
+      if (!listed.has(copilotFile.targetPath)) {
+        listed.add(copilotFile.targetPath);
+        targets.push({ kind: 'file', bundleFile, copilotFile, existing: await checkPathExists(copilotFile.targetPath) });
+      }
     }
     return targets;
   }

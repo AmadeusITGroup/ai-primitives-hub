@@ -305,6 +305,33 @@ suite('RepositoryScopeService', () => {
       assert.ok(fs.existsSync(path.join(workspaceRoot, '.github', 'instructions', 'coding.instructions.md')));
       assert.ok(fs.existsSync(path.join(workspaceRoot, '.github', 'agents', 'reviewer.agent.md')));
     });
+
+    test('does not repeat the type of an id that ends with it, as bundle build writes them (#184)', async () => {
+      const bundleId = 'built-ids-bundle';
+      const bundlePath = path.join(tempDir, 'bundles', bundleId);
+      fs.mkdirSync(path.join(bundlePath, 'agents'), { recursive: true });
+      fs.mkdirSync(path.join(bundlePath, 'instructions'), { recursive: true });
+      fs.mkdirSync(path.join(bundlePath, 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(bundlePath, 'agents', 'my-agent.agent.md'), '# Agent');
+      fs.writeFileSync(path.join(bundlePath, 'instructions', 'code-style.instructions.md'), '# Style');
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'summarize.prompt.md'), '# Summarize');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), [
+        `id: ${bundleId}`,
+        'version: "1.0.0"',
+        'prompts:',
+        '  - {id: my-agent.agent, name: My Agent, file: agents/my-agent.agent.md, type: agent}',
+        '  - {id: code-style.instructions, name: Code Style, file: instructions/code-style.instructions.md, type: instructions}',
+        '  - {id: summarize.prompt, name: Summarize, file: prompts/summarize.prompt.md, type: prompt}'
+      ].join('\n'));
+      mockStorage.getInstalledBundle.resolves(createMockInstalledBundle(bundleId, 'commit'));
+
+      await service.syncBundle(bundleId, bundlePath);
+
+      const github = path.join(workspaceRoot, '.github');
+      assert.deepStrictEqual(fs.readdirSync(path.join(github, 'agents')), ['my-agent.agent.md']);
+      assert.deepStrictEqual(fs.readdirSync(path.join(github, 'instructions')), ['code-style.instructions.md']);
+      assert.deepStrictEqual(fs.readdirSync(path.join(github, 'prompts')), ['summarize.prompt.md']);
+    });
   });
 
   suite('syncBundle - Git Exclude Management', () => {

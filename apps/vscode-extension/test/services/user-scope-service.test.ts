@@ -127,6 +127,27 @@ prompts:
       );
     });
 
+    test('does not repeat the type of an id that ends with it, as bundle build writes them (#184)', async () => {
+      const bundleId = 'built-ids-bundle';
+      const bundlePath = path.join(tempDir, bundleId);
+      fs.mkdirSync(path.join(bundlePath, 'agents'), { recursive: true });
+      fs.mkdirSync(path.join(bundlePath, 'instructions'), { recursive: true });
+      fs.writeFileSync(path.join(bundlePath, 'agents', 'my-agent.agent.md'), '# Agent');
+      fs.writeFileSync(path.join(bundlePath, 'instructions', 'code-style.instructions.md'), '# Style');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), `
+id: ${bundleId}
+version: "1.0.0"
+prompts:
+  - {id: my-agent.agent, name: My Agent, file: agents/my-agent.agent.md, type: agent}
+  - {id: code-style.instructions, name: Code Style, file: instructions/code-style.instructions.md, type: instructions}
+`);
+
+      await service.syncBundle(bundleId, bundlePath);
+
+      assert.deepStrictEqual(fs.readdirSync(path.join(tempDir, '.copilot', 'agents')), ['my-agent.agent.md']);
+      assert.deepStrictEqual(fs.readdirSync(path.join(tempDir, '.copilot', 'instructions')), ['code-style.instructions.md']);
+    });
+
     test('should not sync prompt files through symlinks outside the bundle', async () => {
       const bundleId = 'symlink-bundle';
       const bundlePath = path.join(tempDir, bundleId);
