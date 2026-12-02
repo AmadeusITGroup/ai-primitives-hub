@@ -62,6 +62,7 @@ import {
   inferTargetName,
   loadTargets,
   type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   Option,
   otherKeysOfIdentity,
@@ -277,7 +278,17 @@ export class UninstallCommand extends BaseUninstallCommand {
     if (this.target !== undefined && this.target.length > 0) {
       return this.executeLocked(new Map());
     }
-    return withPotentialInstallRecordLocks(ctx, (lockedDirectories) => this.executeLocked(lockedDirectories));
+    const recordFiles = this.lockfile === undefined || this.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), this.lockfile)];
+    try {
+      return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) => this.executeLocked(lockedDirectories), recordFiles);
+    } catch (error) {
+      if (error instanceof RegistryError) {
+        return failWith(ctx, this.output ?? 'text', 'uninstall', error);
+      }
+      throw error;
+    }
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this private transaction beside execute.
@@ -288,7 +299,7 @@ export class UninstallCommand extends BaseUninstallCommand {
     const opts: UninstallOptions = {
       output: fmt,
       bundle: this.bundle,
-      lockfile: this.lockfile,
+      lockfile: lockfileAtLockedDirectory(this.commandContext.ctx, this.lockfile, lockedDirectories),
       target: this.target,
       all: this.all,
       dryRun: this.dryRun,
@@ -352,12 +363,12 @@ export class UninstallCommand extends BaseUninstallCommand {
       if (opts.lockfile !== undefined && opts.lockfile.length > 0) {
         return await withInstallRecordLock(ctx, target, (nestedDirectories) =>
           performLockfileUninstall(
-            opts,
+            { ...opts, lockfile: lockfileAtLockedDirectory(ctx, opts.lockfile, nestedDirectories) },
             targetAtLockedDirectory(ctx, target, nestedDirectories),
             contextAtLockedDirectory(ctx, nestedDirectories),
             fmt,
             nestedDirectories
-          ));
+          ), [opts.lockfile]);
       }
 
       return await withInstallRecordLock(ctx, target, (nestedDirectories) =>

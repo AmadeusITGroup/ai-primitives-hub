@@ -96,6 +96,7 @@ import {
   loadInquirer,
   loadTargets,
   type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   migrateDecision,
   Option,
@@ -307,11 +308,13 @@ export class UpdateCommand extends BaseUpdateCommand {
     fmt: OutputFormat,
     lockedDirectories: LockedRecordDirectories = new Map()
   ): Promise<number> {
+    const lockfile = lockfileAtLockedDirectory(this.commandContext.ctx, opts.lockfile, lockedDirectories);
+    opts.lockfile = lockfile;
     const ctx = contextAtLockedDirectory(this.commandContext.ctx, lockedDirectories);
     await detectUpdateContext(opts, ctx);
     try {
       // Without an inferred target the record decides; read-only first, so a failing run changes nothing.
-      const input = { command: 'update', lockfile: this.lockfile, scope: opts.scope };
+      const input = { command: 'update', lockfile, scope: opts.scope };
       const run: RecordUpdateBase = {
         ctx,
         fmt,

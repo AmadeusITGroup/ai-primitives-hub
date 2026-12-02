@@ -108,6 +108,7 @@ import {
   loadTargets,
   locationAtLockedDirectory,
   type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   Option,
   type OutputFormat,
@@ -501,15 +502,17 @@ export class InstallCommand extends BaseInstallCommand {
     };
 
     const typedTarget = opts.target !== undefined && opts.target.length > 0;
-    if (opts.dryRun === true || (opts.interactive === true && opts.source !== undefined)) {
+    const listOnly = determineInstallMode(opts) === 'list' && (opts.lockfile === undefined || opts.lockfile === '');
+    if (opts.dryRun === true || listOnly || (opts.interactive === true && opts.source !== undefined)) {
       return this.executeLocked(opts, ctx, fmt);
     }
     const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
       ? []
       : [path.resolve(ctx.cwd(), opts.lockfile)];
     try {
-      if (typedTarget) {
-        const target = await resolveCommandTarget(ctx, 'install', opts.target, opts);
+      if (typedTarget || determineInstallMode(opts) === 'local') {
+        const targetName = await inferTargetName(ctx, opts.target);
+        const target = await resolveCommandTarget(ctx, 'install', targetName, opts);
         const { bundle: noBundle, lockfile: noLockfile } = validateInputs(opts, { flags: ['bundle', 'lockfile'] });
         if (noBundle && noLockfile && !opts.from && !opts.source && !opts.interactive) {
           return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
@@ -535,6 +538,7 @@ export class InstallCommand extends BaseInstallCommand {
     fmt: OutputFormat,
     lockedDirectories: LockedRecordDirectories = new Map()
   ): Promise<number> {
+    opts.lockfile = lockfileAtLockedDirectory(ctx, opts.lockfile, lockedDirectories);
     ctx = contextAtLockedDirectory(ctx, lockedDirectories);
     const typedTarget = opts.target !== undefined && opts.target.length > 0;
     let recordReplay: PreparedRecordSelection | undefined;
@@ -629,7 +633,7 @@ async function autoDetectHubSource(opts: InstallOptions, ctx: Context, userPaths
 }
 
 /**
- * Refuse `--dry-run` for a record replay, which migrates and writes.
+ * Refuse `--dry-run` for record or legacy lockfile replay, which can migrate and write.
  * @param opts Install options.
  * @throws {RegistryError} `USAGE.INVALID_FLAG` when `--dry-run` is set.
  */
@@ -637,7 +641,7 @@ function refuseDryRunReplay(opts: InstallOptions): void {
   if (opts.dryRun === true) {
     throw new RegistryError({
       code: 'USAGE.INVALID_FLAG',
-      message: 'install: --dry-run cannot be used to replay an install record; a replay migrates older records and writes every recorded bundle',
+      message: 'install: --dry-run cannot be used to replay an install record or legacy lockfile; a replay can migrate older records and writes every recorded bundle',
       hint: 'Run `status` to see what is recorded, or install one bundle with install <bundle-id> --dry-run.'
     });
   }
@@ -736,6 +740,7 @@ async function executeInstallMode(
         ));
     }
     case 'lockfile': {
+      refuseDryRunReplay(opts);
       return await withPotentialInstallRecordLocks(ctx, (nestedDirectories) =>
         performLockfileInstall(
           opts,

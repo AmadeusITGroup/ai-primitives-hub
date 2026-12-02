@@ -20,6 +20,7 @@ import {
   type Target,
 } from '@ai-primitives-hub/core';
 import {
+  NodeInstallLifecycleLock,
   NodeRecordFs,
   RecordSchemaValidator,
 } from '@ai-primitives-hub/infra';
@@ -256,6 +257,33 @@ describe('repository install record', () => {
 
     const expectedDirectories = [root, otherRoot].map((directory) => fs.realpathSync.native(directory)).toSorted();
     expect(acquired).toEqual(expectedDirectories.map((directory) => path.join(directory, path.basename(committed.path))));
+  });
+
+  it.skipIf(POSIX_ONLY)('rejects a traversed alias that shadows another canonical lock root before cleanup', async () => {
+    const aliasDirectory = path.join(base, 'repo-alias');
+    fs.mkdirSync(path.join(root, 'nested'));
+    fs.symlinkSync(path.join(root, 'nested'), aliasDirectory, 'dir');
+    const parentFile = path.join(base, 'docs', 'old.md');
+    const nestedFile = path.join(root, 'docs', 'old.md');
+    for (const file of [parentFile, nestedFile]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, file);
+    }
+    const locations: RecordLocation[] = [
+      { ...committed, root: base, path: path.join(base, path.basename(committed.path)) },
+      { ...committed, path: `${aliasDirectory}/../${path.basename(committed.path)}` }
+    ];
+
+    await expect(service.deleteSupersededAfterAll(locations.map((location) => ({
+      location, deletedFiles: ['docs/old.md'], removedMcpServers: []
+    })))).rejects.toMatchObject({
+      code: 'RECORD.LOCK_FAILED',
+      context: { detail: expect.stringContaining('Ambiguous install record directory alias') }
+    });
+
+    for (const file of [parentFile, nestedFile]) {
+      expect(fs.readFileSync(file, 'utf8')).toBe(file);
+    }
   });
 
   it.skipIf(POSIX_ONLY)('keeps record writes on the locked directory if its input alias is retargeted', async () => {
@@ -1456,6 +1484,83 @@ describe('repository install record', () => {
     const LOCAL_NAME = 'ai-primitives-hub.local.lock.json';
     const move = (location: RecordLocation, tool = 'vscode'): ReturnType<InstallRecordService['moveEntry']> =>
       service.moveEntry({ location, bundleId: BUNDLE, tool });
+
+    it('switchCommitMode removes only unmodified superseded files and reports the paths for delivery integration', async () => {
+      await install('vscode', ['docs/new.md'], { version: '2.0.0' });
+      const source = fs.readFileSync(committed.path);
+      await install('vscode', ['docs/obsolete.md', 'docs/edited.md'], { location: localOnly });
+      fs.writeFileSync(committed.path, source);
+      fs.writeFileSync(path.join(root, 'docs/edited.md'), 'user edit\n');
+
+      const result = await service.switchCommitMode({
+        start: path.join(root, 'nested'), bundleId: BUNDLE, tool: 'vscode', commitMode: 'local-only'
+      });
+
+      expect(result).toMatchObject({
+        status: 'switched', root,
+        deleted: ['docs/obsolete.md'], kept: ['docs/edited.md'],
+        excludePaths: ['docs/new.md'], warnings: []
+      });
+      expect(fs.existsSync(path.join(root, 'docs/obsolete.md'))).toBe(false);
+      expect(fs.readFileSync(path.join(root, 'docs/edited.md'), 'utf8')).toBe('user edit\n');
+      expect(read(localOnly).bundles[BUNDLE].tools.vscode.version).toBe('2.0.0');
+      expect(fs.existsSync(committed.path)).toBe(false);
+      await expect(service.switchCommitMode({
+        start: root, bundleId: BUNDLE, tool: 'vscode', commitMode: 'local-only'
+      })).resolves.toMatchObject({ status: 'unchanged' });
+    });
+
+    it('switchCommitMode holds its shared lease from fresh record reads through delivery integration', async () => {
+      await install('vscode', ['docs/new.md']);
+      let enteredRead = (): void => {};
+      let releaseRead = (): void => {};
+      let enteredIntegration = (): void => {};
+      let releaseIntegration = (): void => {};
+      const reading = new Promise<void>((resolve) => {
+        enteredRead = resolve;
+      });
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      const integrating = new Promise<void>((resolve) => {
+        enteredIntegration = resolve;
+      });
+      const integrationGate = new Promise<void>((resolve) => {
+        releaseIntegration = resolve;
+      });
+      let paused = false;
+      class GatedRecordFs extends NodeRecordFs {
+        public override async readCapped(file: string, maximum: number): Promise<Uint8Array> {
+          if (!paused && file === committed.path) {
+            paused = true;
+            enteredRead();
+            await readGate;
+          }
+          return super.readCapped(file, maximum);
+        }
+      }
+      await build(new GatedRecordFs(), new NodeInstallLifecycleLock());
+      const contender = new NodeInstallLifecycleLock({ maxWaitMs: 100, retryIntervalMs: 5 });
+      const switching = service.switchCommitMode({
+        start: root, bundleId: BUNDLE, tool: 'vscode', commitMode: 'local-only',
+        afterSwitch: async () => {
+          enteredIntegration();
+          await integrationGate;
+        }
+      });
+      try {
+        await reading;
+        await expect(contender.runExclusive(committed.path, async () => 'entered')).rejects.toMatchObject({ code: 'RECORD.LOCK_FAILED' });
+        releaseRead();
+        await integrating;
+        await expect(contender.runExclusive(committed.path, async () => 'entered')).rejects.toMatchObject({ code: 'RECORD.LOCK_FAILED' });
+      } finally {
+        releaseRead();
+        releaseIntegration();
+        await switching;
+      }
+      await expect(contender.runExclusive(committed.path, async () => 'released')).resolves.toBe('released');
+    });
 
     it('moveEntry moves an entry with a user-modified file unchanged to the local-only file and back, with its source', async () => {
       await install('vscode', ['.github/prompts/a.prompt.md']);

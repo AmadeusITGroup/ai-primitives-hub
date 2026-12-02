@@ -29,6 +29,7 @@ import {
   migrateLevel,
   type MigrationReport,
   orderConfiguredSources,
+  preferredRecordEntry as preferredEntry,
   readLockfile,
   RECORD_SOURCE_TYPES,
   recordHubIdOf,
@@ -175,16 +176,6 @@ const migrationMessage = (report: MigrationReport): string => {
 
 const toSlashes = (recordedPath: string): string => recordedPath.replaceAll('\\', '/');
 
-/**
- * The entry under `bundleId`, first in file order; otherwise the latest installed.
- * @param found - Entries of one bundle identity.
- * @param bundleId - Key asked for.
- */
-const preferredEntry = (found: readonly LocatedToolEntry[], bundleId: string): LocatedToolEntry | undefined =>
-  found.find((located) => located.bundleId === bundleId)
-  ?? found.reduce<LocatedToolEntry | undefined>((latest, located) =>
-    latest === undefined || Date.parse(located.entry.installedAt) > Date.parse(latest.entry.installedAt) ? located : latest, undefined);
-
 /** `LockfileFs` over `RecordFs`, writing atomically. */
 class RecordLockfileFs implements LockfileFs {
   public constructor(private readonly fs: RecordFs) {}
@@ -279,11 +270,8 @@ export class ExtensionRecordAdapter {
   }
 
   // The host tool's entries under the key, or under another key of the same identity at that entry's version.
-  private async hostEntriesIn(locations: readonly RecordLocation[], bundleId: string, version?: string): Promise<LocatedToolEntry[]> {
-    const identity = version === undefined ? bundleId : recordIdentityOf(bundleId, version);
-    return (await this.allEntriesIn(locations)).filter((located) =>
-      located.tool === this.hostTool
-      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
+  private hostEntriesIn(locations: readonly RecordLocation[], bundleId: string, version?: string): Promise<LocatedToolEntry[]> {
+    return this.service.findIdentityEntries(locations, bundleId, this.hostTool, version);
   }
 
   // Refuse a bundle whose entries in these files all belong to another tool.

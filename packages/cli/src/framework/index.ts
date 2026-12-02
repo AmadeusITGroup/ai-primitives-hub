@@ -147,6 +147,7 @@ export {
   renderMigration,
   renderRecordLine,
   locationAtLockedDirectory,
+  lockfileAtLockedDirectory,
   targetAtLockedDirectory,
   toCommandRecordError,
   toInstallRecordError,

@@ -235,6 +235,89 @@ describe('target selection without target-state.json', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    { command: 'install', legacy: false },
+    { command: 'install', legacy: true },
+    { command: 'update', legacy: false },
+    { command: 'update', legacy: true }
+  ])('keeps invocation-relative --lockfile identity from a symlink CWD ($command, legacy: $legacy)', async ({ command, legacy }) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'repo-vscode', '-o', 'json']);
+    const aliases = path.join(root, 'aliases');
+    await mkdir(aliases);
+    const workspace = path.join(aliases, 'project');
+    symlinkSync(repo, workspace, 'dir');
+    await ok(['target', 'remove', 'repo-vscode', '-o', 'json']);
+    await ok(['target', 'add', 'repo-vscode', '--type', 'vscode', '--scope', 'repository', '--workspace-root', workspace, '-o', 'json']);
+    const requested = path.join(aliases, 'inputs');
+    const other = path.join(root, 'inputs');
+    await initGitRoot(requested);
+    await initGitRoot(other);
+    const filename = legacy ? 'prompt-registry.lock.json' : 'ai-primitives-hub.lock.json';
+    const requestedFile = path.join(requested, filename);
+    const otherFile = path.join(other, filename);
+    if (legacy) {
+      await writeOldLock(requestedFile, {});
+      await writeOldLock(otherFile, { 'wrong-bundle': '.github/prompts/wrong.prompt.md' });
+    } else {
+      const record = await readInstallRecord(repoRecord());
+      await cp(repoRecord(), otherFile);
+      record.bundles = {};
+      await writeFile(requestedFile, `${JSON.stringify(record, null, 2)}\n`);
+    }
+    const requestedBefore = await readFile(requestedFile, 'utf8');
+    const otherBefore = await tree(other);
+
+    const result = await runCommand([
+      command, '--lockfile', `../inputs/${filename}`,
+      ...(command === 'update' ? ['--no-hub-sync'] : []), '-o', 'json'
+    ], { commandClasses: COMMAND_CLASSES, context: { cwd: workspace, fs: new NodeFileSystem(), env: env() } });
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    const data = json<{ records?: string[]; lockfile?: string; replayPlanned?: number; checked?: number }>(result.stdout).data;
+    if (command === 'update') {
+      expect(data.checked).toBe(0);
+    } else if (legacy) {
+      expect(data.lockfile).toBe(requestedFile);
+      expect(data.replayPlanned).toBe(0);
+    } else {
+      expect(data.records).toEqual([requestedFile]);
+    }
+    expect(await readFile(requestedFile, 'utf8')).toBe(requestedBefore);
+    expect(await tree(other)).toEqual(otherBefore);
+    expect(await exists(path.join(other, '.aiph.sqlite'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('imports the user legacy file from its held directory after its config alias is retargeted', async () => {
+    await addTargets([['copilot', 'copilot-cli']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'copilot', '-o', 'json']);
+    const record = await readInstallRecord<Record<string, unknown>>(userRecord());
+    delete record.importedUserLockfileAt;
+    await writeFile(userRecord(), `${JSON.stringify(record, null, 2)}\n`);
+    const originalLegacy = resolveUserConfigPaths(env()).userLockfile;
+    await writeOldLock(originalLegacy, { 'expected-old': 'prompts/expected.prompt.md' });
+    const replacement = path.join(root, 'replacement-config');
+    const alias = path.join(root, 'config-alias');
+    await mkdir(path.join(replacement, 'ai-primitives-hub'), { recursive: true });
+    const runtimeEnv = { ...env(), XDG_CONFIG_HOME: alias };
+    symlinkSync(path.join(home, '.config'), alias, 'dir');
+    const replacementLegacy = path.join(replacement, 'ai-primitives-hub', path.basename(originalLegacy));
+    await writeOldLock(replacementLegacy, { 'wrong-old': 'prompts/wrong.prompt.md' });
+    const replacementBefore = await tree(replacement);
+    const ctx = createTestContext({ cwd: repo, env: runtimeEnv, fs: new NodeFileSystem() });
+
+    await withInstallRecordLock(ctx, { name: 'copilot', type: 'copilot-cli', scope: 'user', rootPath: userTargetDir() }, async (directories) => {
+      unlinkSync(alias);
+      symlinkSync(replacement, alias, 'dir');
+      const prepared = await prepareRecordSelection(ctx, { command: 'install', scope: 'user', write: true }, undefined, undefined, directories);
+      expect((await prepared.service.listEntries(prepared.selection.locations)).map((row) => row.bundleId).toSorted())
+        .toEqual(['expected-old', 'local-foo']);
+    });
+
+    expect(await tree(replacement)).toEqual(replacementBefore);
+    expect((await readInstallRecord(userRecord())).importedUserLockfileAt).toEqual(expect.any(String));
+  });
+
   it.each([false, true])('locks an external --lockfile root before migrating it (explicit target: %s)', async (explicitTarget) => {
     await addTargets([['repo-vscode', 'vscode']]);
     await ok(['install', 'local-foo', '--from', bundle, '--target', 'repo-vscode', '-o', 'json']);
@@ -283,6 +366,44 @@ describe('target selection without target-state.json', () => {
     expect(await exists(path.join(external, 'ai-primitives-hub.lock.json'))).toBe(false);
   });
 
+  it.each([
+    { blocked: false, explicitTarget: false },
+    { blocked: false, explicitTarget: true },
+    { blocked: true, explicitTarget: false },
+    { blocked: true, explicitTarget: true }
+  ])('locks an external legacy uninstall through cleanup ($blocked, $explicitTarget)', async ({ blocked, explicitTarget }) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    const external = path.join(root, 'external');
+    await initGitRoot(external);
+    const legacy = path.join(external, 'prompt-registry.lock.json');
+    const payload = path.join(repo, '.github', 'prompts', 'old.prompt.md');
+    await mkdir(path.dirname(payload), { recursive: true });
+    await writeFile(payload, '# Old\n');
+    await writeOldLock(legacy, { 'old-bundle': '.github/prompts/old.prompt.md' });
+    const before = await tree(root);
+    const sidecar = path.join(external, '.aiph.sqlite');
+    if (blocked) {
+      await mkdir(sidecar);
+    }
+
+    const result = await run([
+      'uninstall', '--lockfile', legacy,
+      ...(explicitTarget ? ['--target', 'repo-vscode'] : []), '-o', 'json'
+    ]);
+
+    if (blocked) {
+      expect(result.exitCode, result.stdout).toBe(1);
+      expect(json<null>(result.stdout).errors?.[0]?.code).toBe('RECORD.LOCK_FAILED');
+      expect(await tree(root)).toEqual(before);
+      expect(await readdir(sidecar)).toEqual([]);
+    } else {
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(json<{ uninstalled: number }>(result.stdout).data.uninstalled).toBe(1);
+      expect(await exists(payload)).toBe(false);
+      expect(await exists(legacy)).toBe(false);
+    }
+  });
+
   it('locks the sole inferred update target outside the current repository before migration', async () => {
     const external = path.join(root, 'external');
     await initGitRoot(external);
@@ -313,10 +434,12 @@ describe('target selection without target-state.json', () => {
     const localBundle = path.join(repo, 'bundle');
     await cp(bundle, localBundle, { recursive: true });
     await ok(['install', 'local-foo', '--from', localBundle, '--target', 'repo-vscode', '-o', 'json']);
-    const sidecar = path.join(repo, '.aiph.sqlite');
-    await rm(sidecar);
-    if (blocked) {
-      await mkdir(sidecar);
+    const sidecars = [repo, path.dirname(userRecord())].map((directory) => path.join(directory, '.aiph.sqlite'));
+    for (const sidecar of sidecars) {
+      await rm(sidecar, { force: true });
+      if (blocked) {
+        await mkdir(sidecar, { recursive: true });
+      }
     }
     const before = await tree(root);
 
@@ -327,11 +450,62 @@ describe('target selection without target-state.json', () => {
 
     expect(result.exitCode, result.stdout).toBe(0);
     expect(await tree(root)).toEqual(before);
-    if (blocked) {
-      expect(await readdir(sidecar)).toEqual([]);
-    } else {
-      expect(await exists(sidecar)).toBe(false);
+    for (const sidecar of sidecars) {
+      if (blocked) {
+        expect(await readdir(sidecar)).toEqual([]);
+      } else {
+        expect(await exists(sidecar)).toBe(false);
+      }
     }
+  });
+
+  it.each([false, true])('rejects a legacy replay preview before touching files or sidecars (blocked: %s)', async (blocked) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    await ok(['install', 'local-foo', '--from', bundle, '--target', 'repo-vscode', '-o', 'json']);
+    const legacy = path.join(root, 'legacy.lock.json');
+    await writeOldLock(legacy, { 'local-foo': '.github/prompts/hello.prompt.md' });
+    const sidecars = [repo, path.dirname(userRecord()), root].map((directory) => path.join(directory, '.aiph.sqlite'));
+    for (const sidecar of sidecars) {
+      await rm(sidecar, { force: true });
+      if (blocked) {
+        await mkdir(sidecar, { recursive: true });
+      }
+    }
+    const before = await tree(root);
+
+    const result = await run(['install', '--lockfile', legacy, '--target', 'repo-vscode', '--dry-run', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(json<null>(result.stdout).errors?.[0]?.code).toBe('USAGE.INVALID_FLAG');
+    expect(await tree(root)).toEqual(before);
+    for (const sidecar of sidecars) {
+      if (blocked) {
+        expect(await readdir(sidecar)).toEqual([]);
+      } else {
+        expect(await exists(sidecar)).toBe(false);
+      }
+    }
+  });
+
+  it.each(['user', 'repository'] as const)('locks only the inferred local install target (blocked level: %s)', async (blockedLevel) => {
+    await addTargets([['repo-vscode', 'vscode']]);
+    const sidecar = path.join(blockedLevel === 'user' ? path.dirname(userRecord()) : repo, '.aiph.sqlite');
+    await mkdir(sidecar, { recursive: true });
+
+    const result = await run(['install', '--from', bundle, '-o', 'json']);
+
+    if (blockedLevel === 'user') {
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect((await readInstallRecord(repoRecord())).bundles).toHaveProperty('local-foo');
+      expect(await readFile(path.join(repo, '.github', 'prompts', 'hello.prompt.md'), 'utf8')).toBe('# Hello Prompt\n');
+    } else {
+      expect(result.exitCode, result.stdout).toBe(1);
+      expect(json<null>(result.stdout).errors?.[0]?.code).toBe('RECORD.LOCK_FAILED');
+      expect(await exists(repoRecord())).toBe(false);
+      expect(await exists(path.join(repo, '.github', 'prompts', 'hello.prompt.md'))).toBe(false);
+    }
+    expect(await readdir(sidecar)).toEqual([]);
+    expect(await exists(userRecord())).toBe(false);
   });
 
   it.each([false, true])('previews a local install without touching the lifecycle sidecar (blocked: %s)', async (blocked) => {

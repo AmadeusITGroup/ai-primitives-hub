@@ -2,8 +2,8 @@
  * Install record service: records a tool's install or uninstall of a bundle in
  * the shared record and keeps sibling tools that share its files in step. It
  * also moves entries between the two repository files and remaps source ids.
- * It deletes nothing itself; superseded files come back in `deletedFiles` for
- * `deleteSuperseded` to remove after the save.
+ * Record mutations return superseded files in `deletedFiles`; lifecycle
+ * operations also coordinate their removal after the save.
  * @module records/install-record-service
  */
 import {
@@ -27,6 +27,7 @@ import {
   type RecordLevel,
   type RecordLocation,
   relativeInside,
+  type RepositoryCommitMode,
   repositoryLocations,
   type SourceRecord,
   type SourceType,
@@ -255,6 +256,37 @@ export interface MoveEntryResult {
   keptSharedFiles: string[];
   warnings: string[];
 }
+
+/** A completed commit-mode change, including cleanup and paths for delivery integration. */
+export interface SwitchedCommitMode {
+  status: 'switched';
+  root: string;
+  deleted: string[];
+  kept: string[];
+  /** Root-relative paths whose exclusion state should follow the new commit mode. */
+  excludePaths: string[];
+  warnings: string[];
+}
+
+/** Input of {@link InstallRecordService.switchCommitMode}. */
+export interface SwitchCommitModeInput {
+  start: string;
+  bundleId: string;
+  tool: string;
+  commitMode: RepositoryCommitMode;
+  /** Awaited under the lifecycle lease for delivery-specific bookkeeping. */
+  afterSwitch?: (result: SwitchedCommitMode) => Promise<void>;
+}
+
+/**
+ * The entry under the requested key, otherwise the most recently installed entry.
+ * @param found - Entries of one bundle identity, in record-file order.
+ * @param bundleId - Requested key.
+ */
+export const preferredRecordEntry = (found: readonly LocatedToolEntry[], bundleId: string): LocatedToolEntry | undefined =>
+  found.find((located) => located.bundleId === bundleId)
+  ?? found.reduce<LocatedToolEntry | undefined>((latest, located) =>
+    latest === undefined || Date.parse(located.entry.installedAt) > Date.parse(latest.entry.installedAt) ? located : latest, undefined);
 
 /** The configured source a remapped id points to: `RecordSourceInput` without the key. */
 export interface RecordSourceDescriptor {
@@ -1407,6 +1439,47 @@ export class InstallRecordService {
   }
 
   /**
+   * Select, move and clean up a repository entry under one lifecycle lease.
+   * @param input - Repository start, bundle, tool, requested mode and delivery integration.
+   */
+  public async switchCommitMode(input: SwitchCommitModeInput): Promise<SwitchedCommitMode | { status: 'not-found' | 'unchanged' }> {
+    const [location] = await this.store.resolveRepository({ start: input.start });
+    return this.withLock(location.path, async (root) => {
+      const locations = repositoryLocations(root);
+      const located = preferredRecordEntry(await this.findIdentityEntries(locations, input.bundleId, input.tool), input.bundleId);
+      if (located === undefined) {
+        return { status: 'not-found' };
+      }
+      if (located.location.commitMode === input.commitMode) {
+        return { status: 'unchanged' };
+      }
+      const destination = locations[located.location.commitMode === 'local-only' ? 0 : 1];
+      const { record } = await this.store.load(destination);
+      const identity = recordIdentityOf(located.bundleId, located.entry.version);
+      const replaced = Object.entries(record.bundles).flatMap(([bundleId, bundle]) => {
+        const entry = Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
+        return entry !== undefined && recordIdentityOf(bundleId, entry.version) === identity ? entry.files : [];
+      });
+      const modified = new Set(await findModifiedFiles(this.fs, root, replaced));
+      const moved = await this.moveEntry({ location: located.location, bundleId: located.bundleId, tool: input.tool });
+      const removal = await this.deleteSuperseded({
+        location: moved.to, deletedFiles: moved.deletedFiles.filter((file) => !modified.has(file))
+      });
+      const otherPaths = listedPaths([(await this.store.load(moved.from)).record]);
+      const result: SwitchedCommitMode = {
+        status: 'switched',
+        root,
+        deleted: removal.deleted,
+        kept: [...moved.keptSharedFiles, ...moved.deletedFiles.filter((file) => modified.has(file))],
+        excludePaths: located.entry.files.map((file) => file.path).filter((file) => !otherPaths.has(file)),
+        warnings: [...moved.warnings, ...removal.warnings]
+      };
+      await input.afterSwitch?.(result);
+      return result;
+    });
+  }
+
+  /**
    * Rewrite a source id, and the matching entries' `sourceType`, in both
    * repository files at a root. Both files load before anything is saved, and
    * running it again is a no-op.
@@ -1487,6 +1560,20 @@ export class InstallRecordService {
    */
   public findEntries(locations: readonly RecordLocation[], bundleId: string, tool?: string): Promise<LocatedToolEntry[]> {
     return this.locateEntries(locations, bundleId, tool);
+  }
+
+  /**
+   * Find a tool's entries under the requested key or the same versioned bundle identity.
+   * @param locations - Record files to read.
+   * @param bundleId - Requested key or bare identity.
+   * @param tool - Tool owning the entries.
+   * @param version - Version carried by the requested key, when known.
+   */
+  public async findIdentityEntries(locations: readonly RecordLocation[], bundleId: string, tool: string, version?: string): Promise<LocatedToolEntry[]> {
+    const identity = version === undefined ? bundleId : recordIdentityOf(bundleId, version);
+    return (await this.listToolEntries(locations)).filter((located) =>
+      located.tool === tool
+      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
   }
 
   /**
@@ -1872,8 +1959,14 @@ export class InstallRecordService {
       }
       return this.withLock(recordFile, (directory) => {
         const canonicalDirectory = path.resolve(path.dirname(recordFile));
-        lockedDirectories.set(canonicalDirectory, directory);
-        for (const alias of aliasesByDirectory.get(canonicalDirectory) ?? []) {
+        for (const alias of [canonicalDirectory, ...(aliasesByDirectory.get(canonicalDirectory) ?? [])]) {
+          const existing = lockedDirectories.get(alias);
+          if (existing !== undefined && existing !== directory) {
+            throw recordError('RECORD.LOCK_FAILED', {
+              file: recordFile,
+              detail: `Ambiguous install record directory alias: ${alias}. Use canonical record paths for this operation.`
+            });
+          }
           lockedDirectories.set(alias, directory);
         }
         return run(orderedFiles, index + 1);

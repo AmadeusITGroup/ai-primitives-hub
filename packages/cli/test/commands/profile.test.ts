@@ -1224,8 +1224,15 @@ profiles:
     expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
     expect(await readdir(targetDir, { recursive: true }).then((entries) => entries.filter((e) => e.endsWith('.md'))))
       .toEqual([]);
-    const record = await readInstallRecord<{ bundles?: object }>(userRecord).catch(() => ({ bundles: {} }));
-    expect(Object.keys(record.bundles ?? {})).toEqual([]);
+    const record = await readInstallRecord<{ bundles: object }>(userRecord).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        return undefined;
+      }
+      throw error;
+    });
+    if (record !== undefined) {
+      expect(Object.keys(record.bundles)).toEqual([]);
+    }
   });
 
   it('still rejects a manifest whose id is not the bundle named by the profile', async () => {

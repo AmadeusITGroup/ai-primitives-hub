@@ -209,6 +209,15 @@ Each bundle has one entry per tool under `bundles.<id>.tools.<tool>`, with its v
 | `ExtensionRecordAdapter` | `apps/vscode-extension/src/services/extension-record-adapter.ts` | Extension composition (host tool, user record) |
 | Install record listing | `apps/vscode-extension/src/services/install-record-listing.ts` | Repository and user items for the extension's views |
 
+Commit-mode changes use the shared `InstallRecordService.switchCommitMode`
+operation, not separate entry-move and cleanup calls in a delivery layer. It
+holds the repository lifecycle lease across fresh entry selection, checking
+modified destination files, moving the entry, and deleting superseded files.
+Its optional `afterSwitch` callback is awaited under that same lease so a
+delivery adapter can update Git exclusions and other bookkeeping without
+reimplementing record rules. `moveEntry` remains the lower-level record-only
+operation and does not delete files.
+
 ### Writing a Record
 
 ```mermaid

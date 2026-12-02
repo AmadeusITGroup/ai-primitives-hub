@@ -498,6 +498,25 @@ export const contextAtLockedDirectory = (
 };
 
 /**
+ * Preserve an explicit lockfile's invocation-relative identity under its held directory.
+ * @param ctx - Original invocation context, before CWD canonicalization.
+ * @param lockfile - Explicit lockfile path.
+ * @param lockedDirectories - Acquired record directories.
+ */
+export const lockfileAtLockedDirectory = (
+  ctx: Context,
+  lockfile: string | undefined,
+  lockedDirectories: LockedRecordDirectories
+): string | undefined => {
+  if (lockfile === undefined || lockfile === '') {
+    return lockfile;
+  }
+  const absolute = path.resolve(ctx.cwd(), lockfile);
+  const directory = lockedDirectories.get(path.dirname(absolute));
+  return directory === undefined ? absolute : path.join(directory, path.basename(absolute));
+};
+
+/**
  * Hold the install-record lock for a target across its complete lifecycle.
  * @param ctx - CLI context.
  * @param target - Effective target.
@@ -1151,14 +1170,7 @@ export const prepareRecordSelection = async (
   const user = locationAtLockedDirectory(userRecordLocation(store, ctx.env), lockedDirectories);
   const lockedTarget = target === undefined ? undefined : targetAtLockedDirectory(ctx, target, lockedDirectories);
   const cwd = lockedDirectories.get(path.resolve(ctx.cwd())) ?? ctx.cwd();
-  let lockfile = input.lockfile;
-  if (lockfile !== undefined && lockfile !== '') {
-    const absolute = path.resolve(ctx.cwd(), lockfile);
-    const directory = lockedDirectories.get(path.dirname(absolute));
-    if (directory !== undefined) {
-      lockfile = path.join(directory, path.basename(absolute));
-    }
-  }
+  const lockfile = lockfileAtLockedDirectory(ctx, input.lockfile, lockedDirectories);
   try {
     const select = (): Promise<RecordSelection> => selectRecord({
       store,
@@ -1186,7 +1198,7 @@ export const prepareRecordSelection = async (
       const targets = selection.level === 'user' ? selection.locations : await store.resolveRepository({ start: selection.root });
       // A `--lockfile` record outside the git root is never migrated.
       if (targets[0].root === selection.root) {
-        migration = await migrateLevel({ store, fs, targets, env: ctx.env });
+        migration = await migrateLevel({ store, fs, targets, env: ctx.env, oldUserLockfile: userLockfile });
         const migrated = await select();
         // An old file with no bundles leaves no record to infer the level from: keep the level and root selected.
         if (migrated.level === selection.level) {
