@@ -74,7 +74,8 @@ export async function detectBundleUpdates(
         updates.push({
           bundleId: bundle.bundleId,
           currentVersion: bundle.version,
-          latestVersion: latest.version
+          latestVersion: latest.version,
+          scope: bundle.scope
         });
       }
     } catch (error) {

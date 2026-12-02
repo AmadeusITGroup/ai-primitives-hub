@@ -15,6 +15,15 @@ describe('isBundleUpdateArray', () => {
     ])).toBe(true);
   });
 
+  it('accepts a valid installation scope and rejects an invalid one', () => {
+    expect(isBundleUpdateArray([
+      { bundleId: 'a', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'repository' }
+    ])).toBe(true);
+    expect(isBundleUpdateArray([
+      { bundleId: 'a', currentVersion: '1.0.0', latestVersion: '2.0.0', scope: 'global' }
+    ])).toBe(false);
+  });
+
   it('accepts an empty array', () => {
     expect(isBundleUpdateArray([])).toBe(true);
   });

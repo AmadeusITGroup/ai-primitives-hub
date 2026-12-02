@@ -3,6 +3,9 @@
  * Handles bundle update operations including single updates, batch updates, and auto-update management
  */
 
+import type {
+  InstallationScope,
+} from '@ai-primitives-hub/core';
 import * as vscode from 'vscode';
 import {
   BundleUpdateNotifications,
@@ -182,7 +185,7 @@ export class BundleUpdateCommands {
           this.logger.info(`Updating ${bundleName} (${update.currentVersion} → ${update.latestVersion})`);
 
           // Perform update using RegistryManager
-          await this.registryManager.updateBundle(update.bundleId, update.latestVersion);
+          await this.registryManager.updateBundle(update.bundleId, update.latestVersion, update.scope);
 
           return { bundleId: update.bundleId, bundleName, success: true };
         } catch (error) {
@@ -290,8 +293,9 @@ export class BundleUpdateCommands {
   /**
    * Check for updates on a single bundle and show update dialog
    * @param bundleId
+   * @param scope
    */
-  public async checkSingleBundleUpdate(bundleId: string): Promise<void> {
+  public async checkSingleBundleUpdate(bundleId: string, scope?: InstallationScope): Promise<void> {
     await this.withErrorHandling(async () => {
       await vscode.window.withProgress(
         {
@@ -302,7 +306,26 @@ export class BundleUpdateCommands {
         async () => {
           // Check for updates for all bundles, then filter for the specific one
           const allUpdates = await this.registryManager.checkUpdates();
-          const bundleUpdate = allUpdates.find((u) => u.bundleId === bundleId);
+          const matchingUpdates = allUpdates.filter((update) =>
+            update.bundleId === bundleId && (!scope || update.scope === scope)
+          );
+          let bundleUpdate = matchingUpdates[0];
+          if (!scope && matchingUpdates.length > 1) {
+            const selected = await vscode.window.showQuickPick(
+              matchingUpdates.map((update) => ({
+                label: `${update.scope ?? 'unknown'} · v${update.currentVersion} → v${update.latestVersion}`,
+                update
+              })),
+              {
+                title: 'Select installation to update',
+                placeHolder: 'Choose which installation to check'
+              }
+            );
+            if (!selected) {
+              return;
+            }
+            bundleUpdate = selected.update;
+          }
 
           const bundleName = await this.getBundleDisplayName(bundleId);
 
@@ -323,7 +346,7 @@ export class BundleUpdateCommands {
           );
 
           if (action === 'Update Now') {
-            await this.updateBundle(bundleId);
+            await this.updateBundle(bundleId, bundleUpdate.scope);
           } else if (action === 'View Details') {
             await vscode.commands.executeCommand('promptRegistry.viewBundle', bundleId);
           }
@@ -404,10 +427,36 @@ export class BundleUpdateCommands {
   /**
    * Update a specific bundle
    * @param bundleId
+   * @param scope
    * @returns `true` when the bundle was updated; `false` when it was refused or failed.
    */
-  public async updateBundle(bundleId: string): Promise<boolean> {
+  public async updateBundle(bundleId: string, scope?: InstallationScope): Promise<boolean> {
     return await this.withErrorHandling(async () => {
+      let targetScope = scope;
+      if (!targetScope) {
+        const installations = (await this.registryManager.listInstalledBundles())
+          .filter((installation) => installation.bundleId === bundleId);
+        if (installations.length === 1) {
+          targetScope = installations[0].scope;
+        } else if (installations.length > 1) {
+          const selected = await vscode.window.showQuickPick(
+            installations.map((installation) => ({
+              label: `${installation.scope} · v${installation.version}`,
+              description: installation.installPath,
+              scope: installation.scope
+            })),
+            {
+              title: 'Select installation to update',
+              placeHolder: 'Choose which scope to update'
+            }
+          );
+          if (!selected) {
+            return false;
+          }
+          targetScope = selected.scope;
+        }
+      }
+
       // Get bundle name for display (try to get details, but don't fail if not found)
       let bundleName = bundleId;
       try {
@@ -427,7 +476,7 @@ export class BundleUpdateCommands {
           },
           async (progress) => {
             progress.report({ message: 'Downloading...' });
-            await this.registryManager.updateBundle(bundleId);
+            await this.registryManager.updateBundle(bundleId, undefined, targetScope);
             progress.report({ message: 'Complete', increment: 100 });
           }
         );

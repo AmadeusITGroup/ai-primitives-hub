@@ -93,6 +93,7 @@ export interface UpdateCheckResult {
   bundleId: string;
   currentVersion: string;
   latestVersion: string;
+  scope?: InstallationScope;
   releaseNotes?: string;
   releaseDate: string;
   downloadUrl: string;

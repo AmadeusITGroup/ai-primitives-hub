@@ -8,6 +8,7 @@ import {
   RegistryManager,
 } from '../services/registry-manager';
 import {
+  InstallationScope,
   InstallOptions,
 } from '../types/registry';
 import {
@@ -196,8 +197,9 @@ export class BundleInstallationCommands {
   /**
    * Uninstall a bundle
    * @param bundleId
+   * @param scope
    */
-  public async uninstallBundle(bundleId?: string): Promise<void> {
+  public async uninstallBundle(bundleId?: string, scope?: InstallationScope): Promise<void> {
     try {
       // If no bundleId, let user select
       if (!bundleId) {
@@ -216,14 +218,16 @@ export class BundleInstallationCommands {
                 label: bundle.name,
                 description: `v${ib.version} • ${ib.scope}`,
                 detail: bundle.description,
-                bundleId: ib.bundleId
+                bundleId: ib.bundleId,
+                scope: ib.scope
               };
             } catch {
               return {
                 label: ib.bundleId,
                 description: `v${ib.version} • ${ib.scope}`,
                 detail: 'Bundle details not available',
-                bundleId: ib.bundleId
+                bundleId: ib.bundleId,
+                scope: ib.scope
               };
             }
           })),
@@ -239,6 +243,29 @@ export class BundleInstallationCommands {
         }
 
         bundleId = selected.bundleId;
+        scope = selected.scope;
+      } else if (!scope) {
+        const installations = (await this.registryManager.listInstalledBundles())
+          .filter((installation) => installation.bundleId === bundleId);
+        if (installations.length === 1) {
+          scope = installations[0].scope;
+        } else if (installations.length > 1) {
+          const selected = await vscode.window.showQuickPick(
+            installations.map((installation) => ({
+              label: `${installation.scope} · v${installation.version}`,
+              description: installation.installPath,
+              scope: installation.scope
+            })),
+            {
+              title: 'Select installation to uninstall',
+              placeHolder: 'Choose which scope to remove'
+            }
+          );
+          if (!selected) {
+            return;
+          }
+          scope = selected.scope;
+        }
       }
 
       // Get bundle name for confirmation
@@ -269,7 +296,7 @@ export class BundleInstallationCommands {
           cancellable: false
         },
         async () => {
-          await this.registryManager.uninstallBundle(bundleId!);
+          await this.registryManager.uninstallBundle(bundleId!, scope);
         }
       );
 
