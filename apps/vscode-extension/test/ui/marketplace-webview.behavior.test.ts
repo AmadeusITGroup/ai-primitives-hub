@@ -157,6 +157,48 @@ suite('Marketplace webview behavior', () => {
     }
   });
 
+  test('narrows the Sources dropdown by display name or source ID', () => {
+    const harness = createHarness();
+    try {
+      const { document, Event, HTMLButtonElement, HTMLInputElement, MessageEvent } = harness.dom.window;
+      harness.dom.window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          type: 'bundlesLoaded',
+          bundles: [makeBundle()],
+          filterOptions: {
+            tags: [],
+            sources: [
+              { id: 'eng-tools', name: 'Engineering Tools', bundleCount: 1 },
+              { id: 'design', name: 'Design Resources', bundleCount: 2 }
+            ],
+            environments: []
+          },
+          setupState: 'complete',
+          sourcesCount: 2
+        }
+      }));
+
+      const trigger = document.querySelector('#sourceSelectorBtn');
+      const search = document.querySelector('#sourceSearch');
+      assert.ok(trigger instanceof HTMLButtonElement);
+      assert.ok(search instanceof HTMLInputElement);
+      trigger.click();
+      const visibleSources = (query: string) => {
+        search.value = query;
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        return [...document.querySelectorAll('.source-item:not(.hidden) label')].map((label) => label.textContent);
+      };
+
+      assert.deepStrictEqual(visibleSources('NEERING TOO'), ['Engineering Tools (1)']);
+      assert.deepStrictEqual(visibleSources('ENG-TOOLS'), ['Engineering Tools (1)']);
+      assert.deepStrictEqual(visibleSources('all sources'), ['All Sources']);
+      assert.deepStrictEqual(visibleSources('2'), []);
+      assert.deepStrictEqual(visibleSources(''), ['All Sources', 'Engineering Tools (1)', 'Design Resources (2)']);
+    } finally {
+      harness.dom.window.close();
+    }
+  });
+
   test('updates the tag selector and checkboxes when an active tag is removed', () => {
     const harness = createHarness();
     try {
