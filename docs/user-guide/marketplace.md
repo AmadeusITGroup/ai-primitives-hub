@@ -9,7 +9,7 @@ Windows/Linux or `Cmd+Shift+P` on macOS) and run
 - **Search** — Filter by name, description, tags, and indexed primitive content
 - **Filter by Type** — Prompts, Instructions, Chat Modes, Agents
 - **Filter by Tags** — Multiple tags use OR logic
-- **Filter by Source** — Show bundles from specific repositories
+- **Filter by Source** — Search the dropdown by source name or ID, then select a source to show its bundles
 - **Installed Only** — Show only installed bundles
 
 If no active hub is configured, the Marketplace shows a hub setup banner

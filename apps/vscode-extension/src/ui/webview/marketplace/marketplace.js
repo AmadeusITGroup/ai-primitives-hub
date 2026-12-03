@@ -88,9 +88,10 @@
     var allItem = document.createElement('div');
     allItem.className = 'source-item' + (selectedSource === 'all' ? ' active' : '');
     allItem.dataset.source = 'all';
+    allItem.dataset.sourceName = 'All Sources';
     allItem.innerHTML =
       '<input type="radio" name="source" id="source-all" value="all" ' + (selectedSource === 'all' ? 'checked' : '') + '>'
-      + '<label for="source-all">All Sources</label>';
+      + '<label for="source-all">' + allItem.dataset.sourceName + '</label>';
     sourceList.append(allItem);
 
     // Add source options
@@ -98,6 +99,7 @@
       var sourceItem = document.createElement('div');
       sourceItem.className = 'source-item' + (selectedSource === source.id ? ' active' : '');
       sourceItem.dataset.source = source.id;
+      sourceItem.dataset.sourceName = source.name;
       var sourceInput = document.createElement('input');
       sourceInput.type = 'radio';
       sourceInput.name = 'source';
@@ -655,8 +657,9 @@
     var sourceItems = document.querySelectorAll('.source-item');
 
     sourceItems.forEach((item) => {
-      var sourceName = item.dataset.source.toLowerCase();
-      item.classList.toggle('hidden', !sourceName.includes(searchTerm));
+      var sourceId = item.dataset.source.toLowerCase();
+      var sourceName = item.dataset.sourceName.toLowerCase();
+      item.classList.toggle('hidden', !sourceName.includes(searchTerm) && !sourceId.includes(searchTerm));
     });
   });
 
