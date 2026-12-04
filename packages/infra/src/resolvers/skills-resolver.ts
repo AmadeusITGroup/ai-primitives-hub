@@ -37,6 +37,12 @@ import {
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
+  assertDistinctArchivePaths,
+  awesomeCopilotArchivePath,
+  type AwesomeCopilotManifestCollection,
+  createAwesomeCopilotManifest,
+} from '../adapters/awesome-copilot-manifest';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -286,38 +292,45 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
       return null;
     }
     const yamlText = await this.opts.fs.readFile(collectionAbs);
-    const collection = yaml.load(yamlText) as { id?: string; name?: string; version?: string;
-      items?: { path: string; kind?: string }[]; } | null;
+    const collection = yaml.load(yamlText) as (Omit<AwesomeCopilotManifestCollection, 'id' | 'name' | 'items'> & {
+      id?: string; name?: string; items?: { path: string; kind?: string }[]; }) | null;
     if (collection === null || collection === undefined) {
       return null;
     }
+    const items = (collection.items ?? []).filter((item) => item.path !== undefined && item.path.length > 0);
+    assertDistinctArchivePaths(items);
     const entries: ZipEntry[] = [];
-    for (const item of collection.items ?? []) {
-      if (item.path === undefined || item.path.length === 0) {
-        continue;
-      }
+    const fetched: { path: string; kind?: string }[] = [];
+    for (const item of items) {
       const itemAbs = path.join(root, item.path);
       if (!(await this.opts.fs.exists(itemAbs))) {
         continue;
       }
       const text = await this.opts.fs.readFile(itemAbs);
-      entries.push({ path: item.path, bytes: Buffer.from(text, 'utf8') });
+      entries.push({ path: awesomeCopilotArchivePath(item), bytes: Buffer.from(text, 'utf8') });
+      fetched.push(item);
     }
     if (entries.length === 0) {
       return null;
     }
-    entries.push({
-      path: `${collectionsPath}/${collectionFile}`,
-      bytes: Buffer.from(yamlText, 'utf8')
-    });
     const manifestId = collection.id ?? spec.bundleId;
     const manifestVersion = collection.version
       ?? (spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
         ? '0.0.0'
         : spec.bundleVersion);
-    const manifestName = collection.name ?? manifestId;
-    const manifest = `id: ${manifestId}\nversion: ${manifestVersion}\nname: ${quote(manifestName)}\n`;
-    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
+    // Same manifest and layout as `LocalAwesomeCopilotAdapter`, so the
+    // target writer places each item by type.
+    const manifest = createAwesomeCopilotManifest(
+      {
+        ...collection,
+        id: manifestId,
+        name: collection.name ?? manifestId,
+        version: manifestVersion,
+        items: fetched as AwesomeCopilotManifestCollection['items']
+      },
+      { author: 'Local Developer', repository: this.opts.rootPath }
+    );
+    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') });
     const zipBytes = buildZip(entries);
     const sourceId = generateSourceId('local-awesome-copilot', `file://${root}`);
     return {

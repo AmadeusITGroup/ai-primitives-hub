@@ -6,11 +6,18 @@
  * this port) — written fresh against the three resolvers' actual
  * behavior.
  */
+import * as yaml from 'js-yaml';
 import {
   describe,
   expect,
   it,
 } from 'vitest';
+import {
+  LocalAwesomeCopilotAdapter,
+} from '../../src/adapters/local-awesome-copilot-adapter';
+import {
+  ZipBundleExtractor,
+} from '../../src/extractors/zip-bundle-extractor';
 import {
   LocalAwesomeCopilotBundleResolver,
   LocalSkillsBundleResolver,
@@ -146,6 +153,68 @@ describe('LocalAwesomeCopilotBundleResolver', () => {
     expect(result).not.toBeNull();
     expect(result?.ref.sourceType).toBe('local-awesome-copilot');
     expect(result?.inlineBytes?.length).toBeGreaterThan(0);
+  });
+
+  it('builds the same manifest and layout as the source adapter (#729)', async () => {
+    const fs = makeFs();
+    fs.seed('/repo/collections/test.collection.yml', [
+      'id: test',
+      'name: Test',
+      'description: Test collection',
+      'version: 2.0.0',
+      'items:',
+      '  - path: prompts/test.md',
+      '    kind: prompt',
+      '  - path: instructions/style.instructions.md',
+      '    kind: instruction',
+      '  - path: skills/my-skill/SKILL.md',
+      '    kind: skill'
+    ].join('\n'));
+    fs.seed('/repo/instructions/style.instructions.md', '# Style');
+    fs.seed('/repo/skills/my-skill/SKILL.md', '# Skill');
+    const resolver = new LocalAwesomeCopilotBundleResolver({ rootPath: '/repo', fs });
+
+    const result = await resolver.resolve({ bundleId: 'test' });
+    const files = await new ZipBundleExtractor().extract(result?.inlineBytes ?? new Uint8Array());
+    const manifest = yaml.load(new TextDecoder().decode(files.get('deployment-manifest.yml')));
+
+    expect([...files.keys()].toSorted()).toEqual([
+      'deployment-manifest.yml',
+      'prompts/style.instructions.md',
+      'prompts/test.md',
+      'skills/my-skill/SKILL.md'
+    ]);
+    expect(manifest).toMatchObject({
+      id: 'test',
+      version: '2.0.0',
+      prompts: [
+        { id: 'test', file: 'prompts/test.md', type: 'prompt' },
+        { id: 'style', file: 'prompts/style.instructions.md', type: 'instructions' },
+        { id: 'my-skill', file: 'skills/my-skill/SKILL.md', type: 'skill' }
+      ]
+    });
+
+    const adapter = new LocalAwesomeCopilotAdapter({
+      id: 'test-source', name: 'Test', type: 'local-awesome-copilot', url: '/repo', enabled: true, priority: 0
+    }, fs);
+    const adapterFiles = await new ZipBundleExtractor().extract(
+      await adapter.downloadBundle({ downloadUrl: 'file:///repo/collections/test.collection.yml' } as never)
+    );
+    expect([...files.keys()].toSorted()).toEqual([...adapterFiles.keys()].toSorted());
+    expect(manifest).toEqual(yaml.load(new TextDecoder().decode(adapterFiles.get('deployment-manifest.yml'))));
+  });
+
+  it('rejects two items that would share one bundle path', async () => {
+    const fs = makeFs();
+    fs.seed('/repo/collections/test.collection.yml', 'id: test\nname: Test\nitems:\n  - path: prompts/review.md\n    kind: prompt\n  - path: instructions/review.md\n    kind: instruction');
+    fs.seed('/repo/prompts/review.md', '# Prompt');
+    fs.seed('/repo/instructions/review.md', '# Instruction');
+    const resolver = new LocalAwesomeCopilotBundleResolver({ rootPath: '/repo', fs });
+
+    await expect(resolver.resolve({ bundleId: 'test' })).rejects.toMatchObject({
+      code: 'BUNDLE.MANIFEST_INVALID',
+      message: expect.stringContaining('"prompts/review.md" and "instructions/review.md"')
+    });
   });
 
   it('skips missing item files', async () => {
