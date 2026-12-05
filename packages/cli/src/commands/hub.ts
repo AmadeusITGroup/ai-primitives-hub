@@ -20,9 +20,12 @@
  */
 import * as path from 'node:path';
 import {
+  generateSourceConfigMarkdown,
+  validateAllSourceConfigs,
   validateHubConfigFile,
 } from '@ai-primitives-hub/app';
 import type {
+  AllSourceConfigsResult,
   DeepHubConfigValidationResult,
   HubConfigFileValidationResult,
   HubValidationProgress,
@@ -908,5 +911,138 @@ export class HubRefreshCommand extends BaseHubCommand {
       textRenderer: (d) => `Refreshed hub "${d.id}".\n`
     });
     return 0;
+  }
+}
+
+/**
+ * Data surfaced by `hub validate-sources`.
+ */
+interface ValidateSourcesData {
+  ok: boolean;
+  totalFiles: number;
+  fileResults: AllSourceConfigsResult['fileResults'];
+  errors: string[];
+  warnings: string[];
+}
+
+/**
+ * Render source-config validation results as text.
+ * @param d Validation data.
+ * @param verbose Print each ok file when set.
+ * @returns Formatted text output.
+ */
+const renderValidateSourcesText = (d: ValidateSourcesData, verbose: boolean): string => {
+  const lines: string[] = [`Found ${d.totalFiles} source config(s)`];
+  for (const fileResult of d.fileResults) {
+    if (fileResult.errors.length > 0) {
+      lines.push(`[FAIL] ${fileResult.file}`);
+      for (const e of fileResult.errors) {
+        lines.push(`  - ${e}`);
+      }
+    } else if (verbose) {
+      lines.push(`[ OK ] ${fileResult.file}`);
+    }
+  }
+  if (d.warnings.length > 0) {
+    lines.push('', 'Warnings:');
+    for (const w of d.warnings) {
+      lines.push(`  - ${w}`);
+    }
+  }
+  lines.push('', d.ok
+    ? `All ${d.totalFiles} source config(s) valid`
+    : `Validation failed with ${d.errors.length} error(s)`);
+  return `${lines.join('\n')}\n`;
+};
+
+/**
+ * hub validate-sources - validate the per-source governance configs under
+ * `.config/sources/` against the allowlists and hub-config source ids.
+ */
+export class HubValidateSourcesCommand extends BaseHubCommand {
+  public static readonly paths = [['hub', 'validate-sources']];
+  public static readonly usage = Command.Usage({
+    description: 'Validate `.config/sources/**/*.config.yaml` governance configs.',
+    category: 'Hub & Discovery',
+    details: `
+      Usage: ai-primitives-hub hub validate-sources [options]
+
+      Validates every per-source governance config under .config/sources/
+      (org-nested or flat layout): required fields, id/filename match, that the
+      id exists in hub-config.yml, semver/date formats, and controlled-vocabulary
+      fields against .config/allowlists.yaml. Offline; no network calls.
+
+      Options:
+        --sources-dir <path>     Source-config root (default: .config/sources)
+        --allowlists <path>      Allowlists file (default: .config/allowlists.yaml)
+        --config <path>          Hub config file (default: hub-config.yml)
+        --markdown-path <path>   Write a Markdown report to this file
+        -v, --verbose            Print each ok file in text mode
+        -o, --output <format>    Output format (text, json, yaml, ndjson)
+
+      Examples:
+        ai-primitives-hub hub validate-sources
+        ai-primitives-hub hub validate-sources --markdown-path report.md
+        ai-primitives-hub hub validate-sources -o json
+    `
+  });
+
+  public sourcesDir = Option.String('--sources-dir');
+  public allowlists = Option.String('--allowlists');
+  public config = Option.String('--config');
+  public markdownPath = Option.String('--markdown-path');
+  public verbose = Option.Boolean('-v,--verbose', false);
+
+  public async execute(): Promise<number> {
+    const { ctx } = this.commandContext;
+    const fmt = (this.output ?? 'text') as OutputFormat;
+    const cwd = ctx.cwd();
+    const sourcesDir = this.sourcesDir ?? path.join('.config', 'sources');
+    const sourcesRoot = path.isAbsolute(sourcesDir) ? sourcesDir : path.join(cwd, sourcesDir);
+    if (!(await ctx.fs.exists(sourcesRoot))) {
+      const err = new RegistryError({
+        code: 'FS.NOT_FOUND',
+        message: `source-config directory not found: ${sourcesDir}`,
+        hint: 'Run from a hub repo root that contains a `.config/sources/` folder.',
+        context: { sourcesRoot }
+      });
+      if (fmt === 'json' || fmt === 'yaml' || fmt === 'ndjson') {
+        formatOutput({
+          ctx, command: 'hub.validate-sources', output: fmt,
+          status: 'error', data: null, errors: [err.toJSON()]
+        });
+      } else {
+        renderError(err, ctx);
+      }
+      return 1;
+    }
+
+    const result = validateAllSourceConfigs(cwd, {
+      sourcesDir,
+      allowlistsPath: this.allowlists,
+      hubConfigPath: this.config
+    });
+    const data: ValidateSourcesData = {
+      ok: result.ok,
+      totalFiles: result.totalFiles,
+      fileResults: result.fileResults,
+      errors: result.errors,
+      warnings: result.warnings
+    };
+
+    if (this.markdownPath !== undefined) {
+      await ctx.fs.writeFile(this.markdownPath, generateSourceConfigMarkdown(result));
+    }
+
+    formatOutput({
+      ctx,
+      command: 'hub.validate-sources',
+      output: fmt,
+      status: result.ok ? (result.warnings.length > 0 ? 'warning' : 'ok') : 'error',
+      data,
+      warnings: result.warnings,
+      textRenderer: (d) => renderValidateSourcesText(d, this.verbose)
+    });
+    return result.ok ? 0 : 1;
   }
 }
