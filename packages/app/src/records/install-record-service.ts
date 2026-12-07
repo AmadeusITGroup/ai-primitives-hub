@@ -2,8 +2,8 @@
  * Install record service: records a tool's install or uninstall of a bundle in
  * the shared record and keeps sibling tools that share its files in step. It
  * also moves entries between the two repository files and remaps source ids.
- * It deletes nothing itself; superseded files come back in `deletedFiles` for
- * `deleteSuperseded` to remove after the save.
+ * Record mutations return superseded files in `deletedFiles`; lifecycle
+ * operations also coordinate their removal after the save.
  * @module records/install-record-service
  */
 import {
@@ -14,6 +14,7 @@ import {
   compareCodeUnits,
   describeRecordError,
   FORBIDDEN_KEYS,
+  type InstallLifecycleLock,
   type InstallRecord,
   isJsonObject,
   isRecordError,
@@ -26,6 +27,7 @@ import {
   type RecordLevel,
   type RecordLocation,
   relativeInside,
+  type RepositoryCommitMode,
   repositoryLocations,
   type SourceRecord,
   type SourceType,
@@ -255,6 +257,37 @@ export interface MoveEntryResult {
   warnings: string[];
 }
 
+/** A completed commit-mode change, including cleanup and paths for delivery integration. */
+export interface SwitchedCommitMode {
+  status: 'switched';
+  root: string;
+  deleted: string[];
+  kept: string[];
+  /** Root-relative paths whose exclusion state should follow the new commit mode. */
+  excludePaths: string[];
+  warnings: string[];
+}
+
+/** Input of {@link InstallRecordService.switchCommitMode}. */
+export interface SwitchCommitModeInput {
+  start: string;
+  bundleId: string;
+  tool: string;
+  commitMode: RepositoryCommitMode;
+  /** Awaited under the lifecycle lease for delivery-specific bookkeeping. */
+  afterSwitch?: (result: SwitchedCommitMode) => Promise<void>;
+}
+
+/**
+ * The entry under the requested key, otherwise the most recently installed entry.
+ * @param found - Entries of one bundle identity, in record-file order.
+ * @param bundleId - Requested key.
+ */
+export const preferredRecordEntry = (found: readonly LocatedToolEntry[], bundleId: string): LocatedToolEntry | undefined =>
+  found.find((located) => located.bundleId === bundleId)
+  ?? found.reduce<LocatedToolEntry | undefined>((latest, located) =>
+    latest === undefined || Date.parse(located.entry.installedAt) > Date.parse(latest.entry.installedAt) ? located : latest, undefined);
+
 /** The configured source a remapped id points to: `RecordSourceInput` without the key. */
 export interface RecordSourceDescriptor {
   /** A `SourceType` value. */
@@ -297,6 +330,8 @@ export interface InstallRecordServiceOptions {
   store: RecordStore;
   /** Filesystem port used for confinement, checksums and deletions. */
   fs: RecordFs;
+  /** Cross-process lock shared by every delivery layer. */
+  lifecycleLock: InstallLifecycleLock;
 
   /** Clock for `installedAt`; defaults to the current time. */
   now?: () => Date;
@@ -650,12 +685,30 @@ const serializeByRoot = async <T>(root: string, change: () => Promise<T>): Promi
 export class InstallRecordService {
   private readonly store: RecordStore;
   private readonly fs: RecordFs;
+  private readonly lifecycleLock: InstallLifecycleLock;
   private readonly now: () => Date;
 
   public constructor(options: InstallRecordServiceOptions) {
     this.store = options.store;
     this.fs = options.fs;
+    this.lifecycleLock = options.lifecycleLock;
     this.now = options.now ?? (() => new Date());
+  }
+
+  private locationAtLockedDirectory(location: RecordLocation, lockedDirectory: string): RecordLocation {
+    return {
+      ...location,
+      ...(location.level === 'repository' ? { root: lockedDirectory } : {}),
+      path: path.join(lockedDirectory, path.basename(location.path))
+    };
+  }
+
+  private pathAtLockedRoot(location: RecordLocation, lockedDirectory: string, candidate: string): string {
+    if (location.level !== 'repository') {
+      return candidate;
+    }
+    const relative = relativeInside(location.root, path.resolve(candidate));
+    return relative === undefined ? candidate : path.join(lockedDirectory, relative);
   }
 
   /**
@@ -990,7 +1043,19 @@ export class InstallRecordService {
    * @throws {RegistryError} A `RECORD.*` error; the record is unchanged when the target save fails.
    */
   public recordInstall(input: RecordInstallInput): Promise<RecordInstallResult> {
-    return serializeByRoot(input.location.root, () => this.applyInstall(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      const lockedInput: RecordInstallInput = {
+        ...input,
+        location,
+        writtenPaths: input.writtenPaths.map((writtenPath) =>
+          this.pathAtLockedRoot(input.location, lockedDirectory, writtenPath)),
+        ...(input.workspaceRoot === undefined
+          ? {}
+          : { workspaceRoot: this.pathAtLockedRoot(input.location, lockedDirectory, input.workspaceRoot) })
+      };
+      return serializeByRoot(location.root, () => this.applyInstall(lockedInput));
+    });
   }
 
   /**
@@ -1150,7 +1215,10 @@ export class InstallRecordService {
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND` when neither file has the entry.
    */
   public recordUninstall(input: { location: RecordLocation; bundleId: string; tool: string }): Promise<RecordInstallResult> {
-    return serializeByRoot(input.location.root, () => this.applyUninstall(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const lockedInput = { ...input, location: this.locationAtLockedDirectory(input.location, lockedDirectory) };
+      return serializeByRoot(lockedInput.location.root, () => this.applyUninstall(lockedInput));
+    });
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to the public method that serializes it
@@ -1215,7 +1283,17 @@ export class InstallRecordService {
    * @param input - The file holding the entry, the bundle id, the tool and extra paths to keep.
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND`, or any `RECORD.*` load or save error.
    */
-  public async uninstallEntry(input: UninstallEntryInput): Promise<UninstallEntryResult> {
+  public uninstallEntry(input: UninstallEntryInput): Promise<UninstallEntryResult> {
+    return this.withLock(input.location.path, (lockedDirectory) =>
+      this.uninstallEntryLocked({
+        ...input,
+        location: this.locationAtLockedDirectory(input.location, lockedDirectory)
+      }));
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with uninstallEntry.
+  private async uninstallEntryLocked(input: UninstallEntryInput): Promise<UninstallEntryResult> {
     const { location, bundleId, tool } = input;
     const other = otherRepositoryLocation(location);
     const recorded: RecordedFile[] = [];
@@ -1305,7 +1383,10 @@ export class InstallRecordService {
    * @throws {RegistryError} `RECORD.ENTRY_NOT_FOUND` or `RECORD.MALFORMED`, or any `RECORD.*` load or save error.
    */
   public moveEntry(input: MoveEntryInput): Promise<MoveEntryResult> {
-    return serializeByRoot(input.location.root, () => this.applyMove(input));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const lockedInput = { ...input, location: this.locationAtLockedDirectory(input.location, lockedDirectory) };
+      return serializeByRoot(lockedInput.location.root, () => this.applyMove(lockedInput));
+    });
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to the public method that serializes it
@@ -1358,13 +1439,64 @@ export class InstallRecordService {
   }
 
   /**
+   * Select, move and clean up a repository entry under one lifecycle lease.
+   * @param input - Repository start, bundle, tool, requested mode and delivery integration.
+   */
+  public async switchCommitMode(input: SwitchCommitModeInput): Promise<SwitchedCommitMode | { status: 'not-found' | 'unchanged' }> {
+    const [location] = await this.store.resolveRepository({ start: input.start });
+    return this.withLock(location.path, async (root) => {
+      const locations = repositoryLocations(root);
+      const located = preferredRecordEntry(await this.findIdentityEntries(locations, input.bundleId, input.tool), input.bundleId);
+      if (located === undefined) {
+        return { status: 'not-found' };
+      }
+      if (located.location.commitMode === input.commitMode) {
+        return { status: 'unchanged' };
+      }
+      const destination = locations[located.location.commitMode === 'local-only' ? 0 : 1];
+      const { record } = await this.store.load(destination);
+      const identity = recordIdentityOf(located.bundleId, located.entry.version);
+      const replaced = Object.entries(record.bundles).flatMap(([bundleId, bundle]) => {
+        const entry = Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
+        return entry !== undefined && recordIdentityOf(bundleId, entry.version) === identity ? entry.files : [];
+      });
+      const modified = new Set(await findModifiedFiles(this.fs, root, replaced));
+      const moved = await this.moveEntry({ location: located.location, bundleId: located.bundleId, tool: input.tool });
+      const removal = await this.deleteSuperseded({
+        location: moved.to, deletedFiles: moved.deletedFiles.filter((file) => !modified.has(file))
+      });
+      const otherPaths = listedPaths([(await this.store.load(moved.from)).record]);
+      const result: SwitchedCommitMode = {
+        status: 'switched',
+        root,
+        deleted: removal.deleted,
+        kept: [...moved.keptSharedFiles, ...moved.deletedFiles.filter((file) => modified.has(file))],
+        excludePaths: located.entry.files.map((file) => file.path).filter((file) => !otherPaths.has(file)),
+        warnings: [...moved.warnings, ...removal.warnings]
+      };
+      await input.afterSwitch?.(result);
+      return result;
+    });
+  }
+
+  /**
    * Rewrite a source id, and the matching entries' `sourceType`, in both
    * repository files at a root. Both files load before anything is saved, and
    * running it again is a no-op.
    * @param input - Root, the two ids and the source fields for `to`.
    * @throws {RegistryError} `RECORD.MALFORMED` for a bad id or source, or any `RECORD.*` load or save error.
    */
-  public async remapSource(input: RemapSourceInput): Promise<RemapSourceResult> {
+  public remapSource(input: RemapSourceInput): Promise<RemapSourceResult> {
+    const [committedLocation] = repositoryLocations(input.root);
+    return this.withLock(committedLocation.path, (lockedDirectory) => {
+      const lockedInput = { ...input, root: lockedDirectory };
+      return serializeByRoot(lockedDirectory, () => this.remapSourceLocked(lockedInput));
+    });
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with remapSource.
+  private async remapSourceLocked(input: RemapSourceInput): Promise<RemapSourceResult> {
     const { root, from, to } = input;
     for (const [name, value] of [['from', from], ['to', to]] as const) {
       if (typeof value !== 'string' || value === '' || FORBIDDEN_KEYS.has(value)) {
@@ -1431,6 +1563,20 @@ export class InstallRecordService {
   }
 
   /**
+   * Find a tool's entries under the requested key or the same versioned bundle identity.
+   * @param locations - Record files to read.
+   * @param bundleId - Requested key or bare identity.
+   * @param tool - Tool owning the entries.
+   * @param version - Version carried by the requested key, when known.
+   */
+  public async findIdentityEntries(locations: readonly RecordLocation[], bundleId: string, tool: string, version?: string): Promise<LocatedToolEntry[]> {
+    const identity = version === undefined ? bundleId : recordIdentityOf(bundleId, version);
+    return (await this.listToolEntries(locations)).filter((located) =>
+      located.tool === tool
+      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
+  }
+
+  /**
    * Every tool entry of every bundle in the given record files, in file order.
    * @param locations - Record files to list.
    * @throws {RegistryError} Any `RECORD.*` error from loading a file.
@@ -1476,7 +1622,21 @@ export class InstallRecordService {
    * removed; anything refused or failing becomes a warning.
    * @param change - The saved change.
    */
-  public async deleteSuperseded(change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>): Promise<DeleteSupersededResult> {
+  public deleteSuperseded(change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>): Promise<DeleteSupersededResult> {
+    return this.withLock(change.location.path, (lockedDirectory) => {
+      const lockedChange = {
+        ...change,
+        location: this.locationAtLockedDirectory(change.location, lockedDirectory)
+      };
+      return serializeByRoot(lockedChange.location.root, () => this.deleteSupersededLocked(lockedChange));
+    });
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with deleteSuperseded.
+  private async deleteSupersededLocked(
+    change: Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>
+  ): Promise<DeleteSupersededResult> {
     const deleted: string[] = [];
     const warnings: string[] = [];
     const mcp = await this.removeRecordedMcpServers(change.location.root, change.removedMcpServers ?? []);
@@ -1516,11 +1676,18 @@ export class InstallRecordService {
     servers: readonly McpServerToWrite[];
   }): Promise<RecordedMcpServer[]> {
     // The read-merge-write of the MCP file runs on the root's queue, as record changes do.
-    return serializeByRoot(input.location.root, async () => {
-      const config = await confineMcpConfig(this.fs, input.location.root, input.file.path);
-      const listed = await recordedMcpServerNames(this.store, input.location, config);
-      const written = await writeMcpServers(this.fs, input.file, input.servers, { isRecorded: (name) => listed.has(name), label: config });
-      return written.map((server): RecordedMcpServer => ({ config, ...server }));
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      const file = {
+        ...input.file,
+        path: this.pathAtLockedRoot(input.location, lockedDirectory, input.file.path)
+      };
+      return serializeByRoot(location.root, async () => {
+        const config = await confineMcpConfig(this.fs, location.root, file.path);
+        const listed = await recordedMcpServerNames(this.store, location, config);
+        const written = await writeMcpServers(this.fs, file, input.servers, { isRecorded: (name) => listed.has(name), label: config });
+        return written.map((server): RecordedMcpServer => ({ config, ...server }));
+      });
     });
   }
 
@@ -1560,24 +1727,27 @@ export class InstallRecordService {
     tool: string;
     servers: readonly RecordedMcpServer[];
   }): Promise<boolean> {
-    return serializeByRoot(input.location.root, async () => {
-      const otherLocation = otherRepositoryLocation(input.location);
-      for (const location of otherLocation === undefined ? [input.location] : [input.location, otherLocation]) {
-        const file = await this.store.load(location);
-        const bundle = Object.hasOwn(file.record.bundles, input.bundleId) ? file.record.bundles[input.bundleId] : undefined;
-        const entry = bundle !== undefined && Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
-        if (entry === undefined) {
-          continue;
+    return this.withLock(input.location.path, (lockedDirectory) => {
+      const location = this.locationAtLockedDirectory(input.location, lockedDirectory);
+      return serializeByRoot(location.root, async () => {
+        const otherLocation = otherRepositoryLocation(location);
+        for (const locationToUpdate of otherLocation === undefined ? [location] : [location, otherLocation]) {
+          const file = await this.store.load(locationToUpdate);
+          const bundle = Object.hasOwn(file.record.bundles, input.bundleId) ? file.record.bundles[input.bundleId] : undefined;
+          const entry = bundle !== undefined && Object.hasOwn(bundle.tools, input.tool) ? bundle.tools[input.tool] : undefined;
+          if (entry === undefined) {
+            continue;
+          }
+          const merged = uniqueMcpServers([...(entry.mcpServers ?? []), ...input.servers.filter((server) =>
+            !(entry.mcpServers ?? []).some((recorded) => mcpServerKeyOf(recorded) === mcpServerKeyOf(server)))]);
+          if (merged.length !== (entry.mcpServers ?? []).length) {
+            entry.mcpServers = merged;
+            await this.save(locationToUpdate, file.record);
+          }
+          return true;
         }
-        const merged = uniqueMcpServers([...(entry.mcpServers ?? []), ...input.servers.filter((server) =>
-          !(entry.mcpServers ?? []).some((recorded) => mcpServerKeyOf(recorded) === mcpServerKeyOf(server)))]);
-        if (merged.length !== (entry.mcpServers ?? []).length) {
-          entry.mcpServers = merged;
-          await this.save(location, file.record);
-        }
-        return true;
-      }
-      return false;
+        return false;
+      });
     });
   }
 
@@ -1678,7 +1848,24 @@ export class InstallRecordService {
    * @param changes - The saved changes, in order.
    * @throws {RegistryError} Any `RECORD.*` error from loading a file.
    */
-  public async deleteSupersededAfterAll(
+  public deleteSupersededAfterAll(
+    changes: readonly Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>[]
+  ): Promise<DeleteSupersededResult> {
+    return this.withLocks(changes.map((change) => change.location.path), (lockedDirectories) =>
+      this.deleteSupersededAfterAllLocked(changes.map((change) => {
+        const directory = lockedDirectories.get(path.resolve(path.dirname(change.location.path)));
+        return directory === undefined
+          ? change
+          : {
+            ...change,
+            location: this.locationAtLockedDirectory(change.location, directory)
+          };
+      })));
+  }
+
+  // Keep the locked body beside the public method that owns its transaction boundary.
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Pair this implementation with deleteSupersededAfterAll.
+  private async deleteSupersededAfterAllLocked(
     changes: readonly Pick<RecordChange, 'deletedFiles' | 'location' | 'removedMcpServers'>[]
   ): Promise<DeleteSupersededResult> {
     const listedByRecord = new Map<string, Set<string>>();
@@ -1723,5 +1910,73 @@ export class InstallRecordService {
       result.warnings.push(...removal.warnings);
     }
     return result;
+  }
+
+  /**
+   * Run a complete install lifecycle while holding the lock for a record set.
+   * @param recordFile - Absolute path to a record in the lock set.
+   * @param work - The full read, write, record and cleanup transaction.
+   */
+  public withLock<T>(recordFile: string, work: (lockedDirectory: string) => Promise<T>): Promise<T> {
+    return this.lifecycleLock.runExclusive(recordFile, work);
+  }
+
+  /**
+   * Hold a canonically ordered, deduplicated set of record-directory locks.
+   * @param recordFiles - Records whose directories participate in the lifecycle.
+   * @param work - Work receiving canonical roots keyed by canonical and original directory spellings.
+   */
+  public withLocks<T>(recordFiles: readonly string[], work: (lockedDirectories: ReadonlyMap<string, string>) => Promise<T>): Promise<T> {
+    const lockFilesByDirectory = new Map<string, string>();
+    const aliasesByDirectory = new Map<string, Set<string>>();
+    const prepareLocks = async (): Promise<void> => {
+      for (const recordFile of recordFiles) {
+        const directory = path.dirname(recordFile);
+        let canonicalDirectory: string;
+        try {
+          await this.fs.mkdir(directory, { recursive: true });
+          canonicalDirectory = await this.fs.realpath(directory);
+        } catch (error) {
+          throw recordError('RECORD.LOCK_FAILED', {
+            file: recordFile,
+            detail: error instanceof Error ? error.message : String(error),
+            cause: error
+          });
+        }
+        const aliases = aliasesByDirectory.get(canonicalDirectory) ?? new Set<string>();
+        aliases.add(path.resolve(directory));
+        aliasesByDirectory.set(canonicalDirectory, aliases);
+        if (!lockFilesByDirectory.has(canonicalDirectory)) {
+          lockFilesByDirectory.set(canonicalDirectory, path.join(canonicalDirectory, path.basename(recordFile)));
+        }
+      }
+    };
+    const lockedDirectories = new Map<string, string>();
+    const run = (orderedFiles: string[], index: number): Promise<T> => {
+      const recordFile = orderedFiles[index];
+      if (recordFile === undefined) {
+        return work(lockedDirectories);
+      }
+      return this.withLock(recordFile, (directory) => {
+        const canonicalDirectory = path.resolve(path.dirname(recordFile));
+        for (const alias of [canonicalDirectory, ...(aliasesByDirectory.get(canonicalDirectory) ?? [])]) {
+          const existing = lockedDirectories.get(alias);
+          if (existing !== undefined && existing !== directory) {
+            throw recordError('RECORD.LOCK_FAILED', {
+              file: recordFile,
+              detail: `Ambiguous install record directory alias: ${alias}. Use canonical record paths for this operation.`
+            });
+          }
+          lockedDirectories.set(alias, directory);
+        }
+        return run(orderedFiles, index + 1);
+      });
+    };
+    return prepareLocks().then(() => {
+      const orderedFiles = [...lockFilesByDirectory.entries()]
+        .toSorted(([left], [right]) => left < right ? -1 : (left > right ? 1 : 0))
+        .map(([, recordFile]) => recordFile);
+      return run(orderedFiles, 0);
+    });
   }
 }

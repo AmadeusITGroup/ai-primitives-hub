@@ -21,7 +21,6 @@ import {
 } from 'node:util';
 import {
   FileTreeTargetWriter,
-  findModifiedFiles,
   KIND_TO_ROUTE_KEY,
   resolveLayout,
 } from '@ai-primitives-hub/app';
@@ -879,36 +878,31 @@ export class RepositoryScopeService implements IScopeService {
   public async switchCommitMode(bundleId: string, newMode: RepositoryCommitMode): Promise<void> {
     try {
       this.logger.debug(`[RepositoryScopeService] Switching commit mode for ${bundleId} to ${newMode}`);
-      const located = await this.records.findHostEntry(this.workspaceRoot, bundleId);
-      if (located === undefined) {
+      const result = await this.records.service.switchCommitMode({
+        start: this.workspaceRoot,
+        bundleId,
+        tool: this.records.hostTool,
+        commitMode: newMode,
+        afterSwitch: async (change) => {
+          change.warnings.forEach((warning) => this.logger.warn(`[RepositoryScopeService] ${warning}`));
+          await this.afterFilesRemoved(
+            newMode === 'local-only',
+            change.deleted.map((file) => this.fromRootRelative(change.root, file)),
+            change.kept
+          );
+          const paths = change.excludePaths.map((file) => this.fromRootRelative(change.root, file));
+          const forExclude = this.consolidateSkillPathsForGitExclude(paths);
+          await (newMode === 'local-only' ? this.addToGitExclude(forExclude) : this.removeFromGitExclude(forExclude));
+        }
+      });
+      if (result.status === 'not-found') {
         this.logger.warn(`[RepositoryScopeService] Bundle ${bundleId} has no ${this.records.hostTool} entry in the install record`);
         return;
       }
-      if ((located.location.commitMode ?? 'commit') === newMode) {
+      if (result.status === 'unchanged') {
         this.logger.debug(`[RepositoryScopeService] Bundle ${bundleId} already in ${newMode} mode`);
         return;
       }
-      const root = located.location.root;
-      const replaced = (await this.records.findHostEntries(this.workspaceRoot, located.bundleId, located.entry.version))
-        .filter((other) => other.location.path !== located.location.path);
-      const modified = new Set(await findModifiedFiles(this.records.fs, root, replaced.flatMap((other) => other.entry.files)));
-      const moved = await this.records.service.moveEntry({ location: located.location, bundleId: located.bundleId, tool: this.records.hostTool });
-      const removal = await this.records.service.deleteSuperseded({
-        location: moved.to,
-        deletedFiles: moved.deletedFiles.filter((file) => !modified.has(file))
-      });
-      [...moved.warnings, ...removal.warnings].forEach((warning) => this.logger.warn(`[RepositoryScopeService] ${warning}`));
-      await this.afterFilesRemoved(
-        newMode === 'local-only',
-        removal.deleted.map((file) => this.fromRootRelative(root, file)),
-        [...moved.keptSharedFiles, ...moved.deletedFiles.filter((file) => modified.has(file))]
-      );
-      // Paths the file the entry left still lists keep their exclude state.
-      const otherMode = await this.records.listedPathsIn(moved.from);
-      const paths = located.entry.files.map((file) => file.path).filter((file) => !otherMode.has(file))
-        .map((file) => this.fromRootRelative(root, file));
-      const forExclude = this.consolidateSkillPathsForGitExclude(paths);
-      await (newMode === 'local-only' ? this.addToGitExclude(forExclude) : this.removeFromGitExclude(forExclude));
       this.logger.info(`[RepositoryScopeService] ✅ Switched ${bundleId} to ${newMode} mode`);
     } catch (error) {
       if (isRecordError(error)) {

@@ -382,6 +382,9 @@ export const snapshotTree = (root: string): Map<string, string> => {
   const snapshot = new Map<string, string>();
   const walk = (dir: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true }).toSorted((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === '.aiph.sqlite') {
+        continue;
+      }
       const absolute = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(absolute);

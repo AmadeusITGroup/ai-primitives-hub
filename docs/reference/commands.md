@@ -84,6 +84,17 @@ the legacy npm collection builder or Artifactory replication.
 
 `ai-primitives-hub install [bundle-id] [--from <dir> | --source <value>] [--target <target>] [--skip-unsupported] [--force]`
 
+Install, update, uninstall, and profile operations that touch the same install
+record are serialized across AI Primitives Hub processes. A command waits up to
+60 seconds for the other operation to finish; if the record remains locked, it
+fails with `RECORD.LOCK_FAILED` before changing files. This does not serialize
+manual edits or operations performed by other tools.
+If releasing the lock fails after work starts, the error instead warns that files
+may have changed; check the installation state before retrying.
+Hub keeps a persistent `.aiph.sqlite` sidecar in the record's
+directory for cross-process coordination; do not remove it while Hub processes
+may be using the record.
+
 - `--from <dir>` installs a local bundle. Without a bundle id, the manifest `id` is accepted as-is; with a bundle id, it must match the manifest.
 - `--source <value>` is looked up first as a source id (or name) in the active hub, then as a hub id (the hub's profiles name the source that carries the bundle), and only then used as a GitHub `owner/repo`. When none matches, the command fails with `BUNDLE.NOT_FOUND` and names the three lookups it tried. When none matches and the active hub (or the hub named by `--source`) exists but its configuration cannot be loaded, the command fails with `HUB.LOAD_FAILED`, naming the hub and the load error.
 - At user and repository scope, an install refuses to overwrite a destination that is not recorded as owned by the bundle (`BUNDLE.DESTINATION_CONFLICT`). `--force` permits replacing an unrecorded existing file; it never takes over a path owned by another bundle and does not replace a same-bundle file whose bytes have changed since installation. An unchanged file already owned by that bundle can be replaced normally. Legacy lockfile replay and other record-less install, update, and profile flows also require `--force` to replace an existing destination; they do not infer ownership from older lockfile paths.
@@ -147,7 +158,7 @@ Commands:
 
 - `uninstall` removes the target's entry and its files, keeps files another entry lists or that you edited (with a warning), and deletes an empty record. Without `--target` it is refused when several tools have the bundle. `uninstall --lockfile <record> --target <name>` removes only that target's entries.
 - `update` updates every tool that has the bundle through its own target; `--target` narrows it to one. Tools that share files, such as `vscode` and `vscode-insiders` in `.github/`, move to the same version (`alsoUpdated`). `unknown` entries and sources without an installable release are listed in `skipped`.
-- `install --lockfile <record>`, or a bare `install` in a repository with a record, replays every recorded tool at its version, in the commit mode of the file holding it. `unknown` entries are listed in `needsReinstall`, entries without a matching target in `skipped`. `--force` is required to replace existing files whose ownership cannot be established from the applicable install record or legacy lockfile. `--dry-run` is refused; use `status`.
+- `install --lockfile <record>`, or a bare `install` in a repository with a record, replays every recorded tool at its version, in the commit mode of the file holding it. `unknown` entries are listed in `needsReinstall`, entries without a matching target in `skipped`. `--force` is required to replace existing files whose ownership cannot be established from the applicable install record or legacy lockfile. `--dry-run` is refused for both install-record and legacy-lockfile replay (`USAGE.INVALID_FLAG`), before acquiring a lifecycle lock or writing files; use `status` to inspect installed entries.
 - If replay or update cannot persist an entry, its payload writes are rolled back to their previous bytes and executable state; rollback failures name the affected paths and preserve the original error. If a sibling-record save fails after the target record was saved, the previous target record is restored before payload rollback. If record restoration itself fails, the new payload is retained to match the saved target record, and the error asks you to repair the records. This is best effort, not an atomic transaction. Merged MCP configuration is not covered by payload rollback: inspect the tool's MCP file after a failed record write.
 - `status` lists one row per bundle and tool; `-o json` gives `level`, `records` and `entries`.
 - A recorded source is used through the matching configured source (active hub first, then `source add`). Otherwise the recorded copy is used without credentials, and a `local` folder outside the repository is skipped.

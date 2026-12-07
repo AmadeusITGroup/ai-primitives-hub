@@ -18,7 +18,6 @@ import {
 } from 'node:fs';
 import {
   access,
-  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -38,6 +37,7 @@ import {
   addTarget,
   buildZip,
   NodeFileSystem,
+  NodeRecordFs,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -45,6 +45,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   DoctorCommand,
@@ -670,15 +671,17 @@ profiles: []
       await expect(readFile(promptFile('extra.prompt.md'), 'utf8')).rejects.toThrow();
     });
 
-    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores updated files when record persistence fails', async () => {
+    it('restores updated files when record persistence fails', async () => {
       await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
-      await chmod(workspace, 0o555);
+      const persistence = vi.spyOn(NodeRecordFs.prototype, 'rename').mockRejectedValue(
+        Object.assign(new Error('Record persistence denied'), { code: 'EACCES' })
+      );
 
       let result: Awaited<ReturnType<typeof runRecord>>;
       try {
         result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);
       } finally {
-        await chmod(workspace, 0o755);
+        persistence.mockRestore();
       }
 
       expect(result.exitCode).toBe(1);

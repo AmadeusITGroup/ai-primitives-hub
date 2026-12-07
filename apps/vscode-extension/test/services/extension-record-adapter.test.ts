@@ -17,14 +17,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  setTimeout as delay,
+} from 'node:timers/promises';
+import {
   pathToFileURL,
 } from 'node:url';
 import {
+  createInstallRecordServices,
   mcpServerChecksumOf,
   recordHubIdOf,
   recordSourceIdOf,
   resolveUserConfigPaths,
 } from '@ai-primitives-hub/app';
+import {
+  NodeRecordFs,
+} from '@ai-primitives-hub/infra';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import {
@@ -180,6 +187,31 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
   // Record another tool's entry in the committed record file, as that tool's own install would.
   const recordOtherTool = (tool: string, files: string[], bundleId = BUNDLE_ID): Promise<void> =>
     recordEntry(manager.getRecordAdapter(), root, { bundleId, tool, files, content: `# ${tool}\n`, keepExisting: true });
+
+  test('repository paths stay on the directory held by the lifecycle lock after a workspace symlink is retargeted', async () => {
+    const original = path.join(tempRoot, 'original');
+    const replacement = path.join(tempRoot, 'replacement');
+    const workspace = path.join(tempRoot, 'workspace');
+    fs.mkdirSync(original);
+    fs.mkdirSync(replacement);
+    fs.mkdirSync(path.join(original, 'nested'));
+    fs.mkdirSync(path.join(replacement, 'nested'));
+    initGitRoot(original);
+    initGitRoot(replacement);
+    fs.symlinkSync(original, workspace, 'dir');
+    const workspaceDirectory = path.join(workspace, 'nested');
+
+    const adapter = manager.getRecordAdapter();
+    const [location] = await adapter.locations(workspaceDirectory);
+    const lockedLocation = await adapter.withLock(location.path, async () => {
+      fs.unlinkSync(workspace);
+      fs.symlinkSync(replacement, workspace, 'dir');
+      return (await adapter.locations(workspaceDirectory))[0];
+    }, workspaceDirectory);
+
+    assert.strictEqual(lockedLocation.root, original);
+    assert.strictEqual(lockedLocation.path, path.join(original, RECORD_FILE));
+  });
 
   setup(() => {
     sandbox = sinon.createSandbox();
@@ -1087,7 +1119,7 @@ suite('user record', function () {
     assert.deepStrictEqual(snapshotTree(home), new Map(), 'nothing written under home');
     assert.strictEqual(fs.readFileSync(userRecordPath(), 'utf8'), malformed);
     assert.strictEqual(showError.callCount, 1);
-    assert.ok(String(showError.firstCall.args[0]).includes(userRecordPath()), String(showError.firstCall.args[0]));
+    assert.ok(String(showError.firstCall.args[0]).includes(fs.realpathSync.native(userRecordPath())), String(showError.firstCall.args[0]));
   });
 
   test('in WSL a user-scope install is recorded in RegistryStorage, the user record is never created, and that is logged once', async () => {
@@ -1369,6 +1401,61 @@ suite('older records', function () {
     restoreEnv();
     (RegistryManager as any).instance = undefined;
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  (['repository', 'user'] as const).forEach((level) => {
+    test(`${level} migration excludes a competing record writer until its legacy snapshot is saved`, async () => {
+      const env = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(tempRoot, 'migration-config') };
+      const recordFs = new NodeRecordFs();
+      const adapter = new ExtensionRecordAdapter({
+        sources: { listSources: () => storage.getSources() },
+        fs: recordFs,
+        env,
+        userRecordPath: path.join(tempRoot, 'records', 'ai-primitives-hub.user.lock.json')
+      });
+      const location = level === 'repository' ? (await adapter.locations(root))[0] : adapter.userLocation();
+      const oldFile = level === 'repository' ? abs(OLD_LOCKFILE) : resolveUserConfigPaths(env).userLockfile;
+      await writeOldLockfile(oldFile, { 'old-bundle': { version: '0.9.0', files: [] } }, {
+        id: localSource.id, type: 'local', url: localSource.url
+      });
+
+      const loaded = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const readCapped = recordFs.readCapped.bind(recordFs);
+      sandbox.stub(recordFs, 'readCapped').callsFake(async (file, maxBytes) => {
+        const content = await readCapped(file, maxBytes);
+        if (file === oldFile) {
+          loaded.resolve();
+          await resume.promise;
+        }
+        return content;
+      });
+
+      const migration = adapter.migrateBeforeWrite(level, root);
+      await loaded.promise;
+      const { service, store } = createInstallRecordServices({ generatedBy: 'test-writer' });
+      const write = service.recordInstall({
+        location, bundleId: 'concurrent-bundle', version: '1.0.0', tool: 'kiro',
+        source: { sourceId: localSource.id, type: 'local', url: localSource.url },
+        sourceType: 'local', writtenPaths: []
+      });
+      try {
+        assert.strictEqual(await Promise.race([
+          write.then(() => 'written'),
+          delay(200).then(() => 'waiting')
+        ]), 'waiting', 'the writer must not change the snapshot being migrated');
+      } finally {
+        resume.resolve();
+        await Promise.all([migration, write]);
+      }
+
+      const saved = await store.load(location);
+      assert.ok(saved.record.bundles['old-bundle']);
+      assert.ok(saved.record.bundles['concurrent-bundle']);
+      if (level === 'repository') {
+        assert.ok(!fs.existsSync(oldFile), 'the legacy file is removed under the migration lock');
+      }
+    });
   });
 
   test('a repository install migrates prompt-registry.lock.json and notifies once; the same report through another adapter is only logged', async () => {

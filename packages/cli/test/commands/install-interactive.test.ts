@@ -7,8 +7,10 @@
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -47,6 +49,11 @@ import {
 import {
   createLegacyReleaseArchive,
 } from '../fixtures/release-archives';
+import {
+  initGitRoot,
+  userRecordPath,
+  workspaceEnv,
+} from '../helpers/install-record-fixtures';
 
 const { inquirerPrompt } = vi.hoisted(() => ({
   inquirerPrompt: vi.fn()
@@ -177,6 +184,34 @@ profiles:
 
   afterEach(async () => {
     await rm(workspace, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('lists hub bundles without touching lifecycle sidecars (blocked: %s)', async (blocked) => {
+    await initGitRoot(workspace);
+    const sidecars = [
+      path.join(workspace, '.aiph.sqlite'),
+      path.join(path.dirname(userRecordPath(workspaceEnv(workspace))), '.aiph.sqlite')
+    ];
+    if (blocked) {
+      for (const sidecar of sidecars) {
+        await mkdir(sidecar, { recursive: true });
+      }
+    }
+
+    const result = await run(['install', '--source', 'sample-hub', '--target', 'copilot', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    const envelope = JSON.parse(result.stdout) as { data: { hubId: string; bundles: { id: string }[] } };
+    expect(envelope.data.hubId).toBe('sample-hub');
+    expect(envelope.data.bundles.map((entry) => entry.id)).toEqual([INSTALLABLE, FAILING]);
+    expect(inquirerPrompt).not.toHaveBeenCalled();
+    for (const sidecar of sidecars) {
+      if (blocked) {
+        expect(await readdir(sidecar)).toEqual([]);
+      } else {
+        await expect(stat(sidecar)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    }
   });
 
   it('reports the failed bundle in one JSON envelope and exits 1 when only some bundles install', async () => {

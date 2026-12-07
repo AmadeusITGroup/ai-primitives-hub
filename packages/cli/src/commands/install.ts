@@ -95,6 +95,7 @@ import {
   Command,
   configuredRecordSources,
   type Context,
+  contextAtLockedDirectory,
   createHubManager,
   createLayoutLoader,
   failWith,
@@ -105,6 +106,9 @@ import {
   installDestinationWritePolicy,
   loadInquirer,
   loadTargets,
+  locationAtLockedDirectory,
+  type LockedRecordDirectories,
+  lockfileAtLockedDirectory,
   lockfilePathForTarget,
   Option,
   type OutputFormat,
@@ -125,10 +129,13 @@ import {
   requireActiveHubOrFail,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  targetAtLockedDirectory,
   toCommandRecordError,
   tokensForRecordSource,
   unrecordedDestinationWritePolicy,
   validateInputs,
+  withInstallRecordLock,
+  withPotentialInstallRecordLocks,
   writerEnv,
 } from '../framework';
 
@@ -495,17 +502,56 @@ export class InstallCommand extends BaseInstallCommand {
     };
 
     const typedTarget = opts.target !== undefined && opts.target.length > 0;
+    const listOnly = determineInstallMode(opts) === 'list' && (opts.lockfile === undefined || opts.lockfile === '');
+    if (opts.dryRun === true || listOnly || (opts.interactive === true && opts.source !== undefined)) {
+      return this.executeLocked(opts, ctx, fmt);
+    }
+    const recordFiles = opts.lockfile === undefined || opts.lockfile === ''
+      ? []
+      : [path.resolve(ctx.cwd(), opts.lockfile)];
+    try {
+      if (typedTarget || determineInstallMode(opts) === 'local') {
+        const targetName = await inferTargetName(ctx, opts.target);
+        const target = await resolveCommandTarget(ctx, 'install', targetName, opts);
+        const { bundle: noBundle, lockfile: noLockfile } = validateInputs(opts, { flags: ['bundle', 'lockfile'] });
+        if (noBundle && noLockfile && !opts.from && !opts.source && !opts.interactive) {
+          return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
+            this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles, [target]);
+        }
+        return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (lockedDirectories) =>
+          this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles);
+      }
+      return await withPotentialInstallRecordLocks(ctx, (lockedDirectories) =>
+        this.executeLocked(opts, ctx, fmt, lockedDirectories), recordFiles);
+    } catch (err) {
+      if (err instanceof RegistryError) {
+        return failWith(ctx, fmt, 'install', err);
+      }
+      throw err;
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- Keep this private transaction beside execute.
+  private async executeLocked(
+    opts: InstallOptions,
+    ctx: Context,
+    fmt: OutputFormat,
+    lockedDirectories: LockedRecordDirectories = new Map()
+  ): Promise<number> {
+    opts.lockfile = lockfileAtLockedDirectory(ctx, opts.lockfile, lockedDirectories);
+    ctx = contextAtLockedDirectory(ctx, lockedDirectories);
+    const typedTarget = opts.target !== undefined && opts.target.length > 0;
     let recordReplay: PreparedRecordSelection | undefined;
     try {
-      recordReplay = await detectInstallContext(opts, ctx);
+      recordReplay = await detectInstallContext(opts, ctx, lockedDirectories);
       if (recordReplay !== undefined) {
         // Each recorded tool maps to its own target; only a typed --target narrows the replay.
         let explicit: Target | undefined;
         if (typedTarget) {
           checkAllowTarget(opts.target as string, opts);
-          explicit = await resolveCommandTarget(ctx, 'install', opts.target, opts);
+          explicit = targetAtLockedDirectory(ctx, await resolveCommandTarget(ctx, 'install', opts.target, opts), lockedDirectories);
         }
-        return await performRecordReplay({ ctx, fmt, opts, prepared: recordReplay, explicit });
+        return await performRecordReplay({ ctx, fmt, opts, prepared: recordReplay, explicit, lockedDirectories });
       }
     } catch (err) {
       if (err instanceof RegistryError) {
@@ -531,7 +577,7 @@ export class InstallCommand extends BaseInstallCommand {
       if (targetName !== undefined) {
         checkAllowTarget(targetName, opts);
       }
-      const target = await resolveCommandTarget(ctx, 'install', targetName, opts);
+      const target = targetAtLockedDirectory(ctx, await resolveCommandTarget(ctx, 'install', targetName, opts), lockedDirectories);
       // The modes report the target they ran with, typed or inferred.
       const runOpts: InstallOptions = { ...opts, target: targetName };
 
@@ -587,7 +633,7 @@ async function autoDetectHubSource(opts: InstallOptions, ctx: Context, userPaths
 }
 
 /**
- * Refuse `--dry-run` for a record replay, which migrates and writes.
+ * Refuse `--dry-run` for record or legacy lockfile replay, which can migrate and write.
  * @param opts Install options.
  * @throws {RegistryError} `USAGE.INVALID_FLAG` when `--dry-run` is set.
  */
@@ -595,7 +641,7 @@ function refuseDryRunReplay(opts: InstallOptions): void {
   if (opts.dryRun === true) {
     throw new RegistryError({
       code: 'USAGE.INVALID_FLAG',
-      message: 'install: --dry-run cannot be used to replay an install record; a replay migrates older records and writes every recorded bundle',
+      message: 'install: --dry-run cannot be used to replay an install record or legacy lockfile; a replay can migrate older records and writes every recorded bundle',
       hint: 'Run `status` to see what is recorded, or install one bundle with install <bundle-id> --dry-run.'
     });
   }
@@ -609,10 +655,15 @@ function refuseDryRunReplay(opts: InstallOptions): void {
  * migrating the old file first.
  * @param opts Install options (mutated in-place).
  * @param ctx CLI context.
+ * @param lockedDirectories
  * @returns The selected record to replay, or `undefined` for the other modes.
  * @throws {RegistryError} A `RECORD.*` error naming the file; nothing was written.
  */
-async function detectInstallContext(opts: InstallOptions, ctx: Context): Promise<PreparedRecordSelection | undefined> {
+async function detectInstallContext(
+  opts: InstallOptions,
+  ctx: Context,
+  lockedDirectories: LockedRecordDirectories
+): Promise<PreparedRecordSelection | undefined> {
   const { bundle: noBundle, lockfile: noLockfile } = validateInputs(opts, { flags: ['bundle', 'lockfile'] });
   const noExplicitSource = !opts.source || opts.source.length === 0;
   const noMode = noBundle && noLockfile && !opts.from && noExplicitSource;
@@ -620,22 +671,22 @@ async function detectInstallContext(opts: InstallOptions, ctx: Context): Promise
   const userPaths = resolveUserConfigPaths(ctx.env);
 
   if (!noLockfile && noBundle && !opts.from) {
-    const prepared = await prepareRecordSelection(ctx, { command: 'install', lockfile: opts.lockfile });
+    const prepared = await prepareRecordSelection(ctx, { command: 'install', lockfile: opts.lockfile }, undefined, undefined, lockedDirectories);
     if (prepared.selection.locations.length > 0) {
       // The replay changes the record: migrate its level first.
       refuseDryRunReplay(opts);
-      return prepareRecordSelection(ctx, { command: 'install', lockfile: opts.lockfile, write: true });
+      return prepareRecordSelection(ctx, { command: 'install', lockfile: opts.lockfile, write: true }, undefined, undefined, lockedDirectories);
     }
   }
 
   if (noMode && !opts.interactive) {
-    const prepared = await prepareRecordSelection(ctx, { command: 'install', scope: opts.scope });
+    const prepared = await prepareRecordSelection(ctx, { command: 'install', scope: opts.scope }, undefined, undefined, lockedDirectories);
     const { selection } = prepared;
     // An old file at the git root is migrated first, then the record is replayed.
     const migratesOldFile = selection.level === 'repository' && selection.oldLockfile !== undefined;
     if (migratesOldFile || (await prepared.service.listEntries(selection.locations)).length > 0) {
       refuseDryRunReplay(opts);
-      return prepareRecordSelection(ctx, { command: 'install', scope: opts.scope, write: true });
+      return prepareRecordSelection(ctx, { command: 'install', scope: opts.scope, write: true }, undefined, undefined, lockedDirectories);
     }
     const found = await findProjectLockfile(ctx);
     if (found !== null) {
@@ -677,13 +728,39 @@ async function executeInstallMode(
       return await listSourceBundles(opts, ctx, fmt);
     }
     case 'local': {
-      return await performLocalInstall(opts, target, ctx, fmt);
+      if (opts.dryRun === true) {
+        return performLocalInstall(opts, target, ctx, fmt);
+      }
+      return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), (nestedDirectories) =>
+        performLocalInstall(
+          opts,
+          targetAtLockedDirectory(ctx, target, nestedDirectories),
+          contextAtLockedDirectory(ctx, nestedDirectories),
+          fmt
+        ));
     }
     case 'lockfile': {
-      return await performLockfileInstall(opts, target, ctx, fmt);
+      refuseDryRunReplay(opts);
+      return await withPotentialInstallRecordLocks(ctx, (nestedDirectories) =>
+        performLockfileInstall(
+          opts,
+          targetAtLockedDirectory(ctx, target, nestedDirectories),
+          contextAtLockedDirectory(ctx, nestedDirectories),
+          fmt
+        ));
     }
     default: {
-      return await performRemoteInstall(await resolveRemoteSourceOption(opts, ctx), target, ctx, fmt);
+      const remoteOpts = await resolveRemoteSourceOption(opts, ctx);
+      if (remoteOpts.dryRun === true) {
+        return performRemoteInstall(remoteOpts, target, ctx, fmt);
+      }
+      return await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, remoteOpts), (nestedDirectories) =>
+        performRemoteInstall(
+          remoteOpts,
+          targetAtLockedDirectory(ctx, target, nestedDirectories),
+          contextAtLockedDirectory(ctx, nestedDirectories),
+          fmt
+        ));
     }
   }
 }
@@ -935,7 +1012,18 @@ async function interactiveBundleSelection(
       return 0;
     }
 
-    const { installed, failures } = await installSelectedBundles(selectedBundles, sourceMap, opts, target, ctx, fmt);
+    const installSelected = (lockedDirectories: LockedRecordDirectories) =>
+      installSelectedBundles(
+        selectedBundles,
+        sourceMap,
+        opts,
+        targetAtLockedDirectory(ctx, target, lockedDirectories),
+        contextAtLockedDirectory(ctx, lockedDirectories),
+        fmt
+      );
+    const { installed, failures } = opts.dryRun === true
+      ? await installSelected(new Map())
+      : await withInstallRecordLock(ctx, resolveEffectiveTarget(ctx, target, opts), installSelected);
     const failureLines = failures.map((f) => `${f.bundleId}: ${f.reason}`);
     if (installed.length === 0 && failures.length > 0) {
       return failWith(ctx, fmt, 'install', new RegistryError({
@@ -1344,6 +1432,7 @@ interface RecordReplayRun {
   fmt: OutputFormat;
   opts: InstallOptions;
   prepared: PreparedRecordSelection;
+  lockedDirectories: LockedRecordDirectories;
   /** The target named by `--target`; only it narrows the replay to one tool. */
   explicit?: Target;
 }
@@ -1404,7 +1493,27 @@ function renderRecordReplay(d: RecordReplayData): string {
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 async function performRecordReplay(run: RecordReplayRun): Promise<number> {
-  const { ctx, fmt, opts, prepared, explicit } = run;
+  const recordFile = run.prepared.selection.locations[0]?.path;
+  return recordFile === undefined
+    ? performRecordReplayLocked(run)
+    : run.prepared.service.withLock(recordFile, (lockedDirectory) => {
+      const lockedDirectories = new Map(run.lockedDirectories);
+      lockedDirectories.set(path.resolve(path.dirname(recordFile)), lockedDirectory);
+      const prepared = {
+        ...run.prepared,
+        selection: {
+          ...run.prepared.selection,
+          root: lockedDirectories.get(path.resolve(run.prepared.selection.root)) ?? run.prepared.selection.root,
+          locations: run.prepared.selection.locations.map((location) =>
+            locationAtLockedDirectory(location, lockedDirectories))
+        }
+      };
+      return performRecordReplayLocked({ ...run, prepared, lockedDirectories });
+    });
+}
+
+async function performRecordReplayLocked(run: RecordReplayRun): Promise<number> {
+  const { ctx, fmt, opts, prepared, explicit, lockedDirectories } = run;
   if (opts.skipUnsupported === true) {
     throw new RegistryError({
       code: 'USAGE.INVALID_FLAG',
@@ -1427,7 +1536,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
     targets: await readTargetsSafely(loadTargets(ctx)),
     ...await configuredRecordSources(ctx),
     explicit,
-    cwd: ctx.cwd(),
+    cwd: lockedDirectories.get(path.resolve(ctx.cwd())) ?? ctx.cwd(),
     holdingFile: 'first-holding'
   });
   const data: RecordReplayData = {
@@ -1441,14 +1550,14 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
   };
   // Every mapped target is checked against --allow-target before anything is fetched or written.
   for (const item of plan.items) {
-    checkAllowTarget(resolveEffectiveTarget(ctx, item.target).name, opts);
+    checkAllowTarget(targetAtLockedDirectory(ctx, resolveEffectiveTarget(ctx, item.target), lockedDirectories).name, opts);
   }
   const changes: RecordInstallResult[] = [];
 
   for (const item of plan.items) {
     const { bundleId, tool, entry } = item;
     const source = toLockfileSourceEntry(item.source);
-    const target = resolveEffectiveTarget(ctx, item.target);
+    const target = targetAtLockedDirectory(ctx, resolveEffectiveTarget(ctx, item.target), lockedDirectories);
     let written: string[] = [];
     let rollbackCompleted = false;
     try {

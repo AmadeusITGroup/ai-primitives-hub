@@ -454,6 +454,154 @@ export const createLayoutLoader = (ctx: Context): FileSystemLayoutConfigLoader =
  */
 export const usesInstallRecord = (target: Target): boolean => target.scope === 'repository' || target.scope === 'user';
 
+export type LockedRecordDirectories = ReadonlyMap<string, string>;
+
+const withRecordFileLocks = <T>(
+  service: InstallRecordService,
+  recordFiles: readonly string[],
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>
+): Promise<T> => service.withLocks(recordFiles, work);
+
+export const locationAtLockedDirectory = (
+  location: RecordLocation,
+  lockedDirectories: LockedRecordDirectories
+): RecordLocation => {
+  const lockedDirectory = lockedDirectories.get(path.resolve(path.dirname(location.path)));
+  return lockedDirectory === undefined
+    ? location
+    : {
+      ...location,
+      ...(location.level === 'repository' ? { root: lockedDirectory } : {}),
+      path: path.join(lockedDirectory, path.basename(location.path))
+    };
+};
+
+export const targetAtLockedDirectory = (
+  ctx: Context,
+  target: Target,
+  lockedDirectories: LockedRecordDirectories
+): Target => {
+  if (target.scope !== 'repository') {
+    return target;
+  }
+  const root = target.rootPath ?? ctx.cwd();
+  const lockedDirectory = lockedDirectories.get(path.resolve(root));
+  return lockedDirectory === undefined ? target : { ...target, rootPath: lockedDirectory };
+};
+
+export const contextAtLockedDirectory = (
+  ctx: Context,
+  lockedDirectories: LockedRecordDirectories
+): Context => {
+  const cwd = lockedDirectories.get(path.resolve(ctx.cwd()));
+  return cwd === undefined ? ctx : { ...ctx, cwd: () => cwd };
+};
+
+/**
+ * Preserve an explicit lockfile's invocation-relative identity under its held directory.
+ * @param ctx - Original invocation context, before CWD canonicalization.
+ * @param lockfile - Explicit lockfile path.
+ * @param lockedDirectories - Acquired record directories.
+ */
+export const lockfileAtLockedDirectory = (
+  ctx: Context,
+  lockfile: string | undefined,
+  lockedDirectories: LockedRecordDirectories
+): string | undefined => {
+  if (lockfile === undefined || lockfile === '') {
+    return lockfile;
+  }
+  const absolute = path.resolve(ctx.cwd(), lockfile);
+  const directory = lockedDirectories.get(path.dirname(absolute));
+  return directory === undefined ? absolute : path.join(directory, path.basename(absolute));
+};
+
+/**
+ * Hold the install-record lock for a target across its complete lifecycle.
+ * @param ctx - CLI context.
+ * @param target - Effective target.
+ * @param work - Record reads, writes, record updates and cleanup.
+ * @param additionalRecordFiles - Explicit record files selected before target resolution.
+ */
+export const withInstallRecordLock = async <T>(
+  ctx: Context,
+  target: Target,
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = []
+): Promise<T> =>
+  withInstallRecordLocks(ctx, [target], work, additionalRecordFiles);
+
+/**
+ * Hold the install-record locks for every record-backed target in one operation.
+ * @param ctx - CLI context.
+ * @param targets - Effective targets.
+ * @param work - The full operation across those targets.
+ * @param additionalRecordFiles - Explicit record files selected before target resolution.
+ */
+export const withInstallRecordLocks = async <T>(
+  ctx: Context,
+  targets: readonly Target[],
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = []
+): Promise<T> => {
+  const applicable = targets.filter((target) => usesInstallRecord(target));
+  if (applicable.length === 0 && additionalRecordFiles.length === 0) {
+    return work(new Map());
+  }
+  const services = createRecordServices();
+  const recordFiles = [...additionalRecordFiles];
+  const repositoryDirectories = new Map<string, { root: string; relative: string }>();
+  for (const target of applicable) {
+    if (target.scope === 'repository') {
+      const start = target.rootPath ?? ctx.cwd();
+      const [location] = await services.store.resolveRepository({ start });
+      recordFiles.push(location.path);
+      repositoryDirectories.set(path.resolve(start), {
+        root: path.resolve(location.root),
+        relative: path.relative(location.root, start)
+      });
+    } else {
+      recordFiles.push(userRecordLocation(services.store, ctx.env).path);
+    }
+  }
+  return withRecordFileLocks(services.service, recordFiles, (lockedDirectories) => {
+    const mapped = new Map(lockedDirectories);
+    for (const [start, repository] of repositoryDirectories) {
+      const directory = lockedDirectories.get(repository.root);
+      if (directory !== undefined) {
+        mapped.set(start, path.resolve(directory, repository.relative));
+      }
+    }
+    return work(mapped);
+  });
+};
+
+/**
+ * Hold both possible default record levels while a command selects its level.
+ * @param ctx - CLI context.
+ * @param work - The operation after level selection.
+ * @param additionalRecordFiles - Explicit record files whose directories must also be locked.
+ * @param targets - Targets whose record roots must join the same canonical acquisition batch.
+ */
+export const withPotentialInstallRecordLocks = async <T>(
+  ctx: Context,
+  work: (lockedDirectories: LockedRecordDirectories) => Promise<T>,
+  additionalRecordFiles: readonly string[] = [],
+  targets: readonly Target[] = []
+): Promise<T> => {
+  const services = createRecordServices();
+  const [repository] = await services.store.resolveRepository({ start: ctx.cwd() });
+  const user = userRecordLocation(services.store, ctx.env);
+  return withInstallRecordLocks(ctx, targets, (lockedDirectories) => {
+    const mapped = new Map(lockedDirectories);
+    const directory = lockedDirectories.get(path.resolve(repository.root));
+    if (directory !== undefined) {
+      mapped.set(path.resolve(ctx.cwd()), path.resolve(directory, path.relative(repository.root, ctx.cwd())));
+    }
+    return work(mapped);
+  }, [repository.path, user.path, ...additionalRecordFiles]);
+};
+
 /**
  * The `info/exclude` section the record store uses at a git root, also in a worktree.
  * @param ctx - CLI context.
@@ -1003,26 +1151,35 @@ export interface PreparedRecordSelection {
  * @param input - Command name, `--lockfile`, `--scope` and `write`.
  * @param target - Resolved target, when the command has one.
  * @param fs - Filesystem port.
+ * @param lockedDirectories
  * @throws {RegistryError} A `RECORD.*` error naming the command and the file; nothing was written.
  */
 export const prepareRecordSelection = async (
   ctx: Context,
   input: RecordSelectionInput,
   target?: Target,
-  fs: RecordFs = new NodeRecordFs()
+  fs: RecordFs = new NodeRecordFs(),
+  lockedDirectories: LockedRecordDirectories = new Map()
 ): Promise<PreparedRecordSelection> => {
   const { store, service } = createRecordServices(fs);
-  const userLockfile = resolveUserConfigPaths(ctx.env).userLockfile;
-  const user = userRecordLocation(store, ctx.env);
+  const configuredUserLockfile = resolveUserConfigPaths(ctx.env).userLockfile;
+  const lockedUserDirectory = lockedDirectories.get(path.resolve(path.dirname(configuredUserLockfile)));
+  const userLockfile = lockedUserDirectory === undefined
+    ? configuredUserLockfile
+    : path.join(lockedUserDirectory, path.basename(configuredUserLockfile));
+  const user = locationAtLockedDirectory(userRecordLocation(store, ctx.env), lockedDirectories);
+  const lockedTarget = target === undefined ? undefined : targetAtLockedDirectory(ctx, target, lockedDirectories);
+  const cwd = lockedDirectories.get(path.resolve(ctx.cwd())) ?? ctx.cwd();
+  const lockfile = lockfileAtLockedDirectory(ctx, input.lockfile, lockedDirectories);
   try {
     const select = (): Promise<RecordSelection> => selectRecord({
       store,
       fs,
-      cwd: ctx.cwd(),
+      cwd,
       given: {
-        ...(input.lockfile === undefined || input.lockfile === '' ? {} : { lockfile: input.lockfile }),
+        ...(lockfile === undefined || lockfile === '' ? {} : { lockfile }),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
-        ...(target === undefined ? {} : { target: { scope: target.scope, rootPath: target.rootPath } })
+        ...(lockedTarget === undefined ? {} : { target: { scope: lockedTarget.scope, rootPath: lockedTarget.rootPath } })
       },
       findOldLockfile: (start) => findLockfile(start, ctx.fs, userLockfile),
       userLockfile,
@@ -1030,12 +1187,18 @@ export const prepareRecordSelection = async (
       home: user.root
     });
     let selection = await select();
+    const lockedRoot = lockedDirectories.get(path.resolve(selection.root));
+    selection = {
+      ...selection,
+      ...(lockedRoot === undefined ? {} : { root: lockedRoot }),
+      locations: selection.locations.map((location) => locationAtLockedDirectory(location, lockedDirectories))
+    };
     let migration: MigrationReport | undefined;
     if (input.write === true && selection.locations.length > 0) {
       const targets = selection.level === 'user' ? selection.locations : await store.resolveRepository({ start: selection.root });
       // A `--lockfile` record outside the git root is never migrated.
       if (targets[0].root === selection.root) {
-        migration = await migrateLevel({ store, fs, targets, env: ctx.env });
+        migration = await migrateLevel({ store, fs, targets, env: ctx.env, oldUserLockfile: userLockfile });
         const migrated = await select();
         // An old file with no bundles leaves no record to infer the level from: keep the level and root selected.
         if (migrated.level === selection.level) {
@@ -1084,15 +1247,22 @@ export interface RecordDecision {
  * @param options - Selection options.
  * @param options.write - `true` to migrate before selecting.
  * @param options.target - Effective target the level is selected for, when there is one.
+ * @param options.lockedDirectories
  * @throws {RegistryError} A `RECORD.*` error naming the command and the file.
  */
 export const prepareRecordDecision = async (
   ctx: Context,
   input: Omit<RecordSelectionInput, 'write'>,
-  options: { write?: boolean; target?: Target } = {}
+  options: { write?: boolean; target?: Target; lockedDirectories?: LockedRecordDirectories } = {}
 ): Promise<RecordDecision> => {
   const { target } = options;
-  const prepared = await prepareRecordSelection(ctx, { ...input, write: options.write === true }, target);
+  const prepared = await prepareRecordSelection(
+    ctx,
+    { ...input, write: options.write === true },
+    target,
+    new NodeRecordFs(),
+    options.lockedDirectories
+  );
   const { selection, service } = prepared;
   try {
     const rows = selection.locations.length === 0 ? [] : await service.listEntries(selection.locations);
@@ -1108,14 +1278,21 @@ export const prepareRecordDecision = async (
  * @param decision - The read-only decision.
  * @param options - Preview options.
  * @param options.dryRun - `true` for `--dry-run`.
+ * @param options.lockedDirectories
  * @throws {RegistryError} A `RECORD.*` error naming the command and the file.
  */
 export const migrateDecision = async (
   ctx: Context,
   decision: RecordDecision,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; lockedDirectories?: LockedRecordDirectories } = {}
 ): Promise<RecordDecision> =>
-  options.dryRun === true ? decision : prepareRecordDecision(ctx, decision.input, { write: true, target: decision.target });
+  options.dryRun === true
+    ? decision
+    : prepareRecordDecision(ctx, decision.input, {
+      write: true,
+      target: decision.target,
+      lockedDirectories: options.lockedDirectories
+    });
 
 /**
  * The distinct tools a bundle has entries for, in row order.
@@ -1139,13 +1316,14 @@ export type PreparedUnknownUninstall =
  * @param bundleId - Bundle to uninstall.
  * @param options - Preview options.
  * @param options.dryRun - `true` for `--dry-run`, which never migrates.
+ * @param options.lockedDirectories
  * @throws {RegistryError} A `RECORD.*` error naming the file; nothing was removed.
  */
 export const prepareUnknownUninstall = async (
   ctx: Context,
   decision: RecordDecision,
   bundleId: string,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; lockedDirectories?: LockedRecordDirectories } = {}
 ): Promise<PreparedUnknownUninstall> => {
   const migrated = await migrateDecision(ctx, decision, options);
   const tools = recordedTools(migrated.rows, bundleId);

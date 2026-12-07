@@ -3,9 +3,11 @@
  * @module records/install-record-services
  */
 import type {
+  InstallLifecycleLock,
   RecordFs,
 } from '@ai-primitives-hub/core';
 import {
+  NodeInstallLifecycleLock,
   NodeRecordFs,
   RecordSchemaValidator,
 } from '@ai-primitives-hub/infra';
@@ -22,6 +24,8 @@ export interface InstallRecordServicesOptions {
   generatedBy: string;
   /** Filesystem port; `NodeRecordFs` by default. */
   fs?: RecordFs;
+  /** Cross-process install lock; `NodeInstallLifecycleLock` by default. */
+  lifecycleLock?: InstallLifecycleLock;
 }
 
 /** The record services one command or view uses. */
@@ -41,5 +45,6 @@ export interface InstallRecordServices {
 export const createInstallRecordServices = (options: InstallRecordServicesOptions): InstallRecordServices => {
   const fs = options.fs ?? new NodeRecordFs();
   const store = new RecordStore({ fs, validator: new RecordSchemaValidator(), generatedBy: options.generatedBy });
-  return { fs, store, service: new InstallRecordService({ store, fs }) };
+  const lifecycleLock = options.lifecycleLock ?? new NodeInstallLifecycleLock();
+  return { fs, store, service: new InstallRecordService({ store, fs, lifecycleLock }) };
 };

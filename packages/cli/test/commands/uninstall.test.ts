@@ -10,6 +10,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -76,7 +77,7 @@ describe('uninstall command', () => {
   const parseJson = <T>(stdout: string): JsonEnvelope<T> => JSON.parse(stdout) as JsonEnvelope<T>;
 
   beforeEach(async () => {
-    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-uninstall-test-'));
+    workspace = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cli-uninstall-test-')));
     bundleDir = path.join(workspace, 'bundle');
     targetDir = path.join(workspace, 'target');
 
