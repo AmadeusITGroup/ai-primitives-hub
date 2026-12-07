@@ -60,6 +60,7 @@ import {
   type HttpClient,
   type HubProfile,
   type HubProfileBundle,
+  type InstallDestinationConflict,
   isRecordError,
   type ProfileActivationState,
   type ProfileBundleSyncResult,
@@ -434,7 +435,32 @@ type ActivateBundleOutcome =
     bundle: InstalledBundleContent;
     mcp: BundleMcpServers;
   }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; conflicts?: InstallDestinationConflict[] };
+
+/**
+ * One bundle that failed to install on one target.
+ * `conflicts` lists the existing destinations that refused the write, when that was the cause.
+ */
+interface ProfileBundleFailure {
+  bundleId: string;
+  target: string;
+  reason: string;
+  conflicts?: InstallDestinationConflict[];
+}
+
+/**
+ * The destinations behind a `BUNDLE.DESTINATION_CONFLICT` error, from
+ * either the writers' or `writeBundleSafely`'s conflict error.
+ * @param err Error thrown by the install.
+ * @returns The conflicts, or `undefined` for any other error.
+ */
+function destinationConflictsOf(err: unknown): InstallDestinationConflict[] | undefined {
+  if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'BUNDLE.DESTINATION_CONFLICT') {
+    return undefined;
+  }
+  const conflicts = (err as { conflicts?: unknown }).conflicts;
+  return Array.isArray(conflicts) ? [...conflicts as InstallDestinationConflict[]] : undefined;
+}
 
 /**
  * Fetch, validate, and write one profile bundle into one target,
@@ -542,7 +568,12 @@ async function activateBundleForTarget(
       mcp
     };
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    const conflicts = destinationConflictsOf(err);
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+      ...(conflicts === undefined ? {} : { conflicts })
+    };
   }
 }
 
@@ -658,7 +689,7 @@ async function deactivateProfileBundles(ctx: Context, state: ProfileActivationSt
 export interface ProfileActivationResult {
   state: ProfileActivationState;
   written: Record<string, string[]>;
-  failures: { bundleId: string; target: string; reason: string }[];
+  failures: ProfileBundleFailure[];
   /** Install record files written. */
   records: ProfileRecordFile[];
   /** Migration reports of the levels migrated before the first write. */
@@ -769,18 +800,60 @@ function requiredBundleMissingError(
   failures: TargetProfileSyncReport['failures'],
   detail?: string
 ): RegistryError {
-  const reasons = failures
-    .filter((f) => missing.includes(f.bundleId))
-    .map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
+  const relevant = failures.filter((f) => missing.includes(f.bundleId));
+  const suffix = detail === undefined ? '' : `. ${detail}`;
+  const context = { hubId, profileId, missingRequiredBundles: missing };
+  // Files from before the install record (an earlier release, the extension,
+  // or by hand) only need `--force`; say so instead of pointing at sources.
+  const unrecorded = missing.every((id) => relevant.some((f) => f.bundleId === id))
+    && relevant.every((f) => f.conflicts !== undefined && f.conflicts.length > 0
+      && f.conflicts.every((c) => c.reason === 'unrecorded-file'));
+  if (unrecorded) {
+    const paths = [...new Set(relevant.flatMap((f) => f.conflicts?.map((c) => c.path) ?? []))].toSorted();
+    const files = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
+    const perBundle = relevant.map((f) => `${f.bundleId} (${f.target}): ${files(f.conflicts?.length ?? 0)}`);
+    return new RegistryError({
+      code: 'HUB.REQUIRED_BUNDLE_MISSING',
+      message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}. `
+        + `${files(paths.length)} already ${paths.length === 1 ? 'exists' : 'exist'} and ${paths.length === 1 ? 'is' : 'are'} `
+        + `not in the install record (${perBundle.join('; ')})${suffix}`,
+      hint: 'These files were installed before the install record (by an earlier CLI or extension release) or by hand. '
+        + 'Re-run the command with `--force` to replace and record them; save any local edits first.',
+      context: { ...context, unrecordedFiles: paths }
+    });
+  }
+  const reasons = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
   return new RegistryError({
     code: 'HUB.REQUIRED_BUNDLE_MISSING',
     message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}`
       + (reasons.length > 0 ? ` (${reasons.join('; ')})` : '')
-      + (detail === undefined ? '' : `. ${detail}`),
+      + suffix,
     hint: 'Fix the install error of each required bundle (source configured, reachable, and authenticated), '
       + 'then re-run the command. Bundles a profile can do without should be marked `required: false` in the hub.',
-    context: { hubId, profileId, missingRequiredBundles: missing }
+    context
   });
+}
+
+/**
+ * The failure entry for a bundle that did not install on a target.
+ * @param bundleId Bundle id.
+ * @param target Target name.
+ * @param outcome Failed install outcome.
+ * @param outcome.reason
+ * @param outcome.conflicts
+ * @returns The failure, with its destination conflicts when there are any.
+ */
+function failureOf(
+  bundleId: string,
+  target: string,
+  outcome: { reason: string; conflicts?: InstallDestinationConflict[] }
+): ProfileBundleFailure {
+  return {
+    bundleId,
+    target,
+    reason: outcome.reason,
+    ...(outcome.conflicts === undefined ? {} : { conflicts: outcome.conflicts })
+  };
 }
 
 /** The stores app's profile lifecycle needs, without a registry sync. */
@@ -871,7 +944,7 @@ async function rollbackProfileActivation(
 interface TargetProfileSyncReport {
   written: Record<string, string[]>;
   rollbackSnapshots: TargetWriteSnapshot[];
-  failures: { bundleId: string; target: string; reason: string }[];
+  failures: ProfileBundleFailure[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
@@ -1037,7 +1110,7 @@ async function installProfileBundles(
         opts.force
       );
       if (!outcome.ok) {
-        report.failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
+        report.failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
       written.push(...outcome.written);
@@ -1499,7 +1572,7 @@ async function runProfileInstall(
         bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record, force
       );
       if (!outcome.ok) {
-        failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
+        failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
