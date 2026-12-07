@@ -95,7 +95,9 @@ CLI `0.2.x` and earlier extension releases do not see the new files. A teammate 
 
 CLI `0.2.1` recorded the path a file had in the bundle instead of where it was installed. For prompts, instructions and agents kept in a subfolder of the collection (for example `prompts/team/demo.prompt.md`, installed as `.github/prompts/demo.prompt.md`), `uninstall` reported the files as removed but left them on disk ([#727](https://github.com/AmadeusITGroup/ai-primitives-hub/issues/727)). With CLI `0.2.2` or later, such a bundle migrates as an `unknown` entry without files, so `uninstall` does not remove them either.
 
-To clean up, install the bundle again with CLI `0.2.2` or later for the same target, then uninstall it: the new entry lists the installed files and `uninstall` removes them. This works whether or not the bundle was already uninstalled with `0.2.1`.
+To clean up, install the same bundle version again with CLI `0.2.2` or later and `--force` for the same target, then uninstall it. `--force` is needed because the files exist but are not recorded (without it, `install` fails with `BUNDLE.DESTINATION_CONFLICT`). The install replaces them with the bundle's copies, so save any file you edited first. The new entry lists the installed files and `uninstall` removes them. This works whether or not the bundle was already uninstalled with `0.2.1`.
+
+Files that the reinstalled version does not contain are not recorded and stay on disk; delete those by hand.
 
 ### CLI target selection and `init`
 
