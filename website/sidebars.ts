@@ -56,6 +56,7 @@ const sidebars: SidebarsConfig = {
             { type: "doc", id: "contributor-guide/architecture/scaffolding", label: "Scaffolding" },
             { type: "doc", id: "contributor-guide/architecture/validation", label: "Validation" },
             { type: "doc", id: "contributor-guide/architecture/security-scanner", label: "Security Scanner" },
+            { type: "doc", id: "contributor-guide/architecture/adr/primitive-install-categories", label: "ADR-0009: Primitive Install Categories" },
           ],
         },
         { type: "doc", id: "contributor-guide/core-flows", label: "Core Flows" },
