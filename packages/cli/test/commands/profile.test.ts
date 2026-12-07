@@ -118,6 +118,10 @@ interface JsonEnvelope<T> {
   data: T;
 }
 
+interface ErrorEnvelope {
+  errors: { code: string; message: string; hint?: string; context?: { unrecordedFiles?: string[] } }[];
+}
+
 describe('profile activate/deactivate', () => {
   let workspace: string;
   let bundleDir: string;
@@ -278,7 +282,12 @@ profiles:
     const refused = await run(['profile', 'activate', 'backend', '--target', 'copilot', '-o', 'json']);
 
     expect(refused.exitCode).toBe(1);
-    expect(refused.stdout).toContain('already exists and is not recorded');
+    const error = (JSON.parse(refused.stdout) as ErrorEnvelope).errors[0];
+    expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
+    expect(error.message).toContain('1 file already exists and is not in the install record');
+    expect(error.hint).toContain('--force');
+    expect(error.hint).not.toContain('required: false');
+    expect(error.context?.unrecordedFiles).toEqual([prompt]);
     expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
 
     const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
@@ -706,6 +715,21 @@ profiles:
     expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
   });
 
+  it('keeps the source hint when a required bundle fails for another reason than an unrecorded file', async () => {
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+
+    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    const error = (JSON.parse(result.stdout) as ErrorEnvelope).errors[0];
+    expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
+    expect(error.message).toContain('already exists and is not recorded');
+    expect(error.hint).toContain('required: false');
+    expect(error.hint).not.toContain('--force');
+  });
+
   describe('profile install', () => {
     const bundleId = 'acme-org-sample-skills-sample-skills';
     type RecordFile = { bundles?: Record<string, { tools: Record<string, { version: string; files: { path: string; checksum: string }[] }> }> };
@@ -759,7 +783,11 @@ profiles:
       const refused = await run(['profile', 'install', 'organization-sample-developer', '--target', 'copilot', '-o', 'json']);
 
       expect(refused.exitCode).toBe(1);
-      expect(refused.stdout).toContain('already exists and is not recorded');
+      const error = (JSON.parse(refused.stdout) as ErrorEnvelope).errors[0];
+      expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(error.message).toContain('1 file already exists and is not in the install record');
+      expect(error.hint).toContain('--force');
+      expect(error.hint).not.toContain('required: false');
       expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
 
       const forced = await run([
