@@ -43,6 +43,9 @@ import {
   createAwesomeCopilotManifest,
 } from '../adapters/awesome-copilot-manifest';
 import {
+  resolveLocalPath,
+} from '../adapters/local-path';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -194,7 +197,8 @@ export interface LocalSkillsResolverOptions {
 
 /**
  * Local-filesystem skills resolver. Same convention but reads from a local clone of the
- * skills repo. The `rootPath` may be absolute or `file://`-prefixed.
+ * skills repo. The `rootPath` may be an absolute path or a `file://` URL, read as
+ * `resolveLocalPath` reads it for source validation.
  */
 export class LocalSkillsBundleResolver implements BundleResolver {
   public constructor(private readonly opts: LocalSkillsResolverOptions) {}
@@ -205,7 +209,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
    * @returns Installable, or null when the directory is missing.
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
-    const root = stripFileScheme(this.opts.rootPath);
+    const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const skillRoot = path.join(root, skillsPath, spec.bundleId);
     const entries: ZipEntry[] = [];
@@ -246,7 +250,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
       + (meta.description.length > 0 ? `description: ${quote(meta.description)}\n` : '');
     entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
     const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('local-skills', `file://${root}`);
+    const sourceId = generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`);
     return {
       ref: {
         sourceId,
@@ -284,7 +288,7 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
    * @returns Installable, or null when the collection is missing.
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
-    const root = stripFileScheme(this.opts.rootPath);
+    const root = resolveLocalPath(this.opts.rootPath);
     const collectionsPath = (this.opts.collectionsPath ?? 'collections').replaceAll(/^\/+|\/+$/g, '');
     const collectionFile = `${spec.bundleId}.collection.yml`;
     const collectionAbs = path.join(root, collectionsPath, collectionFile);
@@ -332,7 +336,7 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
     );
     entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') });
     const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('local-awesome-copilot', `file://${root}`);
+    const sourceId = generateSourceId('local-awesome-copilot', `file://${stripFileScheme(this.opts.rootPath)}`);
     return {
       ref: {
         sourceId,
@@ -371,6 +375,7 @@ const parseSkillFrontmatter = (md: string): { name: string; description: string 
   }
 };
 
+// Source ids stay built from the root as configured, so they do not change with path decoding.
 const stripFileScheme = (p: string): string => p.replace(/^file:\/\//, '');
 
 const quote = (s: string): string => {

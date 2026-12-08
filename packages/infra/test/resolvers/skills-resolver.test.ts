@@ -6,6 +6,10 @@
  * this port) — written fresh against the three resolvers' actual
  * behavior.
  */
+import * as path from 'node:path';
+import {
+  pathToFileURL,
+} from 'node:url';
 import * as yaml from 'js-yaml';
 import {
   describe,
@@ -131,6 +135,14 @@ describe('LocalSkillsBundleResolver', () => {
     const result = await resolver.resolve({ bundleId: 'my-skill' });
     expect(result).not.toBeNull();
   });
+
+  it('reads a percent-encoded file:// URL', async () => {
+    const root = path.resolve('/my repo');
+    const fs = new InMemoryFileSystem();
+    fs.seed(path.join(root, 'skills', 'my-skill', 'SKILL.md'), '# Body');
+    const resolver = new LocalSkillsBundleResolver({ rootPath: pathToFileURL(root).href, fs });
+    expect(await resolver.resolve({ bundleId: 'my-skill' })).not.toBeNull();
+  });
 });
 
 describe('LocalAwesomeCopilotBundleResolver', () => {
@@ -153,6 +165,18 @@ describe('LocalAwesomeCopilotBundleResolver', () => {
     expect(result).not.toBeNull();
     expect(result?.ref.sourceType).toBe('local-awesome-copilot');
     expect(result?.inlineBytes?.length).toBeGreaterThan(0);
+  });
+
+  it('reads a percent-encoded file:// URL and a plain absolute path the same way', async () => {
+    const root = path.resolve('/my repo');
+    const fs = new InMemoryFileSystem();
+    fs.seed(path.join(root, 'collections', 'test.collection.yml'), 'id: test\nname: Test\nitems:\n  - path: prompts/test.md\n    kind: prompt');
+    fs.seed(path.join(root, 'prompts', 'test.md'), '# Test Prompt');
+
+    for (const rootPath of [pathToFileURL(root).href, root]) {
+      const result = await new LocalAwesomeCopilotBundleResolver({ rootPath, fs }).resolve({ bundleId: 'test' });
+      expect(result, rootPath).not.toBeNull();
+    }
   });
 
   it('builds the same manifest and layout as the source adapter (#729)', async () => {
