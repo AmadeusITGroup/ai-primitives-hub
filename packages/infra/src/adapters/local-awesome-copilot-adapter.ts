@@ -35,13 +35,15 @@ import * as path from 'node:path';
 import {
   type Bundle,
   type FileSystem,
-  getSkillName,
   type RegistrySource,
   type SourceMetadata,
   type ValidationResult,
 } from '@ai-primitives-hub/core';
 import archiver from 'archiver';
 import * as yaml from 'js-yaml';
+import {
+  createAwesomeCopilotManifest,
+} from './awesome-copilot-manifest';
 import {
   BaseSourceAdapter,
 } from './base-source-adapter';
@@ -54,7 +56,6 @@ import {
 const DEFAULT_COLLECTIONS_PATH = 'collections';
 
 type ItemKind = 'prompt' | 'instruction' | 'chat-mode' | 'agent' | 'skill';
-type ManifestPromptType = 'prompt' | 'instructions' | 'chatmode' | 'agent' | 'skill';
 
 interface CollectionItem {
   path: string;
@@ -78,14 +79,6 @@ interface CollectionManifest {
   };
 }
 
-const KIND_TO_MANIFEST_TYPE: Record<ItemKind, ManifestPromptType> = {
-  prompt: 'prompt',
-  instruction: 'instructions',
-  'chat-mode': 'chatmode',
-  agent: 'agent',
-  skill: 'skill'
-};
-
 const TAG_TO_ENVIRONMENT: Record<string, string> = {
   azure: 'cloud',
   aws: 'cloud',
@@ -106,13 +99,6 @@ function inferEnvironments(tags: string[]): string[] {
     }
   }
   return environments.size > 0 ? [...environments] : ['general'];
-}
-
-function titleCase(value: string): string {
-  return value
-    .split(' ')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-    .join(' ');
 }
 
 /**
@@ -255,44 +241,7 @@ export class LocalAwesomeCopilotAdapter extends BaseSourceAdapter {
    * @returns Absolute README path, or undefined when none is declared or unsafe.
    */
   private createDeploymentManifest(collection: CollectionManifest): Record<string, unknown> {
-    const prompts = collection.items.map((item) => {
-      if (item.kind === 'skill') {
-        const skillName = getSkillName(item.path) ?? 'unknown-skill';
-        return {
-          id: skillName,
-          name: titleCase(skillName.replace(/-/g, ' ')),
-          description: `Skill from ${collection.name}`,
-          file: item.path,
-          type: 'skill' as const,
-          tags: collection.tags ?? []
-        };
-      }
-
-      const filename = item.path.split('/').pop() ?? 'unknown';
-      const id = filename.replace(/\.(prompt|instructions|chatmode|agent)\.md$/, '').replace(/\.md$/, '');
-      return {
-        id,
-        name: titleCase(id.replace(/-/g, ' ')),
-        description: `From ${collection.name}`,
-        file: `prompts/${filename}`,
-        type: KIND_TO_MANIFEST_TYPE[item.kind],
-        tags: collection.tags ?? []
-      };
-    });
-
-    const mcpServers = collection.mcpServers ?? collection.mcp?.items;
-    return {
-      id: collection.id,
-      name: collection.name,
-      version: collection.version ?? '1.0.0',
-      description: collection.description,
-      author: collection.author ?? 'Local Developer',
-      repository: this.source.url,
-      license: 'MIT',
-      tags: collection.tags ?? [],
-      prompts,
-      ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {})
-    };
+    return createAwesomeCopilotManifest(collection, { author: 'Local Developer', repository: this.source.url });
   }
 
   private async listFilesRecursively(dirPath: string, relativePrefix = ''): Promise<string[]> {

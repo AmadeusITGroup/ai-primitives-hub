@@ -36,7 +36,6 @@
 import {
   type Bundle,
   type Clock,
-  getSkillName,
   type GitHubApi,
   parseGitHubOwnerRepo,
   type RegistrySource,
@@ -45,6 +44,9 @@ import {
 } from '@ai-primitives-hub/core';
 import archiver from 'archiver';
 import * as yaml from 'js-yaml';
+import {
+  createAwesomeCopilotManifest,
+} from './awesome-copilot-manifest';
 import {
   BaseSourceAdapter,
 } from './base-source-adapter';
@@ -56,7 +58,6 @@ const DEFAULT_COLLECTIONS_PATH = 'collections';
 const COLLECTION_FETCH_CONCURRENCY = 5;
 
 type ItemKind = 'prompt' | 'instruction' | 'chat-mode' | 'agent' | 'skill';
-type ManifestPromptType = 'prompt' | 'instructions' | 'chatmode' | 'agent' | 'skill';
 
 interface CollectionItem {
   path: string;
@@ -86,14 +87,6 @@ interface GitHubContentEntry {
   type: 'file' | 'dir';
 }
 
-const KIND_TO_MANIFEST_TYPE: Record<ItemKind, ManifestPromptType> = {
-  prompt: 'prompt',
-  instruction: 'instructions',
-  'chat-mode': 'chatmode',
-  agent: 'agent',
-  skill: 'skill'
-};
-
 const TAG_TO_ENVIRONMENT: Record<string, string> = {
   azure: 'cloud',
   aws: 'cloud',
@@ -114,13 +107,6 @@ function inferEnvironments(tags: string[]): string[] {
     }
   }
   return environments.size > 0 ? [...environments] : ['general'];
-}
-
-function titleCase(value: string): string {
-  return value
-    .split(' ')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-    .join(' ');
 }
 
 /**
@@ -286,46 +272,8 @@ export class AwesomeCopilotAdapter extends BaseSourceAdapter {
   }
 
   private createDeploymentManifest(collection: CollectionManifest): Record<string, unknown> {
-    const prompts = collection.items.map((item) => {
-      if (item.kind === 'skill') {
-        const skillName = getSkillName(item.path) ?? 'unknown-skill';
-        return {
-          id: skillName,
-          name: titleCase(skillName.replace(/-/g, ' ')),
-          description: `Skill from ${collection.name}`,
-          file: item.path,
-          type: 'skill' as const,
-          tags: collection.tags ?? []
-        };
-      }
-
-      const filename = item.path.split('/').pop() ?? 'unknown';
-      const id = filename.replace(/\.(prompt|instructions|chatmode|agent)\.md$/, '').replace(/\.md$/, '');
-      return {
-        id,
-        name: titleCase(id.replace(/-/g, ' ')),
-        description: `From ${collection.name}`,
-        file: `prompts/${filename}`,
-        type: KIND_TO_MANIFEST_TYPE[item.kind],
-        tags: collection.tags ?? []
-      };
-    });
-
-    const mcpServers = collection.mcpServers ?? collection.mcp?.items;
     const { owner } = this.parseGitHubUrl();
-
-    return {
-      id: collection.id,
-      name: collection.name,
-      version: collection.version ?? '1.0.0',
-      description: collection.description,
-      author: collection.author ?? owner,
-      repository: this.source.url,
-      license: 'MIT',
-      tags: collection.tags ?? [],
-      prompts,
-      ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {})
-    };
+    return createAwesomeCopilotManifest(collection, { author: owner, repository: this.source.url });
   }
 
   private async createBundleArchive(collection: CollectionManifest): Promise<Buffer> {
