@@ -40,6 +40,7 @@ import type {
   HttpClient,
   HubSourceSpec,
   Installable,
+  InstallDestinationConflict,
   InstallDestinationOwner,
   InstallDestinationWritePolicy,
   RecordLevel,
@@ -112,6 +113,7 @@ import {
   renderRecordLine,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  takingOverOwnedFiles,
   type TargetOverrides,
   tokensForRecordSource,
   unrecordedDestinationWritePolicy,
@@ -232,7 +234,7 @@ export class UpdateCommand extends BaseUpdateCommand {
         --dry-run               Check for updates without applying
         --interactive           Interactive mode: select which updates to apply
         --no-hub-sync           Skip syncing hub before checking updates
-        --force                 Allow replacing existing files not recorded as installed
+        --force                 Replace conflicting files, even ones another bundle owns
         -o, --output <format>  Output format (text, json, yaml, ndjson)
 
       Examples:
@@ -913,11 +915,12 @@ async function writeForTarget(
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
   conflictPolicy?: InstallDestinationWritePolicy
-): Promise<{ written: string[]; rollback: () => Promise<void> }> {
+): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; rollback: () => Promise<void> }> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
   const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
   return {
     written: [...result.written],
+    ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
     rollback: async () => {
       if (writer.rollback === undefined) {
         throw new Error('target writer does not support rollback after record persistence fails');
@@ -1006,18 +1009,18 @@ async function applyRecordUpdate(
   const record = async (tool: string, location: RecordLocation, target: Target, syncSiblings: false | ((sibling: string) => boolean)) => {
     // An MCP server another writer put in the tool's file refuses the update before any file is written.
     await checkPlannedInstallMcp(prepared.service, { bundleId, tool, location }, target, ctx, manifest.version, mcp);
-    const conflictPolicy = await installDestinationWritePolicy(
+    const conflictPolicy = takingOverOwnedFiles(await installDestinationWritePolicy(
       prepared.service,
       prepared.selection.locations,
       item.bundleId,
       item.entry.version,
       run.force,
       releasedOwners
-    );
+    ));
     const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten
     );
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
       path.resolve(recordResult.location.root, ...file.split('/'))

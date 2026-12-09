@@ -287,6 +287,28 @@ profiles:
     expect(await readFile(prompt, 'utf8')).toContain('Hello Prompt');
   });
 
+  it('lets --force activation take a file another bundle owns and moves it to the profile bundle (#758)', async () => {
+    const runWithInstall = makeRun(() => workspace, [...COMMAND_CLASSES, InstallCommand]);
+    const otherDir = path.join(workspace, 'other-bundle');
+    await writeReleaseArchive(otherDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    expect((await runWithInstall(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+
+    const refused = await run(['profile', 'activate', 'backend', '--target', 'copilot', '-o', 'json']);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout).toContain('is owned by bundle other-bundle');
+
+    const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
+
+    expect(forced.exitCode, forced.stdout).toBe(0);
+    expect((JSON.parse(forced.stdout) as { warnings?: string[] }).warnings)
+      .toContain(`overwrote ${prompt} (was owned by other-bundle)`);
+    const record = await readInstallRecord(userRecordPath(workspaceEnv(workspace)));
+    expect(record.bundles['other-bundle'].tools['copilot-cli'].files).toEqual([]);
+    expect(record.bundles['local-foo'].tools['copilot-cli'].files.map((file) => file.path)).toEqual(['target/prompts/hello.prompt.md']);
+  });
+
   it.skipIf(process.platform === 'win32')('activates a profile with the bundle\'s executable bits (#577)', async () => {
     const script = path.join(bundleDir, 'skills', 'demo', 'scripts', 'run.sh');
     await mkdir(path.dirname(script), { recursive: true });

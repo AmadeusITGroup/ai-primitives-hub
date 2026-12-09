@@ -4,6 +4,7 @@ import {
   it,
 } from 'vitest';
 import {
+  assessInstallDestinations,
   classifyInstallDestination,
 } from '../../../src/domain/install/write-conflict';
 
@@ -31,14 +32,17 @@ describe('classifyInstallDestination', () => {
     expect(classifyInstallDestination({ ...input, force: true })).toBeUndefined();
   });
 
-  it('never allows force to take a path owned by another bundle', () => {
-    expect(classifyInstallDestination({
+  it('requires force and takeOverOwned to take a path owned by another bundle', () => {
+    const input = {
       path: destination,
       bundleId: 'current',
-      force: true,
       exists: true,
       owners: [{ path: destination, bundleId: 'other', checksum: 'abc' }]
-    })).toMatchObject({ reason: 'owned-by-another-bundle', ownerBundleId: 'other' });
+    };
+
+    expect(classifyInstallDestination(input)).toMatchObject({ reason: 'owned-by-another-bundle', ownerBundleId: 'other' });
+    expect(classifyInstallDestination({ ...input, force: true })).toMatchObject({ reason: 'owned-by-another-bundle' });
+    expect(classifyInstallDestination({ ...input, force: true, takeOverOwned: true })).toBeUndefined();
   });
 
   it('allows replacing an unchanged file owned by the same bundle', () => {
@@ -51,15 +55,17 @@ describe('classifyInstallDestination', () => {
     })).toBeUndefined();
   });
 
-  it('does not let force overwrite a locally modified managed file', () => {
-    expect(classifyInstallDestination({
+  it('requires force to overwrite a locally modified managed file', () => {
+    const input = {
       path: destination,
       bundleId: 'current',
-      force: true,
       exists: true,
       observedChecksum: 'changed',
       owners: [{ path: destination, bundleId: 'current', checksum: 'abc' }]
-    })).toMatchObject({ reason: 'modified-managed-file' });
+    };
+
+    expect(classifyInstallDestination(input)).toMatchObject({ reason: 'modified-managed-file' });
+    expect(classifyInstallDestination({ ...input, force: true })).toBeUndefined();
   });
 
   it('allows an unchanged file relinquished earlier in the same update run', () => {
@@ -82,5 +88,28 @@ describe('classifyInstallDestination', () => {
       owners: [],
       releasedOwners: [{ path: destination, bundleId: 'previous', checksum: 'abc' }]
     })).toMatchObject({ reason: 'modified-managed-file', ownerBundleId: 'previous' });
+  });
+});
+
+describe('assessInstallDestinations', () => {
+  const conflicts = [
+    { path: '/target/a.md', reason: 'unrecorded-file' as const },
+    { path: '/target/b.md', reason: 'owned-by-another-bundle' as const, ownerBundleId: 'other' },
+    { path: '/target/c.md', reason: 'modified-managed-file' as const, ownerBundleId: 'current' }
+  ];
+
+  it('keeps every conflict without force', () => {
+    expect(assessInstallDestinations(conflicts, { takeOverOwned: true })).toEqual({ conflicts, overwritten: [] });
+  });
+
+  it('overwrites every conflict reason with force when the install takes over owned files', () => {
+    expect(assessInstallDestinations(conflicts, { force: true, takeOverOwned: true })).toEqual({ conflicts: [], overwritten: conflicts });
+  });
+
+  it('keeps files another bundle owns when the install cannot take them over', () => {
+    expect(assessInstallDestinations(conflicts, { force: true })).toEqual({
+      conflicts: [conflicts[1]],
+      overwritten: [conflicts[0], conflicts[2]]
+    });
   });
 });

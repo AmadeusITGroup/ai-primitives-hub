@@ -27,6 +27,7 @@ import type {
   ExtractedFile,
   ExtractedFiles,
   FileStat,
+  InstallDestinationAssessment,
   InstallDestinationConflict,
   InstallDestinationWritePolicy,
   LayoutConfigLoader,
@@ -41,6 +42,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   applyFileMode,
+  assessInstallDestinations,
   checksumBytes,
   classifyInstallDestination,
   decodeUtf8Strict,
@@ -257,14 +259,14 @@ export class FileTreeTargetWriter implements TargetWriter {
     }
 
     const baseDir = this.resolveBaseDir(layout);
-    const conflicts = await this.findConflicts(
+    const assessment = await this.findConflicts(
       writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes)),
       conflictPolicy,
       alreadyWrittenPaths
     );
     return conflictPolicy === undefined
       ? { writable, skipped }
-      : { writable, skipped, conflicts };
+      : { writable, skipped, ...planConflicts(assessment) };
   }
 
   /**
@@ -337,7 +339,13 @@ export class FileTreeTargetWriter implements TargetWriter {
         : [...written, pendingWritePath];
       return rollbackAfterFailure(cause, () => this.rollback(target, rollbackPaths, [...snapshots.values()]));
     }
-    return { written, skipped, writtenBundlePaths, rollbackSnapshots: [...snapshots.values()] };
+    return {
+      written,
+      skipped,
+      writtenBundlePaths,
+      rollbackSnapshots: [...snapshots.values()],
+      ...(plan.overwritten === undefined ? {} : { overwritten: plan.overwritten })
+    };
   }
 
   /**
@@ -500,7 +508,8 @@ export class FileTreeTargetWriter implements TargetWriter {
       skipped,
       writtenBundlePaths,
       installedPaths,
-      rollbackSnapshots: [...snapshots.values()]
+      rollbackSnapshots: [...snapshots.values()],
+      ...(plan.overwritten === undefined ? {} : { overwritten: plan.overwritten })
     };
   }
 
@@ -540,10 +549,10 @@ export class FileTreeTargetWriter implements TargetWriter {
       writable.push(...placement.sources.map((source) => source.bundlePath));
       outputPaths.push(...placement.sources.map(({ tail }) => path.join(baseDir, placement.outDir, tail)));
     }
-    const conflicts = await this.findConflicts(outputPaths, conflictPolicy);
+    const assessment = await this.findConflicts(outputPaths, conflictPolicy);
     return conflictPolicy === undefined
       ? { writable, skipped }
-      : { writable, skipped, conflicts };
+      : { writable, skipped, ...planConflicts(assessment) };
   }
 
   private routedOutputPath(
@@ -562,9 +571,9 @@ export class FileTreeTargetWriter implements TargetWriter {
     outputPaths: readonly string[],
     conflictPolicy?: InstallDestinationWritePolicy,
     alreadyWrittenPaths: readonly string[] = []
-  ): Promise<InstallDestinationConflict[]> {
+  ): Promise<InstallDestinationAssessment> {
     if (conflictPolicy === undefined) {
-      return [];
+      return { conflicts: [], overwritten: [] };
     }
 
     const conflicts: InstallDestinationConflict[] = [];
@@ -589,7 +598,6 @@ export class FileTreeTargetWriter implements TargetWriter {
         path: outputPath,
         bundleId: conflictPolicy.bundleId,
         bundleIdentity: conflictPolicy.bundleIdentity,
-        force: conflictPolicy.force,
         exists,
         observedChecksum,
         owners: conflictPolicy.owners,
@@ -599,7 +607,7 @@ export class FileTreeTargetWriter implements TargetWriter {
         conflicts.push(conflict);
       }
     }
-    return conflicts;
+    return assessInstallDestinations(conflicts, conflictPolicy);
   }
 
   private async captureSnapshot(
@@ -858,3 +866,12 @@ const resolveInstalledPath = (baseDir: string, installedPath: string): string =>
 
 const copilotTypeToPrimitiveKind = (type: CopilotFileType): PrimitiveKind =>
   type === 'instructions' ? 'instruction' : (type === 'chatmode' ? 'chat-mode' : type);
+
+/**
+ * Plan fields for a conflict assessment; `overwritten` only when `force` replaced something.
+ * @param assessment Conflicts found for the write.
+ */
+const planConflicts = (assessment: InstallDestinationAssessment): Pick<TargetWritePlan, 'conflicts' | 'overwritten'> =>
+  (assessment.overwritten.length === 0
+    ? { conflicts: assessment.conflicts }
+    : { conflicts: assessment.conflicts, overwritten: assessment.overwritten });

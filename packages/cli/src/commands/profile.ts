@@ -60,6 +60,7 @@ import {
   type HttpClient,
   type HubProfile,
   type HubProfileBundle,
+  type InstallDestinationConflict,
   isRecordError,
   type ProfileActivationState,
   type ProfileBundleSyncResult,
@@ -94,6 +95,7 @@ import {
   lockfilePathForTarget,
   Option,
   type OutputFormat,
+  overwriteWarnings,
   type PreparedRepositoryRecord,
   prepareRecordForTarget,
   prepareRecordSelection,
@@ -106,6 +108,7 @@ import {
   renderRecordLine,
   requireActiveHubOrFail,
   resolveEffectiveTarget,
+  takingOverOwnedFiles,
   toCommandRecordError,
   unrecordedDestinationWritePolicy,
   usesInstallRecord,
@@ -433,6 +436,8 @@ type ActivateBundleOutcome =
     hub?: RecordHubInput;
     bundle: InstalledBundleContent;
     mcp: BundleMcpServers;
+    /** Conflicting files the write replaced (`--force`). */
+    overwritten?: InstallDestinationConflict[];
   }
   | { ok: false; reason: string };
 
@@ -510,9 +515,9 @@ async function activateBundleForTarget(
     await checkRepositoryInstallMcp(record, { bundleId: bundleRef.id, version: manifest.version, tool: target.type, mcp });
     const conflictPolicy = record === undefined
       ? unrecordedDestinationWritePolicy(bundleRef.id, manifest.version, force)
-      : await installDestinationWritePolicy(
+      : takingOverOwnedFiles(await installDestinationWritePolicy(
         record.service, record.locations, bundleRef.id, manifest.version, force
-      );
+      ));
     const { installableFiles: targetFiles, result } = await writeBundleSafely(
       writer,
       target,
@@ -539,7 +544,8 @@ async function activateBundleForTarget(
       source,
       ...(hub === undefined ? {} : { hub }),
       bundle: { name: manifest.id, files },
-      mcp
+      mcp,
+      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten })
     };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
@@ -1047,6 +1053,7 @@ async function installProfileBundles(
       );
       if (lock !== undefined) {
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
+        report.warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined) {
         const recorded = await recordRepositoryInstall(record, {
           bundleId: bundleRef.id,
@@ -1056,7 +1063,8 @@ async function installProfileBundles(
           ...(outcome.hub === undefined ? {} : { hub: outcome.hub }),
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
-          mcp: outcome.mcp
+          mcp: outcome.mcp,
+          overwritten: outcome.overwritten
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
@@ -1153,7 +1161,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit activation
-        --force                  Allow overwriting unrecorded destination files
+        --force                  Replace conflicting files, even ones another bundle owns
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1515,6 +1523,7 @@ async function runProfileInstall(
           superseded.push({ previous: previousFiles, next: outcome.entry.files });
         }
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
+        warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined && status !== 'unchanged') {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files.
         if (status === 'new') {
@@ -1529,7 +1538,8 @@ async function runProfileInstall(
           ...(outcome.hub === undefined ? {} : { hub: outcome.hub }),
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
-          mcp: outcome.mcp
+          mcp: outcome.mcp,
+          overwritten: outcome.overwritten
         });
         if (!records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
@@ -1602,7 +1612,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit the install
-        --force                  Allow overwriting unrecorded destination files
+        --force                  Replace conflicting files, even ones another bundle owns
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 

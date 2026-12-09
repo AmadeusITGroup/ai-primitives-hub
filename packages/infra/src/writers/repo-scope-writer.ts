@@ -18,6 +18,7 @@ import type {
   ExtractedFile,
   ExtractedFiles,
   FileSystem,
+  InstallDestinationAssessment,
   InstallDestinationConflict,
   InstallDestinationWritePolicy,
   PrimitiveKind,
@@ -30,6 +31,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   applyFileMode,
+  assessInstallDestinations,
   categoryOf,
   checksumBytes,
   classifyInstallDestination,
@@ -101,6 +103,8 @@ interface WriteResult {
   /** Bundle path → installed path relative to `.github/`, using `/`. */
   installedPaths: Record<string, string>;
   rollbackSnapshots: TargetWriteSnapshot[];
+  /** Conflicting destinations replaced because the policy set `force`. */
+  overwritten?: InstallDestinationConflict[];
 }
 
 /**
@@ -385,9 +389,9 @@ export class RepositoryScopeWriter {
   private async findConflicts(
     targetPaths: readonly string[],
     conflictPolicy?: InstallDestinationWritePolicy
-  ): Promise<InstallDestinationConflict[]> {
+  ): Promise<InstallDestinationAssessment> {
     if (conflictPolicy === undefined) {
-      return [];
+      return { conflicts: [], overwritten: [] };
     }
     const conflicts: InstallDestinationConflict[] = [];
     for (const targetPath of new Set(targetPaths)) {
@@ -407,7 +411,6 @@ export class RepositoryScopeWriter {
         path: targetPath,
         bundleId: conflictPolicy.bundleId,
         bundleIdentity: conflictPolicy.bundleIdentity,
-        force: conflictPolicy.force,
         exists,
         observedChecksum,
         owners: conflictPolicy.owners,
@@ -417,7 +420,7 @@ export class RepositoryScopeWriter {
         conflicts.push(conflict);
       }
     }
-    return conflicts;
+    return assessInstallDestinations(conflicts, conflictPolicy);
   }
 
   /**
@@ -557,10 +560,13 @@ export class RepositoryScopeWriter {
       }
     }
 
-    const conflicts = await this.findConflicts(targetPaths, conflictPolicy);
-    return conflictPolicy === undefined
-      ? { writable, skipped }
-      : { writable, skipped, conflicts };
+    const { conflicts, overwritten } = await this.findConflicts(targetPaths, conflictPolicy);
+    if (conflictPolicy === undefined) {
+      return { writable, skipped };
+    }
+    return overwritten.length === 0
+      ? { writable, skipped, conflicts }
+      : { writable, skipped, conflicts, overwritten };
   }
 
   /**
@@ -650,7 +656,8 @@ export class RepositoryScopeWriter {
       skillDirs: directories,
       writtenBundlePaths,
       installedPaths,
-      rollbackSnapshots: [...snapshots.values()]
+      rollbackSnapshots: [...snapshots.values()],
+      ...(plan.overwritten === undefined ? {} : { overwritten: plan.overwritten })
     };
   }
 
@@ -843,7 +850,8 @@ export class RepositoryScopeWriterAdapter implements TargetWriter {
       skipped: result.skipped,
       writtenBundlePaths: result.writtenBundlePaths,
       installedPaths: result.installedPaths,
-      rollbackSnapshots: result.rollbackSnapshots
+      rollbackSnapshots: result.rollbackSnapshots,
+      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten })
     };
   }
 

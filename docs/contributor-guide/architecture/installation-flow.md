@@ -329,6 +329,12 @@ Text version: the entry moves to the other file unchanged, the git-exclude lines
 
 A bundle and tool in both repository files, or an unreadable record, is reported once in the extension's listing. Commands that change a record stop with a `RECORD.*` error and write nothing.
 
+### Destination Ownership
+
+Before the CLI writes a bundle, the writer checks each destination against the records at that level (`classifyInstallDestination` in `core`). A destination is a conflict when it exists but is not recorded, when another bundle's entry lists it, or when the bundle's own recorded checksum no longer matches. Without `--force` any conflict stops the install and nothing is written.
+
+With `--force`, the writer replaces every conflict and returns it in `TargetWriteResult.overwritten`. The install passes the paths another bundle listed to `recordInstall` as `takeOverPaths`, which removes them from that bundle's entries in the same save, so its uninstall keeps the files. Flows that do not write the install record (legacy lockfile replay and update) do not set `takeOverOwned` on the write policy, so they never replace another bundle's file.
+
 ## Repository Activation
 
 When a workspace with an install record (or an older `prompt-registry` lockfile) is opened, `RepositoryActivationService` checks for sources and hubs the records name but the user has not configured. This detection is **deferred until first-run setup is complete** to avoid confusing users with source configuration prompts before they've configured the extension.

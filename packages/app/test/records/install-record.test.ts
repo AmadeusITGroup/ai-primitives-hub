@@ -296,6 +296,45 @@ describe('repository install record', () => {
     expect(toolsIn(committed)).toEqual(['kiro']);
   });
 
+  describe('takeOverPaths (install --force over another bundle\'s file, #758)', () => {
+    const filesIn = (location: RecordLocation, bundleId: string, tool: string): string[] =>
+      read(location).bundles[bundleId].tools[tool].files.map((file) => file.path);
+
+    it('moves the paths to the installed bundle, so uninstalling the previous owner keeps them', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/people.agent.md'], { bundleId: 'team-a' });
+
+      await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/owner.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      expect(filesIn(committed, 'team-a', 'vscode')).toEqual(['.github/agents/people.agent.md']);
+      expect(filesIn(committed, 'team-b', 'vscode').toSorted()).toEqual(['.github/agents/owner.agent.md', '.github/agents/shared.agent.md']);
+      const change = await service.recordUninstall({ location: committed, bundleId: 'team-a', tool: 'vscode' });
+      expect(change.deletedFiles).toEqual(['.github/agents/people.agent.md']);
+    });
+
+    it('releases a path the previous owner records in the other repository file', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a', location: localOnly });
+
+      await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      expect(filesIn(localOnly, 'team-a', 'vscode')).toEqual([]);
+      expect(filesIn(committed, 'team-b', 'vscode')).toEqual(['.github/agents/shared.agent.md']);
+    });
+
+    it('leaves the installed bundle\'s other tools listing the path', async () => {
+      await install('kiro', ['docs/shared.md']);
+
+      await install('vscode', ['docs/shared.md'], { takeOverPaths: [path.join(root, 'docs', 'shared.md')] });
+
+      expect(filesIn(committed, BUNDLE, 'kiro')).toEqual(['docs/shared.md']);
+    });
+  });
+
   it('keeps both entries when two installs at one root are recorded at the same time', async () => {
     await Promise.all([
       install('vscode', ['.github/prompts/a.prompt.md']),

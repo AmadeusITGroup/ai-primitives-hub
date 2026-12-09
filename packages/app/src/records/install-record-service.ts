@@ -155,6 +155,12 @@ export interface RecordInstallInput {
    * all (default), the accepted ones, or none. Pass `false` when re-recording a sibling, so the sync never loops.
    */
   syncSiblings?: boolean | ((tool: string) => boolean);
+  /**
+   * Absolute paths this install overwrote although another bundle recorded
+   * them (`install --force`). They are removed from that bundle's entries, so
+   * its uninstall or update leaves the files to this bundle.
+   */
+  takeOverPaths?: readonly string[];
 }
 
 /** One sibling entry found by the shared-folder sync. */
@@ -786,6 +792,34 @@ export class InstallRecordService {
     return [...files.values()];
   }
 
+  /**
+   * Remove paths from every entry of another bundle, so they belong to the bundle being installed.
+   * @param record - Record file to change.
+   * @param bundleId - Key of the bundle being installed.
+   * @param identity - Its identity; entries of the same identity are its own.
+   * @param paths - Record-relative paths to release.
+   * @returns Whether an entry changed.
+   */
+  private releasePaths(record: InstallRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): boolean {
+    let changed = false;
+    if (paths.size === 0) {
+      return changed;
+    }
+    for (const [key, bundle] of Object.entries(record.bundles)) {
+      for (const entry of Object.values(bundle.tools)) {
+        if (key === bundleId || recordIdentityOf(key, entry.version) === identity) {
+          continue;
+        }
+        const kept = entry.files.filter((file) => !paths.has(file.path));
+        if (kept.length !== entry.files.length) {
+          entry.files = kept;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
   // Also removes the bundle when no tool is left.
   private removeEntry(record: InstallRecord, bundleId: string, tool: string): ToolEntry | undefined {
     const bundle = Object.hasOwn(record.bundles, bundleId) ? record.bundles[bundleId] : undefined;
@@ -1040,6 +1074,9 @@ export class InstallRecordService {
     const written = await this.toRecordedFiles(location.root, input.writtenPaths, input.workspaceRoot, bundleIndex);
 
     const identity = recordIdentityOf(bundleId, input.version);
+    const takenOver = new Set(await Promise.all((input.takeOverPaths ?? []).map((taken) => this.toRelative(location.root, taken))));
+    this.releasePaths(target.record, bundleId, identity, takenOver);
+    const releasedOther = other !== undefined && this.releasePaths(other.record, bundleId, identity, takenOver);
     const previous = this.removeSameIdentity(target.record, bundleId, identity, tool);
     const moved = other === undefined ? [] : this.removeSameIdentity(other.record, bundleId, identity, tool);
     previous.push(...moved);
@@ -1108,7 +1145,7 @@ export class InstallRecordService {
     this.clearUnknown(target.record, bundleId, identity);
 
     const warnings = [...(await this.save(location, target.record)).warnings];
-    if (other !== undefined && (moved.length > 0 || clearedOther || sync.changed.has(other))) {
+    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther || sync.changed.has(other))) {
       try {
         warnings.push(...(await this.saveOther(other)));
       } catch (cause) {

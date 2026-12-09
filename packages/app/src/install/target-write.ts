@@ -93,6 +93,15 @@ const formatConflict = (conflict: InstallDestinationConflict): string => {
   }
 };
 
+/**
+ * The `overwritten` field of two writer results written as one, left out when neither replaced anything.
+ * @param results Results of the manifest-item write and the path-routed write.
+ */
+export const mergedOverwritten = (...results: readonly TargetWriteResult[]): Pick<TargetWriteResult, 'overwritten'> => {
+  const overwritten = results.flatMap((result) => result.overwritten ?? []);
+  return overwritten.length === 0 ? {} : { overwritten };
+};
+
 const assertNoDestinationConflicts = (plan: TargetWritePlan): void => {
   const conflicts = plan.conflicts;
   if (conflicts !== undefined && conflicts.length > 0) {
@@ -280,7 +289,8 @@ export async function writeBundleSafely(
     skipped: [...itemResult.skipped, ...restResult.skipped],
     writtenBundlePaths: [...(itemResult.writtenBundlePaths ?? []), ...(restResult.writtenBundlePaths ?? [])],
     installedPaths: itemResult.installedPaths ?? {},
-    rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])]
+    rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])],
+    ...mergedOverwritten(itemResult, restResult)
   };
   if (result.skipped.length > 0) {
     return rollbackAfterFailure(
