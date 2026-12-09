@@ -35,6 +35,7 @@ import {
   githubRepoSlugForSource,
   type HubConfigStore,
   type HubManager,
+  type InstallRecordService,
   type Lockfile,
   type LockfileBundleEntry,
   type LockfileSourceEntry,
@@ -45,6 +46,7 @@ import {
   type RecordHubInput,
   recordIdentityOf,
   type RecordSourceInput,
+  type ReleasedRecordFile,
   removeBundleEntry,
   removeSupersededFiles,
   resolveUserConfigPaths,
@@ -60,6 +62,7 @@ import {
   type HttpClient,
   type HubProfile,
   type HubProfileBundle,
+  type InstallDestinationConflict,
   isRecordError,
   type ProfileActivationState,
   type ProfileBundleSyncResult,
@@ -86,6 +89,7 @@ import {
   type Context,
   createHttpClientAndTokens,
   createHubManager,
+  DESTINATION_CONFLICT_HINT,
   failWith,
   formatOutput,
   installDestinationWritePolicy,
@@ -94,6 +98,7 @@ import {
   lockfilePathForTarget,
   Option,
   type OutputFormat,
+  overwriteWarnings,
   type PreparedRepositoryRecord,
   prepareRecordForTarget,
   prepareRecordSelection,
@@ -106,6 +111,7 @@ import {
   renderRecordLine,
   requireActiveHubOrFail,
   resolveEffectiveTarget,
+  takingOverOwnedFiles,
   toCommandRecordError,
   unrecordedDestinationWritePolicy,
   usesInstallRecord,
@@ -433,8 +439,35 @@ type ActivateBundleOutcome =
     hub?: RecordHubInput;
     bundle: InstalledBundleContent;
     mcp: BundleMcpServers;
+    /** Conflicting files the write replaced (`--force`). */
+    overwritten?: InstallDestinationConflict[];
   }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; conflicts?: InstallDestinationConflict[] };
+
+/**
+ * One bundle that failed to install on one target.
+ * `conflicts` lists the existing destinations that refused the write, when that was the cause.
+ */
+interface ProfileBundleFailure {
+  bundleId: string;
+  target: string;
+  reason: string;
+  conflicts?: InstallDestinationConflict[];
+}
+
+/**
+ * The destinations behind a `BUNDLE.DESTINATION_CONFLICT` error, from
+ * either the writers' or `writeBundleSafely`'s conflict error.
+ * @param err Error thrown by the install.
+ * @returns The conflicts, or `undefined` for any other error.
+ */
+function destinationConflictsOf(err: unknown): InstallDestinationConflict[] | undefined {
+  if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'BUNDLE.DESTINATION_CONFLICT') {
+    return undefined;
+  }
+  const conflicts = (err as { conflicts?: unknown }).conflicts;
+  return Array.isArray(conflicts) ? [...conflicts as InstallDestinationConflict[]] : undefined;
+}
 
 /**
  * Fetch, validate, and write one profile bundle into one target,
@@ -510,9 +543,9 @@ async function activateBundleForTarget(
     await checkRepositoryInstallMcp(record, { bundleId: bundleRef.id, version: manifest.version, tool: target.type, mcp });
     const conflictPolicy = record === undefined
       ? unrecordedDestinationWritePolicy(bundleRef.id, manifest.version, force)
-      : await installDestinationWritePolicy(
+      : takingOverOwnedFiles(await installDestinationWritePolicy(
         record.service, record.locations, bundleRef.id, manifest.version, force
-      );
+      ));
     const { installableFiles: targetFiles, result } = await writeBundleSafely(
       writer,
       target,
@@ -539,10 +572,16 @@ async function activateBundleForTarget(
       source,
       ...(hub === undefined ? {} : { hub }),
       bundle: { name: manifest.id, files },
-      mcp
+      mcp,
+      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten })
     };
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    const conflicts = destinationConflictsOf(err);
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+      ...(conflicts === undefined ? {} : { conflicts })
+    };
   }
 }
 
@@ -658,7 +697,7 @@ async function deactivateProfileBundles(ctx: Context, state: ProfileActivationSt
 export interface ProfileActivationResult {
   state: ProfileActivationState;
   written: Record<string, string[]>;
-  failures: { bundleId: string; target: string; reason: string }[];
+  failures: ProfileBundleFailure[];
   /** Install record files written. */
   records: ProfileRecordFile[];
   /** Migration reports of the levels migrated before the first write. */
@@ -769,18 +808,65 @@ function requiredBundleMissingError(
   failures: TargetProfileSyncReport['failures'],
   detail?: string
 ): RegistryError {
-  const reasons = failures
-    .filter((f) => missing.includes(f.bundleId))
-    .map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
+  const relevant = failures.filter((f) => missing.includes(f.bundleId));
+  const suffix = detail === undefined ? '' : `. ${detail}`;
+  const context = { hubId, profileId, missingRequiredBundles: missing };
+  // Destination conflicts of any reason only need `--force`; say so instead of pointing at sources.
+  const onlyConflicts = missing.every((id) => relevant.some((f) => f.bundleId === id))
+    && relevant.every((f) => f.conflicts !== undefined && f.conflicts.length > 0);
+  if (onlyConflicts) {
+    const conflicts = relevant.flatMap((f) => f.conflicts ?? []);
+    const paths = [...new Set(conflicts.map((c) => c.path))].toSorted();
+    const files = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
+    const perBundle = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
+    const unrecorded = conflicts.some((c) => c.reason === 'unrecorded-file')
+      ? ' Files not in the install record were installed by an earlier CLI or extension release, or by hand.'
+      : '';
+    return new RegistryError({
+      code: 'HUB.REQUIRED_BUNDLE_MISSING',
+      message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}. `
+        + `${files(paths.length)} ${paths.length === 1 ? 'is' : 'are'} in the way: ${perBundle.join('; ')}${suffix}`,
+      hint: DESTINATION_CONFLICT_HINT + unrecorded,
+      context: {
+        ...context,
+        conflictingFiles: conflicts
+          .map((c) => ({ path: c.path, reason: c.reason, ...(c.ownerBundleId === undefined ? {} : { owner: c.ownerBundleId }) }))
+          .toSorted((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)))
+      }
+    });
+  }
+  const reasons = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
   return new RegistryError({
     code: 'HUB.REQUIRED_BUNDLE_MISSING',
     message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}`
       + (reasons.length > 0 ? ` (${reasons.join('; ')})` : '')
-      + (detail === undefined ? '' : `. ${detail}`),
+      + suffix,
     hint: 'Fix the install error of each required bundle (source configured, reachable, and authenticated), '
       + 'then re-run the command. Bundles a profile can do without should be marked `required: false` in the hub.',
-    context: { hubId, profileId, missingRequiredBundles: missing }
+    context
   });
+}
+
+/**
+ * The failure entry for a bundle that did not install on a target.
+ * @param bundleId Bundle id.
+ * @param target Target name.
+ * @param outcome Failed install outcome.
+ * @param outcome.reason
+ * @param outcome.conflicts
+ * @returns The failure, with its destination conflicts when there are any.
+ */
+function failureOf(
+  bundleId: string,
+  target: string,
+  outcome: { reason: string; conflicts?: InstallDestinationConflict[] }
+): ProfileBundleFailure {
+  return {
+    bundleId,
+    target,
+    reason: outcome.reason,
+    ...(outcome.conflicts === undefined ? {} : { conflicts: outcome.conflicts })
+  };
 }
 
 /** The stores app's profile lifecycle needs, without a registry sync. */
@@ -817,6 +903,37 @@ async function deactivateTrackedProfile(
 const unknownBundleWarning = (kept: ProfileUnknownBundle): string =>
   `${kept.bundleId} (${kept.target}): kept, its entry in ${kept.lockfile} has tool unknown; `
   + `run \`ai-primitives-hub uninstall ${kept.bundleId}\` to remove the entry (its files are kept)`;
+
+/**
+ * The files taken with `--force` that a rollback put back to their earlier bytes, so they
+ * can go back to their earlier entries. A file that still differs, or that a retained
+ * install still uses, stays with the bundle that records it now.
+ * @param ctx CLI context.
+ * @param released Files taken from other bundles' entries.
+ * @param snapshots State of the files before the run.
+ * @param retained Absolute paths a retained install or update wrote.
+ */
+async function restoredReleases(
+  ctx: Context,
+  released: readonly ReleasedRecordFile[],
+  snapshots: readonly TargetWriteSnapshot[],
+  retained: ReadonlySet<string> = new Set()
+): Promise<ReleasedRecordFile[]> {
+  const kept = new Set([...retained].map((file) => path.resolve(file)));
+  const restored: ReleasedRecordFile[] = [];
+  for (const item of released) {
+    const file = path.resolve(item.location.root, ...item.file.path.split('/'));
+    const before = snapshots.find((snapshot) => path.resolve(snapshot.path) === file)?.bytes;
+    if (before === undefined || before === null || kept.has(file) || !(await ctx.fs.exists(file))) {
+      continue;
+    }
+    const current = await ctx.fs.readFileBytes(file);
+    if (current.length === before.length && current.every((byte, index) => byte === before[index])) {
+      restored.push(item);
+    }
+  }
+  return restored;
+}
 
 /**
  * Best-effort undo of a failed activation: deactivate the profile from
@@ -860,6 +977,13 @@ async function rollbackProfileActivation(
       failures.push(error);
     }
   }
+  for (const { service, files } of report.released) {
+    try {
+      await service.restoreReleased(await restoredReleases(ctx, files, report.rollbackSnapshots));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   if (failures.length > 0) {
     throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
   }
@@ -871,10 +995,12 @@ async function rollbackProfileActivation(
 interface TargetProfileSyncReport {
   written: Record<string, string[]>;
   rollbackSnapshots: TargetWriteSnapshot[];
-  failures: { bundleId: string; target: string; reason: string }[];
+  failures: ProfileBundleFailure[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
+  /** Files `--force` took from other bundles' record entries, given back when the activation rolls back. */
+  released: { service: InstallRecordService; files: ReleasedRecordFile[] }[];
   /** Unexpected error (e.g. a record or lockfile I/O error) that app's lifecycle would otherwise swallow. */
   error?: Error;
 }
@@ -900,7 +1026,7 @@ function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
   const report: TargetProfileSyncReport = {
-    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: []
+    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: [], released: []
   };
   return {
     report,
@@ -1037,7 +1163,7 @@ async function installProfileBundles(
         opts.force
       );
       if (!outcome.ok) {
-        report.failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
+        report.failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
       written.push(...outcome.written);
@@ -1047,6 +1173,7 @@ async function installProfileBundles(
       );
       if (lock !== undefined) {
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
+        report.warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined) {
         const recorded = await recordRepositoryInstall(record, {
           bundleId: bundleRef.id,
@@ -1056,12 +1183,16 @@ async function installProfileBundles(
           ...(outcome.hub === undefined ? {} : { hub: outcome.hub }),
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
-          mcp: outcome.mcp
+          mcp: outcome.mcp,
+          overwritten: outcome.overwritten
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
         }
         report.warnings.push(...recorded.warnings);
+        if (recorded.released !== undefined) {
+          report.released.push({ service: record.service, files: recorded.released });
+        }
       }
       synced.set(bundleRef.id, outcome.entry.version);
     }
@@ -1153,7 +1284,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit activation
-        --force                  Allow overwriting unrecorded destination files
+        --force                  Replace conflicting files, even ones another bundle owns
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1329,6 +1460,8 @@ async function runProfileInstall(
   const originalSnapshots = new Map<string, TargetWriteSnapshot>();
   const retainedFiles = new Set<string>();
   const createdEntries = new Map<string, Map<string, InstallStatus>>();
+  // Files a new bundle took from other bundles' record entries with --force, per target and bundle.
+  const releasedFiles = new Map<string, Map<string, ReleasedRecordFile[]>>();
   const statusRank = { unchanged: 0, updated: 1, new: 2 } as const;
   // Each bundle's install outcome across targets (the strongest change wins).
   const installed = new Map<string, { version: string; status: InstallStatus }>();
@@ -1362,6 +1495,10 @@ async function runProfileInstall(
           const keepPaths = new Map(uninstall.keepPaths);
           keepPaths.set(bundleId, new Set([...(keepPaths.get(bundleId) ?? []), ...restored]));
           await recordRepositoryUninstall({ ...uninstall, keepPaths }, bundleId);
+          // A file taken from another bundle and restored to its earlier bytes is that bundle's again.
+          await uninstall.service.restoreReleased(await restoredReleases(
+            ctx, releasedFiles.get(target.name)?.get(bundleId) ?? [], addedSnapshots.get(target.name)?.get(bundleId) ?? [], retainedFiles
+          ));
         }
       }
       return;
@@ -1499,7 +1636,7 @@ async function runProfileInstall(
         bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record, force
       );
       if (!outcome.ok) {
-        failures.push({ bundleId: bundleRef.id, target: target.name, reason: outcome.reason });
+        failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
@@ -1515,8 +1652,10 @@ async function runProfileInstall(
           superseded.push({ previous: previousFiles, next: outcome.entry.files });
         }
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
-      } else if (record !== undefined && status !== 'unchanged') {
-        // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files.
+        warnings.push(...overwriteWarnings(outcome.overwritten));
+      } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0)) {
+        // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
+        // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
           // Noted before recording, so a failed record still undoes the files.
           noteAddedWrite(target, bundleRef.id, outcome.written, outcome.rollbackSnapshots);
@@ -1529,12 +1668,16 @@ async function runProfileInstall(
           ...(outcome.hub === undefined ? {} : { hub: outcome.hub }),
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
-          mcp: outcome.mcp
+          mcp: outcome.mcp,
+          overwritten: outcome.overwritten
         });
         if (!records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
         }
         warnings.push(...recorded.warnings);
+        if (status === 'new' && recorded.released !== undefined) {
+          releasedFiles.set(target.name, (releasedFiles.get(target.name) ?? new Map<string, ReleasedRecordFile[]>()).set(bundleRef.id, recorded.released));
+        }
       }
       noteInstalled(target, bundleRef.id, outcome.entry.version, status, outcome.written, outcome.rollbackSnapshots);
     }
@@ -1602,7 +1745,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
       Options:
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit the install
-        --force                  Allow overwriting unrecorded destination files
+        --force                  Replace conflicting files, even ones another bundle owns
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 

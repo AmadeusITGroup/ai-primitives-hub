@@ -217,4 +217,20 @@ profiles:
     expect(envelope.data?.bundles).toEqual([{ bundleId: INSTALLABLE, version: '1.8.1' }]);
     expect(envelope.data?.failures).toEqual([]);
   });
+
+  it('reports each file --force replaced in the summary', async () => {
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    await mkdir(path.dirname(prompt), { recursive: true });
+    await writeFile(prompt, '# Personal prompt\n');
+    selectAndConfirm([INSTALLABLE]);
+
+    const result = await run(['install', '--source', 'sample-hub', '--interactive', '--target', 'copilot', '--force', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    const envelope = JSON.parse(result.stdout) as Envelope & { warnings?: string[]; data: { overwritten?: unknown[] } };
+    expect(envelope.status).toBe('warning');
+    expect(envelope.warnings).toContain(`overwrote ${prompt} (not in the install record)`);
+    expect(envelope.data.overwritten).toEqual([{ path: prompt, reason: 'unrecorded-file' }]);
+    await expect(readFile(prompt, 'utf8')).resolves.toContain('Hello Prompt');
+  });
 });

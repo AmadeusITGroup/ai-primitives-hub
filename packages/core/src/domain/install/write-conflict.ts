@@ -29,8 +29,17 @@ export interface InstallDestinationWritePolicy {
   bundleId: string;
   /** Logical identity of the bundle being installed, when known. */
   bundleIdentity?: string;
-  /** Explicitly allow replacing unrecorded files. Never bypasses recorded ownership. */
+  /**
+   * Replace an unrecorded file or a managed file modified locally (`--force`).
+   * A file another bundle records needs {@link takeOverOwned} as well.
+   */
   force?: boolean;
+  /**
+   * With `force`, also replace files another bundle records. Set only by an
+   * install that moves those files to its own record entry; otherwise they
+   * stay conflicts.
+   */
+  takeOverOwned?: boolean;
   /** Files currently owned by installed bundles at this target level. */
   owners: readonly InstallDestinationOwner[];
   /** Files relinquished by an earlier update in this same record transaction. */
@@ -50,14 +59,16 @@ export class InstallDestinationConflictError extends Error {
 /**
  * Classify an existing install destination.
  *
- * A path owned by a different bundle is never available to take over. A
+ * A path owned by a different bundle is not available to take over. A
  * bundle may replace its own file only while the recorded bytes still match.
- * An unrecorded file requires an explicit force opt-in.
+ * An unrecorded file is not replaced either. `force` allows the last two, and
+ * with `takeOverOwned` the first one too (see {@link assessInstallDestinations}).
  * @param input Destination state and policy.
  * @param input.path
  * @param input.bundleId
  * @param input.bundleIdentity
  * @param input.force
+ * @param input.takeOverOwned
  * @param input.exists
  * @param input.observedChecksum
  * @param input.owners
@@ -69,11 +80,19 @@ export const classifyInstallDestination = (input: {
   bundleId: string;
   bundleIdentity?: string;
   force?: boolean;
+  takeOverOwned?: boolean;
   exists: boolean;
   observedChecksum?: string;
   owners: readonly InstallDestinationOwner[];
   releasedOwners?: readonly InstallDestinationOwner[];
 }): InstallDestinationConflict | undefined => {
+  const conflict = destinationConflict(input);
+  return conflict === undefined || assessInstallDestinations([conflict], input).overwritten.length > 0
+    ? undefined
+    : conflict;
+};
+
+const destinationConflict = (input: Parameters<typeof classifyInstallDestination>[0]): InstallDestinationConflict | undefined => {
   const owners = input.owners.filter((owner) => owner.path === input.path);
   const isSameBundle = (owner: InstallDestinationOwner): boolean =>
     owner.bundleId === input.bundleId
@@ -113,7 +132,31 @@ export const classifyInstallDestination = (input: {
       : { path: input.path, reason: 'modified-managed-file', ownerBundleId: releasedOwners[0].bundleId };
   }
 
-  return input.force === true
-    ? undefined
-    : { path: input.path, reason: 'unrecorded-file' };
+  return { path: input.path, reason: 'unrecorded-file' };
+};
+
+/** Destination conflicts split by whether the write policy lets the install replace them. */
+export interface InstallDestinationAssessment {
+  /** Conflicts that stop the write. */
+  conflicts: InstallDestinationConflict[];
+  /** Conflicts `force` overrides: the install replaces these destinations. */
+  overwritten: InstallDestinationConflict[];
+}
+
+/**
+ * Split the conflicts found for a write by the policy's `force` opt-in.
+ * @param conflicts Conflicts from {@link classifyInstallDestination} without `force`.
+ * @param policy The write policy's `force` and `takeOverOwned`.
+ * @returns The conflicts that stop the write, and those the install overwrites.
+ */
+export const assessInstallDestinations = (
+  conflicts: readonly InstallDestinationConflict[],
+  policy: Pick<InstallDestinationWritePolicy, 'force' | 'takeOverOwned'>
+): InstallDestinationAssessment => {
+  const replaces = (conflict: InstallDestinationConflict): boolean => policy.force === true
+    && (conflict.reason !== 'owned-by-another-bundle' || policy.takeOverOwned === true);
+  return {
+    conflicts: conflicts.filter((conflict) => !replaces(conflict)),
+    overwritten: conflicts.filter((conflict) => replaces(conflict))
+  };
 };

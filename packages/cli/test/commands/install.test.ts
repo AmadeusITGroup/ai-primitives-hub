@@ -110,7 +110,8 @@ const COMMAND_CLASSES = [
 interface JsonEnvelope<T> {
   status: string;
   data: T;
-  errors?: { code: string; context?: Record<string, unknown> }[];
+  errors?: { code: string; hint?: string; context?: Record<string, unknown> }[];
+  warnings?: string[];
 }
 
 describe('install command (local --from mode)', () => {
@@ -1352,7 +1353,23 @@ agents:
       expect((await readRecord(workspace)).bundles['local-foo'].tools.vscode.files).toHaveLength(1);
     });
 
-    it('does not let --force take a prompt owned by another bundle', async () => {
+    it('points to --force when a prompt is owned by another bundle', async () => {
+      const first = await installTo('repo-vscode');
+      expect(first.exitCode, first.stdout).toBe(0);
+      const otherBundleDir = path.join(workspace, 'other-bundle');
+      await writeReleaseArchive(otherBundleDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+
+      const result = await run(['install', 'other-bundle', '--from', otherBundleDir, '--target', 'repo-vscode', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      const [error] = parseJson<unknown>(result.stdout).errors ?? [];
+      expect(error).toMatchObject({ code: 'BUNDLE.DESTINATION_CONFLICT' });
+      expect(error.hint).toContain('Re-run with `--force`');
+      expect(Object.keys((await readRecord(workspace)).bundles).toSorted()).toEqual(['local-foo']);
+    });
+
+    it('lets --force take a prompt owned by another bundle and moves it to the installed bundle (#758)', async () => {
+      const runAll = makeRun(() => workspace, [...COMMAND_CLASSES, UninstallCommand]);
       const first = await installTo('repo-vscode');
       expect(first.exitCode, first.stdout).toBe(0);
       const otherBundleDir = path.join(workspace, 'other-bundle');
@@ -1362,10 +1379,56 @@ agents:
         'install', 'other-bundle', '--from', otherBundleDir, '--target', 'repo-vscode', '--force', '-o', 'json'
       ]);
 
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('BUNDLE.DESTINATION_CONFLICT');
+      expect(result.exitCode, result.stdout).toBe(0);
+      const envelope = parseJson<{ overwritten?: unknown[] }>(result.stdout);
+      expect(envelope.status).toBe('warning');
+      expect(envelope.data.overwritten).toEqual([
+        { path: vscodePrompt(), reason: 'owned-by-another-bundle', previousOwner: 'local-foo' }
+      ]);
+      expect(envelope.warnings).toContain(`overwrote ${vscodePrompt()} (was owned by local-foo)`);
+      const filesOf = async (bundleId: string): Promise<string[]> =>
+        Object.values((await readRecord(workspace)).bundles[bundleId].tools).flatMap((entry) => entry.files.map((file) => file.path));
+      expect(await filesOf('local-foo')).not.toContain('.github/prompts/hello.prompt.md');
+      expect(await filesOf('other-bundle')).toContain('.github/prompts/hello.prompt.md');
+
+      const uninstall = await runAll(['uninstall', '--bundle', 'local-foo', '--target', 'repo-vscode', '-o', 'json']);
+
+      expect(uninstall.exitCode, uninstall.stdout).toBe(0);
       expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
-      expect(Object.keys((await readRecord(workspace)).bundles).toSorted()).toEqual(['local-foo']);
+    });
+
+    it('lets --force replace a managed prompt modified locally', async () => {
+      const first = await installTo('repo-vscode');
+      expect(first.exitCode, first.stdout).toBe(0);
+      await writeFile(vscodePrompt(), '# Locally changed prompt\n');
+
+      const result = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--force', '-o', 'json']);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(parseJson<{ overwritten?: unknown[] }>(result.stdout).data.overwritten).toEqual([
+        { path: vscodePrompt(), reason: 'modified-managed-file', previousOwner: 'local-foo' }
+      ]);
+      expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
+    });
+
+    it('points a replay of a migrated older lockfile to installing the bundle again (#756)', async () => {
+      const oldPath = path.join(workspace, 'prompt-registry.lock.json');
+      await writeOldLockfile(oldPath, { 'local-foo': { version: '1.0.0', files: ['prompts/hello.prompt.md'] } },
+        { 'old-src': { type: 'local', url: bundleDir } });
+      await mkdir(path.dirname(vscodePrompt()), { recursive: true });
+      await writeFile(vscodePrompt(), '# Installed by an earlier release\n');
+
+      const replay = await run(['install', '--lockfile', oldPath, '--target', 'repo-vscode', '-o', 'json']);
+
+      expect(replay.exitCode, replay.stdout).toBe(1);
+      const [failure] = parseJson<{ failures: { bundleId: string; hint?: string }[] }>(replay.stdout).data.failures;
+      expect(failure.hint).toContain('prompt-registry.lock.json was moved into the install record');
+      expect(failure.hint).toContain('`install local-foo --force`');
+
+      const reinstall = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--force', '-o', 'json']);
+
+      expect(reinstall.exitCode, reinstall.stdout).toBe(0);
+      expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
     });
 
     it('refuses to replace a managed prompt after local modification', async () => {
@@ -1616,6 +1679,30 @@ agents:
       }
       expect(Object.keys((await readReplayRecord()).bundles['local-foo'].tools).toSorted()).toEqual(['kiro', 'vscode']);
       expect(await exists(path.join(workspace, 'ai-primitives-hub.local.lock.json'))).toBe(false);
+    });
+
+    it('points an entry that fails on an edited file to --force, and --force replaces the file (#756)', async () => {
+      await mkdir(path.dirname(vscodePrompt()), { recursive: true });
+      await writeFile(vscodePrompt(), '# Locally changed prompt\n');
+
+      const refused = await run(['install', '--lockfile', recordPath(), '-o', 'json']);
+
+      expect(refused.exitCode, refused.stdout).toBe(1);
+      expect(parseJson<{ failures: unknown[] }>(refused.stdout).data.failures).toEqual([{
+        bundleId: 'local-foo',
+        tool: 'vscode',
+        reason: expect.stringContaining('was modified after bundle local-foo installed it'),
+        hint: expect.stringContaining('Re-run with `--force`')
+      }]);
+      expect(await readFile(vscodePrompt(), 'utf8')).toBe('# Locally changed prompt\n');
+
+      const forced = await run(['install', '--lockfile', recordPath(), '--force', '-o', 'json']);
+
+      expect(forced.exitCode, forced.stdout).toBe(0);
+      expect(parseJson<unknown>(forced.stdout).warnings).toContain(`overwrote ${vscodePrompt()} (modified after local-foo installed it)`);
+      expect(parseJson<{ overwritten?: unknown[] }>(forced.stdout).data.overwritten)
+        .toEqual([{ path: vscodePrompt(), reason: 'modified-managed-file', previousOwner: 'local-foo' }]);
+      expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
     });
 
     it('skips an entry with no mapped target and one whose local source is outside the repository; nothing processed, exit 1', async () => {

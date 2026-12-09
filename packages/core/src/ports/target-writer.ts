@@ -46,6 +46,12 @@ export interface TargetWriteResult {
    * install. `bytes: null` means the path did not exist before the write.
    */
   rollbackSnapshots?: TargetWriteSnapshot[];
+  /**
+   * Conflicting destinations the write replaced because the policy set
+   * `force`. The installer moves `owned-by-another-bundle` paths to the
+   * bundle being installed and reports each one.
+   */
+  overwritten?: InstallDestinationConflict[];
 }
 
 /** Previous state of one path touched by a target write. */
@@ -71,6 +77,8 @@ export interface TargetWritePlan {
   skipped: string[];
   /** Existing destinations that violate the install ownership policy. */
   conflicts?: InstallDestinationConflict[];
+  /** Conflicting destinations the write replaces because the policy sets `force`. */
+  overwritten?: InstallDestinationConflict[];
 }
 
 /**

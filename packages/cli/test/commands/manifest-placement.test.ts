@@ -334,6 +334,48 @@ prompts:
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
   };
 
+  it('lets --force install a bundle that shares an agent with an installed one, and moves the agent to it (#758)', async () => {
+    expect((await run(['target', 'add', 'kiro-cli', '--type', 'kiro-cli', '-o', 'json'])).exitCode).toBe(0);
+    const writeTeam = async (team: string, own: string): Promise<string> => {
+      const dir = path.join(workspace, team);
+      const files: Record<string, string> = {
+        'deployment-manifest.yml': `id: ${team}\nversion: 1.0.0\nname: ${team}\nprompts:\n`
+          + '  - id: shared-reviewer\n    name: Shared reviewer\n    file: agents/shared-reviewer.agent.md\n    type: agent\n'
+          + `  - id: ${own}\n    name: ${own}\n    file: agents/${own}.agent.md\n    type: agent\n`,
+        'agents/shared-reviewer.agent.md': '# Shared reviewer\n',
+        [`agents/${own}.agent.md`]: `# ${own}\n`
+      };
+      for (const [filePath, content] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(dir, filePath)), { recursive: true });
+        await writeFile(path.join(dir, filePath), content);
+      }
+      return dir;
+    };
+    const teamA = await writeTeam('team-a', 'people');
+    const teamB = await writeTeam('team-b', 'org-owner');
+    const agents = path.join(workspace, '.kiro', 'agents');
+    expect((await run(['install', '--from', teamA, '--target', 'kiro-cli', '-o', 'json'])).exitCode).toBe(0);
+
+    const refused = await run(['install', '--from', teamB, '--target', 'kiro-cli', '-o', 'json']);
+
+    expect(refused.exitCode, refused.stdout).toBe(1);
+    expect(refused.stdout).toContain('is owned by bundle team-a');
+    expect(await listFiles(agents)).toEqual(['people.agent.md', 'shared-reviewer.agent.md']);
+
+    const forced = await run(['install', '--from', teamB, '--target', 'kiro-cli', '--force', '-o', 'json']);
+
+    expect(forced.exitCode, forced.stdout).toBe(0);
+    expect((JSON.parse(forced.stdout) as JsonEnvelope<{ overwritten: unknown[] }>).data.overwritten).toEqual([
+      { path: path.join(agents, 'shared-reviewer.agent.md'), reason: 'owned-by-another-bundle', previousOwner: 'team-a' }
+    ]);
+    expect(await listFiles(agents)).toEqual(['org-owner.agent.md', 'people.agent.md', 'shared-reviewer.agent.md']);
+
+    const removed = await run(['uninstall', '--bundle', 'team-a', '--target', 'kiro-cli', '-o', 'json']);
+
+    expect(removed.exitCode, removed.stdout).toBe(0);
+    expect(await listFiles(agents)).toEqual(['org-owner.agent.md', 'shared-reviewer.agent.md']);
+  });
+
   it('does not let --force legacy lockfile replay overwrite another recorded bundle', async () => {
     await installPromptDestinationOwner();
     const promptsDir = path.join(workspace, 'prompt-bundle');
@@ -350,9 +392,38 @@ prompts:
 
     expect(result.exitCode, result.stdout).toBe(1);
     expect(result.stdout).toContain('owned');
+    // The old lockfile cannot take the file from its owner's record entry, so --force does not apply to it (#756).
+    const [failure] = (JSON.parse(result.stdout) as JsonEnvelope<{ failures: { hint?: string }[] }>).data.failures;
+    expect(failure.hint).toContain('Files owned by prompt-owner are not replaced by a replay of this lockfile, even with `--force`');
+    expect(failure.hint).toContain('uninstall that bundle first');
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
     expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).toBe('# Keep v1\n');
     expect((await readUserLock()).bundles['sample-prompts'].version).toBe('2.0.0');
+  });
+
+  it('points a legacy lockfile replay that fails on an unrecorded file to --force (#756)', async () => {
+    const promptsDir = path.join(workspace, 'prompt-bundle');
+    for (const [filePath, content] of Object.entries(PROMPT_BUNDLE_FILES)) {
+      await mkdir(path.dirname(path.join(promptsDir, filePath)), { recursive: true });
+      await writeFile(path.join(promptsDir, filePath), content);
+    }
+    await seedPathRoutedPrompts({ type: 'local', url: promptsDir }, '2.0.0');
+    const args = ['install', '--lockfile', resolveUserConfigPaths(env()).userLockfile, '--target', 'kiro-ide'];
+
+    const text = await run(args);
+
+    expect(text.exitCode, text.stdout).toBe(1);
+    expect(text.stdout).toContain('already exists and is not recorded');
+    expect(text.stdout).toContain('    hint: Re-run with `--force` to overwrite these files; save any local edits first.');
+
+    const forced = await run([...args, '--force', '-o', 'json']);
+
+    expect(forced.exitCode, forced.stdout).toBe(0);
+    expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).not.toBe('# Keep v1\n');
+    const keep = path.join(kiroDir, 'steering', 'keep.prompt.md');
+    const envelope = JSON.parse(forced.stdout) as { warnings?: string[]; data: { overwritten?: unknown[] } };
+    expect(envelope.warnings).toContain(`overwrote ${keep} (not in the install record)`);
+    expect(envelope.data.overwritten).toContainEqual({ path: keep, reason: 'unrecorded-file' });
   });
 
   it('does not let --force legacy update overwrite another recorded bundle', async () => {
@@ -366,6 +437,7 @@ prompts:
 
     expect(result.exitCode, result.stdout).toBe(1);
     expect(result.stdout).toContain('owned');
+    expect(result.stdout).toContain('hint: Files owned by prompt-owner are not replaced by an update from this lockfile, even with `--force`');
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
     expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).toBe('# Keep v1\n');
     expect((await readUserLock()).bundles['sample-prompts'].version).toBe('1.0.0');
@@ -385,6 +457,11 @@ prompts:
     const updated = await run([...args.slice(0, -2), '--force', ...args.slice(-2)]);
 
     expect(updated.exitCode, updated.stdout).toBe(0);
+    const keep = path.join(kiroDir, 'steering', 'keep.prompt.md');
+    const envelope = JSON.parse(updated.stdout) as { status: string; warnings?: string[]; data: { overwritten?: unknown[] } };
+    expect(envelope.status).toBe('warning');
+    expect(envelope.warnings).toContain(`overwrote ${keep} (not in the install record)`);
+    expect(envelope.data.overwritten).toContainEqual({ path: keep, reason: 'unrecorded-file' });
     expect(await listFiles(kiroDir)).toEqual(['steering/keep.prompt.md', 'steering/x.prompt.md']);
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# X v2\n');
     // A file written to the same place by both versions is kept (overwritten).

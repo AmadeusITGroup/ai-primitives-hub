@@ -40,6 +40,7 @@ import type {
   HttpClient,
   HubSourceSpec,
   Installable,
+  InstallDestinationConflict,
   InstallDestinationOwner,
   InstallDestinationWritePolicy,
   RecordLevel,
@@ -85,6 +86,7 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  destinationConflictHint,
   failWith,
   findProjectLockfile,
   finishRecordRun,
@@ -98,6 +100,9 @@ import {
   migrateDecision,
   Option,
   type OutputFormat,
+  overwriteWarnings,
+  overwrittenOutput,
+  overwrittenOutputWarnings,
   type PreparedRecordSelection,
   prepareOldFileOnly,
   prepareRecordDecision,
@@ -112,6 +117,7 @@ import {
   renderRecordLine,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  takingOverOwnedFiles,
   type TargetOverrides,
   tokensForRecordSource,
   unrecordedDestinationWritePolicy,
@@ -232,7 +238,7 @@ export class UpdateCommand extends BaseUpdateCommand {
         --dry-run               Check for updates without applying
         --interactive           Interactive mode: select which updates to apply
         --no-hub-sync           Skip syncing hub before checking updates
-        --force                 Allow replacing existing files not recorded as installed
+        --force                 Replace conflicting files, even ones another bundle owns
         -o, --output <format>  Output format (text, json, yaml, ndjson)
 
       Examples:
@@ -340,15 +346,24 @@ export class UpdateCommand extends BaseUpdateCommand {
         return renderNoUpdates(ctx, fmt, bundleIds.length, skipped.length, discoveryFailures);
       }
 
-      const { updatedCount, updateResults, failures: updateFailures } = await applyUpdates(
+      const { updatedCount, updateResults, failures: updateFailures, overwritten } = await applyUpdates(
         toInstall, target, scope, commitMode, lockPath, ctx, http, tokens, opts.force === true
       );
       const failures = [...discoveryFailures, ...updateFailures];
 
       formatOutput({
-        ctx, command: 'update', output: fmt, status: failures.length > 0 ? 'warning' : 'ok',
-        data: { lockfile: lockPath, target: target.name, checked: bundleIds.length, updated: updatedCount, skipped: skipped.length, updates: updateResults, failures },
-        warnings: failures,
+        ctx, command: 'update', output: fmt, status: failures.length > 0 || overwritten.length > 0 ? 'warning' : 'ok',
+        data: {
+          lockfile: lockPath,
+          target: target.name,
+          checked: bundleIds.length,
+          updated: updatedCount,
+          skipped: skipped.length,
+          updates: updateResults,
+          failures,
+          ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+        },
+        warnings: [...overwriteWarnings(overwritten), ...failures],
         textRenderer: failures.length > 0
           ? (data) => {
             const lines = data.updates.length > 0
@@ -687,23 +702,26 @@ async function applyUpdates(
   http: HttpClient,
   tokens: TokenProvider,
   force: boolean
-): Promise<{ updatedCount: number; updateResults: UpdateEntry[]; failures: string[] }> {
+): Promise<{ updatedCount: number; updateResults: UpdateEntry[]; failures: string[]; overwritten: InstallDestinationConflict[] }> {
   let updatedCount = 0;
   const updateResults: UpdateEntry[] = [];
   const failures: string[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
 
   for (const candidate of toInstall) {
     try {
-      await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens, force);
+      overwritten.push(...await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens, force));
       updateResults.push({ bundleId: candidate.bundleId, from: candidate.from, to: candidate.to });
       updatedCount++;
     } catch (err) {
-      const failure = `Failed to update ${candidate.bundleId}: ${err instanceof Error ? err.message : String(err)}`;
+      const hint = destinationConflictHint(err, false, 'an update from this lockfile');
+      const failure = `Failed to update ${candidate.bundleId}: ${err instanceof Error ? err.message : String(err)}`
+        + (hint === undefined ? '' : `; hint: ${hint}`);
       failures.push(failure);
     }
   }
 
-  return { updatedCount, updateResults, failures };
+  return { updatedCount, updateResults, failures, overwritten };
 }
 
 async function syncActiveHub(ctx: Context): Promise<void> {
@@ -734,12 +752,12 @@ async function applyUpdate(
   http: HttpClient,
   tokens: TokenProvider,
   force: boolean
-): Promise<void> {
+): Promise<InstallDestinationConflict[]> {
   const { dl, files, manifest } = await downloadCandidate(candidate, http, tokens);
   const isArtifactory = candidate.source.type === 'artifactory';
   const lock = await readLockfile(lockPath, ctx.fs);
   if (lock === null) {
-    return;
+    return [];
   }
   const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
   const prepared = await prepareRecordForTarget(ctx, target);
@@ -778,6 +796,7 @@ async function applyUpdate(
     throw cause;
   }
   await removeSupersededFiles(writer, target, previousFiles, entry.files);
+  return result.overwritten ?? [];
 }
 
 async function downloadCandidate(
@@ -883,6 +902,8 @@ interface OldFileUpdate {
   /** Old-file-only bundles that could not be looked up or are not remote. */
   skipped: number;
   failures: string[];
+  /** Files the update replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
 }
 
 /**
@@ -913,11 +934,12 @@ async function writeForTarget(
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
   conflictPolicy?: InstallDestinationWritePolicy
-): Promise<{ written: string[]; rollback: () => Promise<void> }> {
+): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; rollback: () => Promise<void> }> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
   const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
   return {
     written: [...result.written],
+    ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
     rollback: async () => {
       if (writer.rollback === undefined) {
         throw new Error('target writer does not support rollback after record persistence fails');
@@ -1006,18 +1028,18 @@ async function applyRecordUpdate(
   const record = async (tool: string, location: RecordLocation, target: Target, syncSiblings: false | ((sibling: string) => boolean)) => {
     // An MCP server another writer put in the tool's file refuses the update before any file is written.
     await checkPlannedInstallMcp(prepared.service, { bundleId, tool, location }, target, ctx, manifest.version, mcp);
-    const conflictPolicy = await installDestinationWritePolicy(
+    const conflictPolicy = takingOverOwnedFiles(await installDestinationWritePolicy(
       prepared.service,
       prepared.selection.locations,
       item.bundleId,
       item.entry.version,
       run.force,
       releasedOwners
-    );
+    ));
     const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten
     );
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
       path.resolve(recordResult.location.root, ...file.split('/'))
@@ -1163,7 +1185,9 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
           }
         }
       } catch (error) {
-        failures.push(`Failed to update ${item.bundleId} for ${item.tool}: ${error instanceof Error ? error.message : String(error)}`);
+        const hint = destinationConflictHint(error, true, 'this update');
+        failures.push(`Failed to update ${item.bundleId} for ${item.tool}: ${error instanceof Error ? error.message : String(error)}`
+          + (hint === undefined ? '' : `; hint: ${hint}`));
       }
     }
     warnings.push(...await finishRecordRun(service, changes));
@@ -1174,6 +1198,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
   const oldFile = await updateOldFileOnly(run);
   if (oldFile !== undefined) {
     data.oldFile = oldFile;
+    warnings.push(...overwrittenOutputWarnings(oldFile.overwritten));
     failures.push(...oldFile.failures);
   }
 
@@ -1227,5 +1252,11 @@ async function updateOldFileOnly(run: RecordUpdateRun): Promise<OldFileUpdate | 
   const applied = await applyUpdates(
     toInstall, target, target.scope, target.commitMode ?? 'commit', lockPath, ctx, http, tokens, run.force
   );
-  return { ...checkedOnly, updated: applied.updatedCount, updates: applied.updateResults, failures: [...failures, ...applied.failures] };
+  return {
+    ...checkedOnly,
+    updated: applied.updatedCount,
+    updates: applied.updateResults,
+    failures: [...failures, ...applied.failures],
+    ...(applied.overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(applied.overwritten) })
+  };
 }

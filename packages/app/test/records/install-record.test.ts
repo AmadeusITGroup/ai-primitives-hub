@@ -296,6 +296,71 @@ describe('repository install record', () => {
     expect(toolsIn(committed)).toEqual(['kiro']);
   });
 
+  describe('takeOverPaths (install --force over another bundle\'s file, #758)', () => {
+    const filesIn = (location: RecordLocation, bundleId: string, tool: string): string[] =>
+      read(location).bundles[bundleId].tools[tool].files.map((file) => file.path);
+
+    it('moves the paths to the installed bundle, so uninstalling the previous owner keeps them', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/people.agent.md'], { bundleId: 'team-a' });
+
+      await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/owner.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      expect(filesIn(committed, 'team-a', 'vscode')).toEqual(['.github/agents/people.agent.md']);
+      expect(filesIn(committed, 'team-b', 'vscode').toSorted()).toEqual(['.github/agents/owner.agent.md', '.github/agents/shared.agent.md']);
+      const change = await service.recordUninstall({ location: committed, bundleId: 'team-a', tool: 'vscode' });
+      expect(change.deletedFiles).toEqual(['.github/agents/people.agent.md']);
+    });
+
+    it('releases a path the previous owner records in the other repository file', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a', location: localOnly });
+
+      await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      expect(filesIn(localOnly, 'team-a', 'vscode')).toEqual([]);
+      expect(filesIn(committed, 'team-b', 'vscode')).toEqual(['.github/agents/shared.agent.md']);
+    });
+
+    it('leaves the installed bundle\'s other tools listing the path', async () => {
+      await install('kiro', ['docs/shared.md']);
+
+      await install('vscode', ['docs/shared.md'], { takeOverPaths: [path.join(root, 'docs', 'shared.md')] });
+
+      expect(filesIn(committed, BUNDLE, 'kiro')).toEqual(['docs/shared.md']);
+    });
+
+    it('gives the released paths back with restoreReleased, as a rollback of the takeover does', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a', location: localOnly });
+      await install('vscode', ['.github/agents/people.agent.md', '.github/agents/staff.agent.md'], { bundleId: 'team-c' });
+      const before = read(localOnly).bundles['team-a'].tools.vscode.files;
+
+      const change = await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/people.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md'), path.join(root, '.github', 'agents', 'people.agent.md')]
+      });
+      expect(change.released?.map((item) => [item.location.path, item.bundleId, item.tool, item.file.path])).toEqual([
+        [committed.path, 'team-c', 'vscode', '.github/agents/people.agent.md'],
+        [localOnly.path, 'team-a', 'vscode', '.github/agents/shared.agent.md']
+      ]);
+      await service.recordUninstall({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+      await service.restoreReleased(change.released ?? []);
+
+      expect(read(localOnly).bundles['team-a'].tools.vscode.files).toEqual(before);
+      expect(filesIn(committed, 'team-c', 'vscode').toSorted()).toEqual(['.github/agents/people.agent.md', '.github/agents/staff.agent.md']);
+    });
+
+    it('reports nothing released when no other bundle listed the path', async () => {
+      const change = await install('vscode', ['docs/shared.md'], { takeOverPaths: [path.join(root, 'docs', 'shared.md')] });
+
+      expect(change.released).toBeUndefined();
+    });
+  });
+
   it('keeps both entries when two installs at one root are recorded at the same time', async () => {
     await Promise.all([
       install('vscode', ['.github/prompts/a.prompt.md']),

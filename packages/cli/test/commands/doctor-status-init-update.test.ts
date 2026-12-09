@@ -670,6 +670,23 @@ profiles: []
       await expect(readFile(promptFile('extra.prompt.md'), 'utf8')).rejects.toThrow();
     });
 
+    it('points an update that fails on an edited file to --force, and --force replaces it', async () => {
+      await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
+      await writeFile(promptFile('hello.prompt.md'), '# Edited\n');
+
+      const refused = await runRecord(['update', '--no-hub-sync', '-o', 'json']);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toContain('; hint: Re-run with `--force` to overwrite these files');
+      expect(await readFile(promptFile('hello.prompt.md'), 'utf8')).toBe('# Edited\n');
+
+      const forced = await runRecord(['update', '--no-hub-sync', '--force', '-o', 'json']);
+
+      expect(forced.exitCode, forced.stdout).toBe(0);
+      expect(parseJson<UpdateData>(forced.stdout).warnings).toContain(`overwrote ${promptFile('hello.prompt.md')} (modified after local-foo installed it)`);
+      expect(await readFile(promptFile('hello.prompt.md'), 'utf8')).toBe('# Hello 2.0.0\n');
+    });
+
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores updated files when record persistence fails', async () => {
       await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
       await chmod(workspace, 0o555);

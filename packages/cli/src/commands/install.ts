@@ -51,6 +51,7 @@ import type {
   GitHubSourceAuthCategory,
   HttpClient,
   HubSourceSpec,
+  InstallDestinationConflict,
   RecordLevel,
   RegistrySource,
   RepositoryExclusion,
@@ -97,6 +98,8 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  DESTINATION_CONFLICT_HINT,
+  destinationConflictHint,
   failWith,
   findProjectLockfile,
   finishRecordRun,
@@ -108,6 +111,9 @@ import {
   lockfilePathForTarget,
   Option,
   type OutputFormat,
+  overwriteWarnings,
+  overwrittenOutput,
+  overwrittenOutputWarnings,
   type PreparedRecordSelection,
   type PreparedRepositoryRecord,
   prepareOldFileOnly,
@@ -125,6 +131,7 @@ import {
   requireActiveHubOrFail,
   resolveCommandTarget,
   resolveEffectiveTarget,
+  takingOverOwnedFiles,
   toCommandRecordError,
   tokensForRecordSource,
   unrecordedDestinationWritePolicy,
@@ -358,7 +365,7 @@ export interface InstallOptions {
    * own result, when one command installs several bundles and prints a
    * single summary (the interactive hub install).
    */
-  onInstalled?: (installed: { version: string }) => void;
+  onInstalled?: (installed: { version: string; warnings: string[]; overwritten?: InstallDestinationConflict[] }) => void;
   /**
    * Verbose mode: show detailed progress and error messages.
    */
@@ -396,6 +403,22 @@ const skippedWarnings = (skipped: readonly SkippedBundleContent[]): string[] | u
  * @param skipped Skipped content.
  * @param recordWarnings Warnings from the install record.
  */
+/**
+ * Hint for a failed install: how to get past a destination conflict, otherwise the given hint.
+ * @param code - The error code.
+ * @param otherwise - Hint for any other failure.
+ */
+const installFailureHint = (code: string, otherwise: string): string => (code === 'BUNDLE.DESTINATION_CONFLICT'
+  ? DESTINATION_CONFLICT_HINT
+  : otherwise);
+
+/** A bundle a lockfile replay did not install, why, and what to do. */
+interface LockfileReplayFailure {
+  bundleId: string;
+  reason: string;
+  hint?: string;
+}
+
 const installWarnings = (
   skipped: readonly SkippedBundleContent[],
   recordWarnings: readonly string[]
@@ -443,7 +466,7 @@ export class InstallCommand extends BaseInstallCommand {
         --scope <scope>         Installation scope (user or repository)
         --commit-mode <mode>    Commit mode for repository scope
         --skip-unsupported      Install the supported items and list the rest instead of failing
-        --force                 Allow replacing existing files not recorded as installed
+        --force                 Replace conflicting files, even ones another bundle owns
         --verbose               Show detailed progress and error messages
         -o, --output <format>  Output format (text, json, yaml, ndjson)
 
@@ -770,7 +793,7 @@ const persistInstall = async (
   rollback?: () => Promise<void>
 ): Promise<{ lockPath: string; warnings: string[] }> => {
   if (prepared === undefined) {
-    return { lockPath: await legacy(), warnings: [] };
+    return { lockPath: await legacy(), warnings: overwriteWarnings(record.overwritten) };
   }
   const recorded = await recordRepositoryInstall(prepared, record, rollback);
   return { lockPath: recorded.lockfile, warnings: recorded.warnings };
@@ -935,7 +958,7 @@ async function interactiveBundleSelection(
       return 0;
     }
 
-    const { installed, failures } = await installSelectedBundles(selectedBundles, sourceMap, opts, target, ctx, fmt);
+    const { installed, failures, warnings, overwritten } = await installSelectedBundles(selectedBundles, sourceMap, opts, target, ctx, fmt);
     const failureLines = failures.map((f) => `${f.bundleId}: ${f.reason}`);
     if (installed.length === 0 && failures.length > 0) {
       return failWith(ctx, fmt, 'install', new RegistryError({
@@ -950,9 +973,15 @@ async function interactiveBundleSelection(
       ctx,
       command: 'install',
       output: fmt,
-      status: failures.length === 0 ? 'ok' : 'warning',
-      data: { installed: installed.length, total: selectedBundles.length, bundles: installed, failures },
-      warnings: failures.length > 0 ? failureLines : undefined,
+      status: failures.length === 0 && overwritten.length === 0 ? 'ok' : 'warning',
+      data: {
+        installed: installed.length,
+        total: selectedBundles.length,
+        bundles: installed,
+        failures,
+        ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+      },
+      warnings: failureLines.length + warnings.length > 0 ? [...warnings, ...failureLines] : undefined,
       textRenderer: (d) => `Installed ${d.installed}/${d.total} bundles\n`
         + (d.failures.length > 0
           ? `Failures:\n${d.failures.map((f) => `  - ${f.bundleId}: ${f.reason}\n`).join('')}`
@@ -1064,9 +1093,16 @@ async function installSelectedBundles(
   target: Target,
   ctx: Context,
   fmt: OutputFormat
-): Promise<{ installed: { bundleId: string; version: string }[]; failures: { bundleId: string; reason: string }[] }> {
+): Promise<{
+  installed: { bundleId: string; version: string }[];
+  failures: { bundleId: string; reason: string }[];
+  warnings: string[];
+  overwritten: InstallDestinationConflict[];
+}> {
   const installed: { bundleId: string; version: string }[] = [];
   const failures: { bundleId: string; reason: string }[] = [];
+  const warnings: string[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
   const sourceAwareDependencyCache = isGitHubAppAuthEnabled(ctx.env)
     ? createSourceAwareInstallDependencyCache(opts.http ?? new NodeHttpClient(), ctx)
     : undefined;
@@ -1085,6 +1121,8 @@ async function installSelectedBundles(
       sourceAwareDependencyCache,
       onInstalled: (result) => {
         version = result.version;
+        warnings.push(...result.warnings);
+        overwritten.push(...(result.overwritten ?? []));
       }
     };
     try {
@@ -1094,7 +1132,7 @@ async function installSelectedBundles(
       failures.push({ bundleId: bundle.id, reason: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { installed, failures };
+  return { installed, failures, warnings, overwritten };
 }
 
 /**
@@ -1162,7 +1200,9 @@ async function performLocalInstall(
     const prepared = await prepareRecordForTarget(ctx, effectiveTarget);
     const conflictPolicy = prepared === undefined
       ? unrecordedDestinationWritePolicy(manifest.id, manifest.version, opts.force === true)
-      : await installDestinationWritePolicy(prepared.service, prepared.locations, manifest.id, manifest.version, opts.force === true);
+      : takingOverOwnedFiles(await installDestinationWritePolicy(
+        prepared.service, prepared.locations, manifest.id, manifest.version, opts.force === true
+      ));
     const mcp = bundleMcpOf(manifest, ctx.env);
     await checkRepositoryInstallMcp(prepared, { bundleId: manifest.id, version: manifest.version, tool: effectiveTarget.type, mcp });
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
@@ -1187,7 +1227,8 @@ async function performLocalInstall(
       source: { sourceId: localSourceId, type: 'local', url: localSourceUrl },
       writtenPaths: result.written,
       bundle: { name: manifest.id, files },
-      mcp
+      mcp,
+      overwritten: result.overwritten
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
@@ -1218,12 +1259,13 @@ async function performLocalInstall(
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: manifest.id, version: manifest.version },
         written: result.written,
         skipped,
+        ...(result.overwritten === undefined ? {} : { overwritten: overwrittenOutput(result.overwritten) }),
         lockfile: lockPath,
         ...(prepared?.migration === undefined ? {} : { migration: prepared.migration })
       },
@@ -1246,7 +1288,7 @@ async function performLocalInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: 'Run `ai-primitives-hub doctor` for environment diagnostics.',
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.'),
       context: { from: opts.from },
       cause: cause instanceof Error ? cause : undefined
     });
@@ -1292,7 +1334,7 @@ async function performLockfileInstall(
     ? createSourceAwareInstallDependencyCache(http, ctx)
     : undefined;
 
-  const { replayed, failures } = await replayLockfileEntries({
+  const { replayed, failures, overwritten } = await replayLockfileEntries({
     bundleIds,
     lock,
     http,
@@ -1305,23 +1347,33 @@ async function performLockfileInstall(
     prepared,
     sourceAwareDependencyCache
   });
+  // A repository's older lockfile moves into the install record before the replay; running the
+  // command again then replays nothing, so a failed bundle has to be installed again instead.
+  if (bundleIds.length > 0 && !(await ctx.fs.exists(lockPath))) {
+    for (const failure of failures) {
+      if (failure.hint !== undefined) {
+        failure.hint = `${path.basename(lockPath)} was moved into the install record, so running this command again replays nothing. `
+          + `Install ${failure.bundleId} again with \`install ${failure.bundleId} --force\` and its \`--source\` or \`--from\`; `
+          + 'save any local edits first.';
+      }
+    }
+  }
 
-  const status = failures.length === 0 ? 'ok' : 'warning';
+  const warnings = [...overwriteWarnings(overwritten), ...failures.map((f) => `${f.bundleId}: ${f.reason}`)];
   formatOutput({
     ctx,
     command: 'install',
     output: fmt,
-    status,
+    status: warnings.length === 0 ? 'ok' : 'warning',
     data: {
       lockfile: lockPath,
       target: effectiveTarget.name,
       replayPlanned: bundleIds.length,
       replayed,
-      failures
+      failures,
+      ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
     },
-    warnings: failures.length > 0
-      ? failures.map((f) => `${f.bundleId}: ${f.reason}`)
-      : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
     textRenderer: (d) => {
       let suffix: string;
       if (d.failures.length === 0) {
@@ -1329,7 +1381,7 @@ async function performLockfileInstall(
       } else {
         const plural = d.failures.length === 1 ? '' : 's';
         suffix = `; ${d.failures.length} failure${plural}:\n`
-          + d.failures.map((f) => `  - ${f.bundleId}: ${f.reason}\n`).join('');
+          + d.failures.map((f) => `  - ${f.bundleId}: ${f.reason}\n${f.hint === undefined ? '' : `    hint: ${f.hint}\n`}`).join('');
       }
       return `Replay: ${d.replayed.length}/${d.replayPlanned} bundles installed `
         + `into target "${d.target}"` + suffix;
@@ -1353,6 +1405,8 @@ interface ReplaySkip {
   bundleId: string;
   tool: string;
   reason: string;
+  /** What to do, for a failure on the entry's destinations. */
+  hint?: string;
 }
 
 /** What {@link performRecordReplay} reports. */
@@ -1364,6 +1418,8 @@ interface RecordReplayData {
   skipped: ReplaySkip[];
   needsReinstall: { bundleId: string; version: string }[];
   failures: ReplaySkip[];
+  /** Files the replay replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
   /** Bundles only in the old `prompt-registry.*` file, replayed with the old code. */
   oldFile?: OldFileReplay;
   /** What the migration run before the replay did. */
@@ -1377,7 +1433,9 @@ interface OldFileReplay {
   target?: string;
   replayPlanned: number;
   replayed: string[];
-  failures: { bundleId: string; reason: string }[];
+  failures: LockfileReplayFailure[];
+  /** Files the replay replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
 }
 
 function renderRecordReplay(d: RecordReplayData): string {
@@ -1386,13 +1444,13 @@ function renderRecordReplay(d: RecordReplayData): string {
     ...d.replayed.map((r) => `  ${r.bundleId}@${r.version} (${r.tool}) into target "${r.target}"`),
     ...d.needsReinstall.map((n) => `Needs reinstall: ${n.bundleId}@${n.version} (tool unknown)`),
     ...d.skipped.map((s) => `Skipped ${s.bundleId} (${s.tool}): ${s.reason}`),
-    ...d.failures.map((f) => `Failed ${f.bundleId} (${f.tool}): ${f.reason}`)
+    ...d.failures.flatMap((f) => [`Failed ${f.bundleId} (${f.tool}): ${f.reason}`, ...(f.hint === undefined ? [] : [`  hint: ${f.hint}`])])
   ];
   if (d.oldFile !== undefined) {
     const old = d.oldFile;
     lines.push(`Old file ${old.lockfile}: ${String(old.replayed.length)}/${String(old.replayPlanned)} bundle${old.replayPlanned === 1 ? '' : 's'} installed`
       + (old.target === undefined ? '.' : ` into target "${old.target}".`),
-    ...old.failures.map((f) => `Failed ${f.bundleId}: ${f.reason}`));
+    ...old.failures.flatMap((f) => [`Failed ${f.bundleId}: ${f.reason}`, ...(f.hint === undefined ? [] : [`  hint: ${f.hint}`])]));
   }
   return lines.join('\n') + '\n' + renderMigration(d.migration) + renderRecordLine({ level: d.level, records: d.records });
 }
@@ -1468,13 +1526,13 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
       });
       const mcp = bundleMcpOf(manifest, ctx.env, source.type === 'github' ? source.url : undefined);
       await checkPlannedInstallMcp(service, item, target, ctx, manifest.version, mcp);
-      const conflictPolicy = await installDestinationWritePolicy(
+      const conflictPolicy = takingOverOwnedFiles(await installDestinationWritePolicy(
         service,
         selection.locations,
         bundleId,
         manifest.version,
         opts.force === true
-      );
+      ));
       const writer = writerFactory(target);
       const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
       written = [...result.written];
@@ -1486,14 +1544,23 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
           }
           await writer.rollback(target, result.written, result.rollbackSnapshots);
           rollbackCompleted = true;
-        }
+        }, result.overwritten
       ));
       data.replayed.push({ bundleId, tool, version: manifest.version, target: target.name });
+      if (result.overwritten !== undefined) {
+        data.overwritten = [...(data.overwritten ?? []), ...overwrittenOutput(result.overwritten)];
+      }
     } catch (cause) {
       if (isRecordError(cause)) {
         throw toCommandRecordError('install', cause, rollbackCompleted ? undefined : written);
       }
-      data.failures.push({ bundleId, tool, reason: cause instanceof Error ? cause.message : String(cause) });
+      const hint = destinationConflictHint(cause, true, 'a replay of this lockfile');
+      data.failures.push({
+        bundleId,
+        tool,
+        reason: cause instanceof Error ? cause.message : String(cause),
+        ...(hint === undefined ? {} : { hint })
+      });
     }
   }
 
@@ -1505,6 +1572,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
     ...data.skipped.map((s) => `${s.bundleId} (${s.tool}): ${s.reason}`),
     ...data.needsReinstall.map((n) => `${n.bundleId}: needs reinstall`),
     ...data.failures.map((f) => `${f.bundleId} (${f.tool}): ${f.reason}`),
+    ...overwrittenOutputWarnings(data.oldFile?.overwritten),
     ...(data.oldFile?.failures ?? []).map((f) => `${f.bundleId}: ${f.reason}`)
   );
 
@@ -1549,7 +1617,7 @@ async function replayOldFileOnly(
   }
   const { target } = old;
   const targetRecord = await prepareRecordForTarget(ctx, target);
-  const { replayed, failures } = await replayLockfileEntries({
+  const { replayed, failures, overwritten } = await replayLockfileEntries({
     bundleIds,
     lock,
     http: fetch.http,
@@ -1562,7 +1630,14 @@ async function replayOldFileOnly(
     prepared: targetRecord,
     sourceAwareDependencyCache: fetch.cache
   });
-  return { lockfile: lockPath, target: target.name, replayPlanned: bundleIds.length, replayed, failures };
+  return {
+    lockfile: lockPath,
+    target: target.name,
+    replayPlanned: bundleIds.length,
+    replayed,
+    failures,
+    ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+  };
 }
 
 /**
@@ -1700,13 +1775,13 @@ async function performRemoteInstall(
     await checkRepositoryInstallMcp(prepared, { bundleId: lockKey, version: manifest.version, tool: effectiveTarget.type, mcp });
     const conflictPolicy = prepared === undefined
       ? unrecordedDestinationWritePolicy(lockKey, manifest.version, opts.force === true)
-      : await installDestinationWritePolicy(
+      : takingOverOwnedFiles(await installDestinationWritePolicy(
         prepared.service,
         prepared.locations,
         lockKey,
         manifest.version,
         opts.force === true
-      );
+      ));
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
     const writer = writerFactory(effectiveTarget);
     const { installableFiles: targetFiles, result, skipped } = await writeBundleForInstall(
@@ -1729,7 +1804,8 @@ async function performRemoteInstall(
       ...(hub === undefined ? {} : { hub }),
       writtenPaths: result.written,
       bundle: { name: manifest.id, files },
-      mcp
+      mcp,
+      overwritten: result.overwritten
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
@@ -1755,14 +1831,14 @@ async function performRemoteInstall(
     }, rollbackWritten);
 
     if (opts.onInstalled !== undefined) {
-      opts.onInstalled({ version: manifest.version });
+      opts.onInstalled({ version: manifest.version, warnings, ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }) });
       return 0;
     }
     formatOutput({
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: lockKey, version: manifest.version },
@@ -1770,6 +1846,7 @@ async function performRemoteInstall(
         sha256: dl.sha256,
         written: result.written,
         skipped,
+        ...(result.overwritten === undefined ? {} : { overwritten: overwrittenOutput(result.overwritten) }),
         lockfile: lockPath,
         ...(prepared?.migration === undefined ? {} : { migration: prepared.migration })
       },
@@ -1792,7 +1869,7 @@ async function performRemoteInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.',
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.'),
       context: {
         mode: 'imperative-remote',
         bundle: opts.bundle,
@@ -1854,7 +1931,7 @@ interface ReplayLockfileEntriesOptions {
 
 async function replayLockfileEntries(
   opts: ReplayLockfileEntriesOptions
-): Promise<{ replayed: string[]; failures: { bundleId: string; reason: string }[] }> {
+): Promise<{ replayed: string[]; failures: LockfileReplayFailure[]; overwritten: InstallDestinationConflict[] }> {
   const {
     bundleIds,
     lock,
@@ -1869,7 +1946,8 @@ async function replayLockfileEntries(
     sourceAwareDependencyCache
   } = opts;
   const replayed: string[] = [];
-  const failures: { bundleId: string; reason: string }[] = [];
+  const failures: LockfileReplayFailure[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
 
   if (verbose) {
     ctx.stdout.write(`[verbose] Planning to replay ${bundleIds.length} bundles\n`);
@@ -1893,12 +1971,13 @@ async function replayLockfileEntries(
     });
     if (result.success) {
       replayed.push(bundleId);
+      overwritten.push(...(result.overwritten ?? []));
     } else {
-      failures.push({ bundleId, reason: result.reason });
+      failures.push({ bundleId, reason: result.reason, ...(result.hint === undefined ? {} : { hint: result.hint }) });
     }
   }
 
-  return { replayed, failures };
+  return { replayed, failures, overwritten };
 }
 
 interface ReplaySingleEntryOptions {
@@ -1918,7 +1997,7 @@ interface ReplaySingleEntryOptions {
 
 async function replaySingleEntry(
   opts: ReplaySingleEntryOptions
-): Promise<{ success: boolean; reason: string }> {
+): Promise<{ success: boolean; reason: string; hint?: string; overwritten?: InstallDestinationConflict[] }> {
   const {
     bundleId,
     entry,
@@ -1952,8 +2031,8 @@ async function replaySingleEntry(
     if (files === null) {
       return handleFetchFailure(bundleId, src, verbose, ctx);
     }
-    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force, prepared);
-    return { success: true, reason: '' };
+    const overwritten = await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force, prepared);
+    return { success: true, reason: '', ...(overwritten === undefined ? {} : { overwritten }) };
   } catch (cause) {
     return handleInstallError(bundleId, cause, verbose, ctx);
   }
@@ -1970,7 +2049,7 @@ async function validateAndWrite(
   src: LockfileSourceEntry,
   force: boolean,
   prepared?: PreparedRepositoryRecord
-): Promise<void> {
+): Promise<InstallDestinationConflict[] | undefined> {
   const manifest = validateManifest(files, {
     expectedId: src.type === 'artifactory' ? undefined : bundleId,
     expectedVersion: entry.version,
@@ -1981,7 +2060,7 @@ async function validateAndWrite(
   const conflictPolicy = prepared === undefined
     ? unrecordedDestinationWritePolicy(bundleId, manifest.version, force)
     : await installDestinationWritePolicy(prepared.service, prepared.locations, bundleId, manifest.version, force);
-  await writeBundleSafely(
+  const { result } = await writeBundleSafely(
     writer,
     target,
     files,
@@ -1991,6 +2070,7 @@ async function validateAndWrite(
   if (verbose) {
     ctx.stdout.write(`[verbose] Successfully installed ${bundleId}\n`);
   }
+  return result.overwritten;
 }
 
 function handleMissingSource(
@@ -2024,12 +2104,13 @@ function handleInstallError(
   cause: unknown,
   verbose: boolean,
   ctx: Context
-): { success: boolean; reason: string } {
+): { success: boolean; reason: string; hint?: string } {
   const reason = (cause as Error).message;
   if (verbose) {
     ctx.stdout.write(`[verbose] Failed to install ${bundleId}: ${reason}\n`);
   }
-  return { success: false, reason };
+  const hint = destinationConflictHint(cause, false, 'a replay of this lockfile');
+  return { success: false, reason, ...(hint === undefined ? {} : { hint }) };
 }
 
 /**

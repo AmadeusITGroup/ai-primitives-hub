@@ -31,6 +31,7 @@ import {
   type BundleTargetWrite,
   isInstallableItem,
   manifestPlacementItems,
+  mergedOverwritten,
   TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
@@ -228,7 +229,8 @@ async function writeItemsSkipping(
       skipped: [...itemResult.skipped, ...restResult.skipped],
       writtenBundlePaths: [...(itemResult.writtenBundlePaths ?? []), ...(restResult.writtenBundlePaths ?? [])],
       installedPaths: itemResult.installedPaths ?? {},
-      rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])]
+      rollbackSnapshots: [...(itemResult.rollbackSnapshots ?? []), ...(restResult.rollbackSnapshots ?? [])],
+      ...mergedOverwritten(itemResult, restResult)
     },
     skippedPaths: [...itemPlan.skipped, ...restPlan.skipped, ...itemResult.skipped, ...restResult.skipped]
   };

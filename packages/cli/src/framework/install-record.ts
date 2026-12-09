@@ -30,6 +30,7 @@ import {
   type RecordSelection,
   type RecordSourceInput,
   type RecordStore,
+  type ReleasedRecordFile,
   resolveExcludeFile,
   resolveLayoutAsync,
   resolveMcpLayoutConfig,
@@ -45,6 +46,7 @@ import {
   expandPath,
   IMPORTED_USER_LOCKFILE_FIELD,
   type InstallationScope,
+  type InstallDestinationConflict,
   type InstallDestinationOwner,
   type InstallDestinationWritePolicy,
   isRecordError,
@@ -145,6 +147,46 @@ export const installDestinationWritePolicy = async (
   };
 };
 
+/** How to get past `BUNDLE.DESTINATION_CONFLICT`, for every conflict reason. */
+export const DESTINATION_CONFLICT_HINT = 'Re-run with `--force` to overwrite these files; save any local edits first. '
+  + 'Files owned by another bundle then belong to this one.';
+
+/**
+ * Hint for a write that failed on its destinations, or `undefined` for any other failure.
+ * @param cause - The error the write failed with.
+ * @param takesOverOwned - Whether the command records the files it takes from another bundle, or cannot move
+ *   them and so never replaces them (a command working on an older lockfile).
+ * @param action - What the command does, for the hint on another bundle's files, e.g. `a replay of this lockfile`.
+ */
+export const destinationConflictHint = (cause: unknown, takesOverOwned: boolean, action: string): string | undefined => {
+  const { code, conflicts } = (cause ?? {}) as { code?: unknown; conflicts?: unknown };
+  if (code !== 'BUNDLE.DESTINATION_CONFLICT' || !Array.isArray(conflicts)) {
+    return undefined;
+  }
+  if (takesOverOwned) {
+    return DESTINATION_CONFLICT_HINT;
+  }
+  const owners = [...new Set((conflicts as InstallDestinationConflict[])
+    .filter((conflict) => conflict.reason === 'owned-by-another-bundle')
+    .map((conflict) => conflict.ownerBundleId ?? 'another bundle'))].toSorted();
+  if (owners.length === 0) {
+    return 'Re-run with `--force` to overwrite these files; save any local edits first.';
+  }
+  const forOwned = `Files owned by ${owners.join(', ')} are not replaced by ${action}, even with \`--force\`: `
+    + 'uninstall that bundle first, or install this bundle with `install --force`, which moves them to it.';
+  return (conflicts as InstallDestinationConflict[]).every((conflict) => conflict.reason === 'owned-by-another-bundle')
+    ? forOwned
+    : `${forOwned} Re-run with \`--force\` to overwrite the other files; save any local edits first.`;
+};
+
+/**
+ * The policy for an install that records its files: with `--force` it also
+ * takes files another bundle records, and the record moves them to this bundle.
+ * @param policy - From {@link installDestinationWritePolicy}.
+ */
+export const takingOverOwnedFiles = (policy: InstallDestinationWritePolicy): InstallDestinationWritePolicy =>
+  ({ ...policy, takeOverOwned: policy.force === true });
+
 /**
  * Current file owners at a record level, with paths resolved against their record root.
  * @param service
@@ -219,7 +261,58 @@ export interface RepositoryInstallToRecord {
   bundle?: InstalledBundleContent;
   /** The bundle's MCP servers, written into the tool's MCP file and recorded; absent keeps the servers already recorded. */
   mcp?: BundleMcpServers;
+  /** Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this bundle. */
+  overwritten?: readonly InstallDestinationConflict[];
 }
+
+/**
+ * Paths another bundle recorded that an install replaced, so the record moves them to the installed bundle.
+ * @param overwritten - The writer's `overwritten` list.
+ */
+const takenOverPaths = (overwritten: readonly InstallDestinationConflict[] | undefined): string[] =>
+  (overwritten ?? []).filter((conflict) => conflict.reason === 'owned-by-another-bundle').map((conflict) => conflict.path);
+
+/**
+ * One warning per file an install replaced with `--force`.
+ * @param overwritten - The writer's `overwritten` list.
+ * @returns Warning lines, sorted by path.
+ */
+export const overwriteWarnings = (overwritten: readonly InstallDestinationConflict[] | undefined): string[] =>
+  (overwritten ?? []).toSorted((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0))).map((conflict) => {
+    switch (conflict.reason) {
+      case 'owned-by-another-bundle': {
+        return `overwrote ${conflict.path} (was owned by ${conflict.ownerBundleId ?? 'another bundle'})`;
+      }
+      case 'modified-managed-file': {
+        return `overwrote ${conflict.path} (modified after ${conflict.ownerBundleId ?? 'the bundle'} installed it)`;
+      }
+      case 'unrecorded-file': {
+        return `overwrote ${conflict.path} (not in the install record)`;
+      }
+    }
+  });
+
+/**
+ * The `overwritten` entries of an install's JSON output.
+ * @param overwritten - The writer's `overwritten` list.
+ */
+export const overwrittenOutput = (
+  overwritten: readonly InstallDestinationConflict[] | undefined
+): { path: string; reason: InstallDestinationConflict['reason']; previousOwner?: string }[] =>
+  (overwritten ?? []).map((conflict) => ({
+    path: conflict.path,
+    reason: conflict.reason,
+    ...(conflict.reason === 'unrecorded-file' || conflict.ownerBundleId === undefined ? {} : { previousOwner: conflict.ownerBundleId })
+  }));
+
+/**
+ * {@link overwriteWarnings} for a list already in its output form.
+ * @param output - From {@link overwrittenOutput}.
+ * @returns Warning lines, sorted by path.
+ */
+export const overwrittenOutputWarnings = (output: ReturnType<typeof overwrittenOutput> | undefined): string[] =>
+  overwriteWarnings(output?.map(({ previousOwner, ...replaced }) =>
+    (previousOwner === undefined ? replaced : { ...replaced, ownerBundleId: previousOwner })));
 
 /** A bundle's MCP servers, from its deployment manifest, and what names them. */
 export interface BundleMcpServers {
@@ -393,6 +486,8 @@ export interface RecordedRepositoryInstall {
   deleted: string[];
   /** Non-fatal problems: exclude-file updates and skipped deletions. */
   warnings: string[];
+  /** Files `--force` took from other bundles' entries; `service.restoreReleased` gives them back on rollback. */
+  released?: ReleasedRecordFile[];
 }
 
 /**
@@ -623,7 +718,8 @@ export const recordRepositoryInstall = async (
       writtenPaths: install.writtenPaths,
       workspaceRoot: prepared.workspaceRoot,
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
-      ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers })
+      ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
+      takeOverPaths: takenOverPaths(install.overwritten)
     });
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
@@ -648,7 +744,8 @@ export const recordRepositoryInstall = async (
   return {
     lockfile: prepared.location.path,
     deleted: removal.deleted,
-    warnings: [...mcpWarnings, ...change.warnings, ...removal.warnings]
+    warnings: [...overwriteWarnings(install.overwritten), ...mcpWarnings, ...change.warnings, ...removal.warnings],
+    ...(change.released === undefined ? {} : { released: change.released })
   };
 };
 
@@ -1281,6 +1378,7 @@ export const checkPlannedInstallMcp = async (
  * @param bundle - The installed bundle's manifest id and files.
  * @param mcp
  * @param rollback - Restore payload files when writing MCP configuration or the record fails.
+ * @param overwritten - Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this entry.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 export const recordPlannedInstall = async (
@@ -1293,7 +1391,8 @@ export const recordPlannedInstall = async (
   syncSiblings: RecordInstallInput['syncSiblings'],
   bundle?: InstalledBundleContent,
   mcp?: BundleMcpServers,
-  rollback?: () => Promise<void>
+  rollback?: () => Promise<void>,
+  overwritten?: readonly InstallDestinationConflict[]
 ): Promise<RecordInstallResult & { mcpWarnings: string[] }> => {
   // User level: home is the workspace root, as the user-scope install records it.
   const workspaceRoot = item.location.level === 'user' ? item.location.root : (target.rootPath ?? ctx.cwd());
@@ -1313,9 +1412,10 @@ export const recordPlannedInstall = async (
       workspaceRoot,
       syncSiblings,
       ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
-      ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers })
+      ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers }),
+      takeOverPaths: takenOverPaths(overwritten)
     });
-    return { ...change, mcpWarnings: mcpWrite?.warnings ?? [] };
+    return { ...change, mcpWarnings: [...overwriteWarnings(overwritten), ...(mcpWrite?.warnings ?? [])] };
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
       throw error;
