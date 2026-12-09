@@ -1700,6 +1700,8 @@ agents:
 
       expect(forced.exitCode, forced.stdout).toBe(0);
       expect(parseJson<unknown>(forced.stdout).warnings).toContain(`overwrote ${vscodePrompt()} (modified after local-foo installed it)`);
+      expect(parseJson<{ overwritten?: unknown[] }>(forced.stdout).data.overwritten)
+        .toEqual([{ path: vscodePrompt(), reason: 'modified-managed-file', previousOwner: 'local-foo' }]);
       expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
     });
 

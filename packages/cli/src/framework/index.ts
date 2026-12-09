@@ -123,6 +123,7 @@ export {
   overwrittenOutputWarnings,
   takingOverOwnedFiles,
   DESTINATION_CONFLICT_HINT,
+  destinationConflictHint,
   unrecordedDestinationWritePolicy,
   bundleMcpOf,
   checkPlannedInstallMcp,

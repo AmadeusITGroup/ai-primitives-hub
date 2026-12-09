@@ -437,6 +437,7 @@ prompts:
 
     expect(result.exitCode, result.stdout).toBe(1);
     expect(result.stdout).toContain('owned');
+    expect(result.stdout).toContain('hint: Files owned by prompt-owner are not replaced by an update from this lockfile, even with `--force`');
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# Owned prompt\n');
     expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).toBe('# Keep v1\n');
     expect((await readUserLock()).bundles['sample-prompts'].version).toBe('1.0.0');

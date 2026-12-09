@@ -99,6 +99,7 @@ import {
   createHubManager,
   createLayoutLoader,
   DESTINATION_CONFLICT_HINT,
+  destinationConflictHint,
   failWith,
   findProjectLockfile,
   finishRecordRun,
@@ -410,33 +411,6 @@ const skippedWarnings = (skipped: readonly SkippedBundleContent[]): string[] | u
 const installFailureHint = (code: string, otherwise: string): string => (code === 'BUNDLE.DESTINATION_CONFLICT'
   ? DESTINATION_CONFLICT_HINT
   : otherwise);
-
-/**
- * Hint for a replay entry that failed on its destinations, or `undefined` for any other failure.
- * @param cause - The error the entry failed with.
- * @param takesOverOwned - Whether the replay records the files it takes from another bundle (record replay), or
- *   cannot move them and so never replaces them (replay of an older lockfile).
- */
-const replayConflictHint = (cause: unknown, takesOverOwned: boolean): string | undefined => {
-  const { code, conflicts } = (cause ?? {}) as { code?: unknown; conflicts?: unknown };
-  if (code !== 'BUNDLE.DESTINATION_CONFLICT' || !Array.isArray(conflicts)) {
-    return undefined;
-  }
-  if (takesOverOwned) {
-    return DESTINATION_CONFLICT_HINT;
-  }
-  const owners = [...new Set((conflicts as InstallDestinationConflict[])
-    .filter((conflict) => conflict.reason === 'owned-by-another-bundle')
-    .map((conflict) => conflict.ownerBundleId ?? 'another bundle'))].toSorted();
-  if (owners.length === 0) {
-    return 'Re-run with `--force` to overwrite these files; save any local edits first.';
-  }
-  const forOwned = `Files owned by ${owners.join(', ')} are not replaced by a replay of this lockfile, even with \`--force\`: `
-    + 'uninstall that bundle first, or install this bundle with `install --force`, which moves them to it.';
-  return (conflicts as InstallDestinationConflict[]).every((conflict) => conflict.reason === 'owned-by-another-bundle')
-    ? forOwned
-    : `${forOwned} Re-run with \`--force\` to overwrite the other files; save any local edits first.`;
-};
 
 /** A bundle a lockfile replay did not install, why, and what to do. */
 interface LockfileReplayFailure {
@@ -1444,6 +1418,8 @@ interface RecordReplayData {
   skipped: ReplaySkip[];
   needsReinstall: { bundleId: string; version: string }[];
   failures: ReplaySkip[];
+  /** Files the replay replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
   /** Bundles only in the old `prompt-registry.*` file, replayed with the old code. */
   oldFile?: OldFileReplay;
   /** What the migration run before the replay did. */
@@ -1571,11 +1547,14 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
         }, result.overwritten
       ));
       data.replayed.push({ bundleId, tool, version: manifest.version, target: target.name });
+      if (result.overwritten !== undefined) {
+        data.overwritten = [...(data.overwritten ?? []), ...overwrittenOutput(result.overwritten)];
+      }
     } catch (cause) {
       if (isRecordError(cause)) {
         throw toCommandRecordError('install', cause, rollbackCompleted ? undefined : written);
       }
-      const hint = replayConflictHint(cause, true);
+      const hint = destinationConflictHint(cause, true, 'a replay of this lockfile');
       data.failures.push({
         bundleId,
         tool,
@@ -2130,7 +2109,7 @@ function handleInstallError(
   if (verbose) {
     ctx.stdout.write(`[verbose] Failed to install ${bundleId}: ${reason}\n`);
   }
-  const hint = replayConflictHint(cause, false);
+  const hint = destinationConflictHint(cause, false, 'a replay of this lockfile');
   return { success: false, reason, ...(hint === undefined ? {} : { hint }) };
 }
 

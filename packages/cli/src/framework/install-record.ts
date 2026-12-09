@@ -152,6 +152,34 @@ export const DESTINATION_CONFLICT_HINT = 'Re-run with `--force` to overwrite the
   + 'Files owned by another bundle then belong to this one.';
 
 /**
+ * Hint for a write that failed on its destinations, or `undefined` for any other failure.
+ * @param cause - The error the write failed with.
+ * @param takesOverOwned - Whether the command records the files it takes from another bundle, or cannot move
+ *   them and so never replaces them (a command working on an older lockfile).
+ * @param action - What the command does, for the hint on another bundle's files, e.g. `a replay of this lockfile`.
+ */
+export const destinationConflictHint = (cause: unknown, takesOverOwned: boolean, action: string): string | undefined => {
+  const { code, conflicts } = (cause ?? {}) as { code?: unknown; conflicts?: unknown };
+  if (code !== 'BUNDLE.DESTINATION_CONFLICT' || !Array.isArray(conflicts)) {
+    return undefined;
+  }
+  if (takesOverOwned) {
+    return DESTINATION_CONFLICT_HINT;
+  }
+  const owners = [...new Set((conflicts as InstallDestinationConflict[])
+    .filter((conflict) => conflict.reason === 'owned-by-another-bundle')
+    .map((conflict) => conflict.ownerBundleId ?? 'another bundle'))].toSorted();
+  if (owners.length === 0) {
+    return 'Re-run with `--force` to overwrite these files; save any local edits first.';
+  }
+  const forOwned = `Files owned by ${owners.join(', ')} are not replaced by ${action}, even with \`--force\`: `
+    + 'uninstall that bundle first, or install this bundle with `install --force`, which moves them to it.';
+  return (conflicts as InstallDestinationConflict[]).every((conflict) => conflict.reason === 'owned-by-another-bundle')
+    ? forOwned
+    : `${forOwned} Re-run with \`--force\` to overwrite the other files; save any local edits first.`;
+};
+
+/**
  * The policy for an install that records its files: with `--force` it also
  * takes files another bundle records, and the record moves them to this bundle.
  * @param policy - From {@link installDestinationWritePolicy}.

@@ -905,6 +905,37 @@ const unknownBundleWarning = (kept: ProfileUnknownBundle): string =>
   + `run \`ai-primitives-hub uninstall ${kept.bundleId}\` to remove the entry (its files are kept)`;
 
 /**
+ * The files taken with `--force` that a rollback put back to their earlier bytes, so they
+ * can go back to their earlier entries. A file that still differs, or that a retained
+ * install still uses, stays with the bundle that records it now.
+ * @param ctx CLI context.
+ * @param released Files taken from other bundles' entries.
+ * @param snapshots State of the files before the run.
+ * @param retained Absolute paths a retained install or update wrote.
+ */
+async function restoredReleases(
+  ctx: Context,
+  released: readonly ReleasedRecordFile[],
+  snapshots: readonly TargetWriteSnapshot[],
+  retained: ReadonlySet<string> = new Set()
+): Promise<ReleasedRecordFile[]> {
+  const kept = new Set([...retained].map((file) => path.resolve(file)));
+  const restored: ReleasedRecordFile[] = [];
+  for (const item of released) {
+    const file = path.resolve(item.location.root, ...item.file.path.split('/'));
+    const before = snapshots.find((snapshot) => path.resolve(snapshot.path) === file)?.bytes;
+    if (before === undefined || before === null || kept.has(file) || !(await ctx.fs.exists(file))) {
+      continue;
+    }
+    const current = await ctx.fs.readFileBytes(file);
+    if (current.length === before.length && current.every((byte, index) => byte === before[index])) {
+      restored.push(item);
+    }
+  }
+  return restored;
+}
+
+/**
  * Best-effort undo of a failed activation: deactivate the profile from
  * the state app's lifecycle saved (removes the bundles recorded in target
  * lockfiles, clears the activation state and hub `active` flag), then roll
@@ -946,13 +977,9 @@ async function rollbackProfileActivation(
       failures.push(error);
     }
   }
-  // A file taken with --force that has its earlier bytes again goes back to its earlier entry.
-  const restored = new Set(report.rollbackSnapshots
-    .filter((snapshot) => snapshot.bytes !== undefined && snapshot.bytes !== null)
-    .map((snapshot) => path.resolve(snapshot.path)));
   for (const { service, files } of report.released) {
     try {
-      await service.restoreReleased(files.filter((item) => restored.has(path.resolve(item.location.root, ...item.file.path.split('/')))));
+      await service.restoreReleased(await restoredReleases(ctx, files, report.rollbackSnapshots));
     } catch (error) {
       failures.push(error);
     }
@@ -1469,8 +1496,9 @@ async function runProfileInstall(
           keepPaths.set(bundleId, new Set([...(keepPaths.get(bundleId) ?? []), ...restored]));
           await recordRepositoryUninstall({ ...uninstall, keepPaths }, bundleId);
           // A file taken from another bundle and restored to its earlier bytes is that bundle's again.
-          const released = (releasedFiles.get(target.name)?.get(bundleId) ?? []).filter((item) => restored.includes(item.file.path));
-          await uninstall.service.restoreReleased(released);
+          await uninstall.service.restoreReleased(await restoredReleases(
+            ctx, releasedFiles.get(target.name)?.get(bundleId) ?? [], addedSnapshots.get(target.name)?.get(bundleId) ?? [], retainedFiles
+          ));
         }
       }
       return;

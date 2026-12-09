@@ -762,7 +762,7 @@ profiles:
 
   describe('profile install', () => {
     const bundleId = 'acme-org-sample-skills-sample-skills';
-    type RecordFile = { bundles?: Record<string, { tools: Record<string, { version: string; files: { path: string; checksum: string }[] }> }> };
+    type RecordFile = { bundles?: Record<string, { name?: string; tools: Record<string, { version: string; files: { path: string; checksum: string }[] }> }> };
     const readRecordFile = (file: string): Promise<RecordFile> => readInstallRecord<RecordFile>(file).catch(() => ({ bundles: {} }));
     // Bundle id to version, for one tool's entries in a record file.
     const versionsIn = async (file: string, tool: string): Promise<Record<string, string>> =>
@@ -1174,6 +1174,30 @@ profiles:
       await expect(readFile(prompt, 'utf8')).resolves.toBe('# Hello Prompt\n');
       expect(await repoVersions(repoDir)).toEqual({});
       expect(await versionsIn(recordPathIn(repoDir), 'vscode-insiders')).toEqual({ [bundleId]: '1.8.1' });
+    });
+
+    it('leaves a file taken with --force with the updated bundle that keeps it on rollback', async () => {
+      const repoDir = path.join(workspace, 'shared-repo');
+      await addRepoTargets(repoDir, ['repo-vscode']);
+      expect((await run([
+        'target', 'add', 'repo-insiders', '--type', 'vscode-insiders', '--scope', 'repository',
+        '--workspace-root', repoDir, '-o', 'json'
+      ])).exitCode).toBe(0);
+      expect((await run(['profile', 'install', 'organization-sample-developer', '--target', 'repo-insiders', '-o', 'json'])).exitCode).toBe(0);
+      // An older version of the bundle on one tool, and another bundle that records the shared prompt for the other.
+      await editRecord(recordPathIn(repoDir), (edited) => {
+        const bundle = edited.bundles![bundleId];
+        bundle.tools['vscode-insiders'].version = '1.0.0';
+        edited.bundles!['other-bundle'] = { ...structuredClone(bundle), name: 'other-bundle', tools: { vscode: structuredClone(bundle.tools['vscode-insiders']) } };
+      });
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'repo-vscode,repo-insiders', '--force', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      const record = await readRecordFile(recordPathIn(repoDir));
+      expect(record.bundles?.['other-bundle'].tools.vscode.files).toEqual([]);
+      expect(record.bundles?.[bundleId].tools['vscode-insiders'].files.map((file) => file.path)).toEqual(['.github/prompts/hello.prompt.md']);
     });
 
     it.each(['install', 'activate'])('retains the saved payload when record recovery fails during %s', async (command) => {

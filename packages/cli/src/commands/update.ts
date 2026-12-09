@@ -86,6 +86,7 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  destinationConflictHint,
   failWith,
   findProjectLockfile,
   finishRecordRun,
@@ -713,7 +714,9 @@ async function applyUpdates(
       updateResults.push({ bundleId: candidate.bundleId, from: candidate.from, to: candidate.to });
       updatedCount++;
     } catch (err) {
-      const failure = `Failed to update ${candidate.bundleId}: ${err instanceof Error ? err.message : String(err)}`;
+      const hint = destinationConflictHint(err, false, 'an update from this lockfile');
+      const failure = `Failed to update ${candidate.bundleId}: ${err instanceof Error ? err.message : String(err)}`
+        + (hint === undefined ? '' : `; hint: ${hint}`);
       failures.push(failure);
     }
   }
@@ -1182,7 +1185,9 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
           }
         }
       } catch (error) {
-        failures.push(`Failed to update ${item.bundleId} for ${item.tool}: ${error instanceof Error ? error.message : String(error)}`);
+        const hint = destinationConflictHint(error, true, 'this update');
+        failures.push(`Failed to update ${item.bundleId} for ${item.tool}: ${error instanceof Error ? error.message : String(error)}`
+          + (hint === undefined ? '' : `; hint: ${hint}`));
       }
     }
     warnings.push(...await finishRecordRun(service, changes));
