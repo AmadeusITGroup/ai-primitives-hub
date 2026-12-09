@@ -98,6 +98,7 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  DESTINATION_CONFLICT_HINT,
   failWith,
   findProjectLockfile,
   finishRecordRun,
@@ -406,10 +407,8 @@ const skippedWarnings = (skipped: readonly SkippedBundleContent[]): string[] | u
  * @param otherwise - Hint for any other failure.
  */
 const installFailureHint = (code: string, otherwise: string): string => (code === 'BUNDLE.DESTINATION_CONFLICT'
-  ? FORCE_HINT
+  ? DESTINATION_CONFLICT_HINT
   : otherwise);
-
-const FORCE_HINT = 'Re-run with `--force` to overwrite these files; save any local edits first. Files owned by another bundle then belong to this one.';
 
 /**
  * Hint for a replay entry that failed on its destinations, or `undefined` for any other failure.
@@ -423,7 +422,7 @@ const replayConflictHint = (cause: unknown, takesOverOwned: boolean): string | u
     return undefined;
   }
   if (takesOverOwned) {
-    return FORCE_HINT;
+    return DESTINATION_CONFLICT_HINT;
   }
   const owners = [...new Set((conflicts as InstallDestinationConflict[])
     .filter((conflict) => conflict.reason === 'owned-by-another-bundle')
@@ -1358,6 +1357,17 @@ async function performLockfileInstall(
     prepared,
     sourceAwareDependencyCache
   });
+  // A repository's older lockfile moves into the install record before the replay; running the
+  // command again then replays nothing, so a failed bundle has to be installed again instead.
+  if (bundleIds.length > 0 && !(await ctx.fs.exists(lockPath))) {
+    for (const failure of failures) {
+      if (failure.hint !== undefined) {
+        failure.hint = `${path.basename(lockPath)} was moved into the install record, so running this command again replays nothing. `
+          + `Install ${failure.bundleId} again with \`install ${failure.bundleId} --force\` and its \`--source\` or \`--from\`; `
+          + 'save any local edits first.';
+      }
+    }
+  }
 
   const status = failures.length === 0 ? 'ok' : 'warning';
   formatOutput({

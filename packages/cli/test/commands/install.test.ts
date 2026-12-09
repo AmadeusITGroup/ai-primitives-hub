@@ -1411,6 +1411,26 @@ agents:
       expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
     });
 
+    it('points a replay of a migrated older lockfile to installing the bundle again (#756)', async () => {
+      const oldPath = path.join(workspace, 'prompt-registry.lock.json');
+      await writeOldLockfile(oldPath, { 'local-foo': { version: '1.0.0', files: ['prompts/hello.prompt.md'] } },
+        { 'old-src': { type: 'local', url: bundleDir } });
+      await mkdir(path.dirname(vscodePrompt()), { recursive: true });
+      await writeFile(vscodePrompt(), '# Installed by an earlier release\n');
+
+      const replay = await run(['install', '--lockfile', oldPath, '--target', 'repo-vscode', '-o', 'json']);
+
+      expect(replay.exitCode, replay.stdout).toBe(1);
+      const [failure] = parseJson<{ failures: { bundleId: string; hint?: string }[] }>(replay.stdout).data.failures;
+      expect(failure.hint).toContain('prompt-registry.lock.json was moved into the install record');
+      expect(failure.hint).toContain('`install local-foo --force`');
+
+      const reinstall = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--force', '-o', 'json']);
+
+      expect(reinstall.exitCode, reinstall.stdout).toBe(0);
+      expect(await readFile(vscodePrompt(), 'utf8')).toContain('Hello Prompt');
+    });
+
     it('refuses to replace a managed prompt after local modification', async () => {
       const first = await installTo('repo-vscode');
       expect(first.exitCode, first.stdout).toBe(0);

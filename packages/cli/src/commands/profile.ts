@@ -87,6 +87,7 @@ import {
   type Context,
   createHttpClientAndTokens,
   createHubManager,
+  DESTINATION_CONFLICT_HINT,
   failWith,
   formatOutput,
   installDestinationWritePolicy,
@@ -808,23 +809,28 @@ function requiredBundleMissingError(
   const relevant = failures.filter((f) => missing.includes(f.bundleId));
   const suffix = detail === undefined ? '' : `. ${detail}`;
   const context = { hubId, profileId, missingRequiredBundles: missing };
-  // Files from before the install record (an earlier release, the extension,
-  // or by hand) only need `--force`; say so instead of pointing at sources.
-  const unrecorded = missing.every((id) => relevant.some((f) => f.bundleId === id))
-    && relevant.every((f) => f.conflicts !== undefined && f.conflicts.length > 0
-      && f.conflicts.every((c) => c.reason === 'unrecorded-file'));
-  if (unrecorded) {
-    const paths = [...new Set(relevant.flatMap((f) => f.conflicts?.map((c) => c.path) ?? []))].toSorted();
+  // Destination conflicts of any reason only need `--force`; say so instead of pointing at sources.
+  const onlyConflicts = missing.every((id) => relevant.some((f) => f.bundleId === id))
+    && relevant.every((f) => f.conflicts !== undefined && f.conflicts.length > 0);
+  if (onlyConflicts) {
+    const conflicts = relevant.flatMap((f) => f.conflicts ?? []);
+    const paths = [...new Set(conflicts.map((c) => c.path))].toSorted();
     const files = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
-    const perBundle = relevant.map((f) => `${f.bundleId} (${f.target}): ${files(f.conflicts?.length ?? 0)}`);
+    const perBundle = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
+    const unrecorded = conflicts.some((c) => c.reason === 'unrecorded-file')
+      ? ' Files not in the install record were installed by an earlier CLI or extension release, or by hand.'
+      : '';
     return new RegistryError({
       code: 'HUB.REQUIRED_BUNDLE_MISSING',
       message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}. `
-        + `${files(paths.length)} already ${paths.length === 1 ? 'exists' : 'exist'} and ${paths.length === 1 ? 'is' : 'are'} `
-        + `not in the install record (${perBundle.join('; ')})${suffix}`,
-      hint: 'These files were installed before the install record (by an earlier CLI or extension release) or by hand. '
-        + 'Re-run the command with `--force` to replace and record them; save any local edits first.',
-      context: { ...context, unrecordedFiles: paths }
+        + `${files(paths.length)} ${paths.length === 1 ? 'is' : 'are'} in the way: ${perBundle.join('; ')}${suffix}`,
+      hint: DESTINATION_CONFLICT_HINT + unrecorded,
+      context: {
+        ...context,
+        conflictingFiles: conflicts
+          .map((c) => ({ path: c.path, reason: c.reason, ...(c.ownerBundleId === undefined ? {} : { owner: c.ownerBundleId }) }))
+          .toSorted((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)))
+      }
     });
   }
   const reasons = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);

@@ -146,6 +146,10 @@ export const installDestinationWritePolicy = async (
   };
 };
 
+/** How to get past `BUNDLE.DESTINATION_CONFLICT`, for every conflict reason. */
+export const DESTINATION_CONFLICT_HINT = 'Re-run with `--force` to overwrite these files; save any local edits first. '
+  + 'Files owned by another bundle then belong to this one.';
+
 /**
  * The policy for an install that records its files: with `--force` it also
  * takes files another bundle records, and the record moves them to this bundle.

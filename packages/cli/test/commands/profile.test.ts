@@ -119,7 +119,12 @@ interface JsonEnvelope<T> {
 }
 
 interface ErrorEnvelope {
-  errors: { code: string; message: string; hint?: string; context?: { unrecordedFiles?: string[] } }[];
+  errors: {
+    code: string;
+    message: string;
+    hint?: string;
+    context?: { conflictingFiles?: { path: string; reason: string; owner?: string }[] };
+  }[];
 }
 
 describe('profile activate/deactivate', () => {
@@ -284,10 +289,11 @@ profiles:
     expect(refused.exitCode).toBe(1);
     const error = (JSON.parse(refused.stdout) as ErrorEnvelope).errors[0];
     expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
-    expect(error.message).toContain('1 file already exists and is not in the install record');
-    expect(error.hint).toContain('--force');
+    expect(error.message).toContain(`1 file is in the way: local-foo (copilot): install destination conflict: ${prompt} already exists and is not recorded`);
+    expect(error.hint).toContain('Re-run with `--force`');
+    expect(error.hint).toContain('earlier CLI or extension release');
     expect(error.hint).not.toContain('required: false');
-    expect(error.context?.unrecordedFiles).toEqual([prompt]);
+    expect(error.context?.conflictingFiles).toEqual([{ path: prompt, reason: 'unrecorded-file' }]);
     expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
 
     const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
@@ -307,6 +313,11 @@ profiles:
 
     expect(refused.exitCode).toBe(1);
     expect(refused.stdout).toContain('is owned by bundle other-bundle');
+    const error = (JSON.parse(refused.stdout) as ErrorEnvelope).errors[0];
+    expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
+    expect(error.hint).toContain('Re-run with `--force`');
+    expect(error.hint).not.toContain('earlier CLI or extension release');
+    expect(error.context?.conflictingFiles).toEqual([{ path: prompt, reason: 'owned-by-another-bundle', owner: 'other-bundle' }]);
 
     const forced = await run(['profile', 'activate', 'backend', '--target', 'copilot', '--force', '-o', 'json']);
 
@@ -785,8 +796,8 @@ profiles:
       expect(refused.exitCode).toBe(1);
       const error = (JSON.parse(refused.stdout) as ErrorEnvelope).errors[0];
       expect(error.code).toBe('HUB.REQUIRED_BUNDLE_MISSING');
-      expect(error.message).toContain('1 file already exists and is not in the install record');
-      expect(error.hint).toContain('--force');
+      expect(error.message).toContain('1 file is in the way');
+      expect(error.hint).toContain('Re-run with `--force`');
       expect(error.hint).not.toContain('required: false');
       expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
 

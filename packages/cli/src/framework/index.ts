@@ -121,6 +121,7 @@ export {
   overwriteWarnings,
   overwrittenOutput,
   takingOverOwnedFiles,
+  DESTINATION_CONFLICT_HINT,
   unrecordedDestinationWritePolicy,
   bundleMcpOf,
   checkPlannedInstallMcp,

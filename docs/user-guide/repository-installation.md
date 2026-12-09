@@ -205,6 +205,10 @@ Repository scope requires an open workspace. Open a folder or workspace first.
 
 If multiple team members install bundles simultaneously, merge `ai-primitives-hub.lock.json` like any other file. A record that cannot be read after the merge stops the next change with a `RECORD.*` error naming the file, and nothing is written; fix the file and try again.
 
+### Files in the way of a command-line install
+
+`ai-primitives-hub install`, `profile install` and `profile activate` stop with `BUNDLE.DESTINATION_CONFLICT` when a file they would write already exists and the record does not list it, another bundle's record entry lists it, or it was edited after install. Nothing is written. Re-run the command with `--force` to replace those files, after saving any local edits. A file another bundle installed then belongs to the bundle you install, so uninstalling the other bundle later keeps it. The command prints one warning per replaced file.
+
 ### Bundles listed as needing a reinstall
 
 These came from an older `prompt-registry` file. Install or update the bundle to record it for your tool, or uninstall it to drop the entry (its files are kept).
