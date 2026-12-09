@@ -30,6 +30,7 @@ import {
   type RecordSelection,
   type RecordSourceInput,
   type RecordStore,
+  type ReleasedRecordFile,
   resolveExcludeFile,
   resolveLayoutAsync,
   resolveMcpLayoutConfig,
@@ -276,6 +277,15 @@ export const overwrittenOutput = (
     ...(conflict.reason === 'unrecorded-file' || conflict.ownerBundleId === undefined ? {} : { previousOwner: conflict.ownerBundleId })
   }));
 
+/**
+ * {@link overwriteWarnings} for a list already in its output form.
+ * @param output - From {@link overwrittenOutput}.
+ * @returns Warning lines, sorted by path.
+ */
+export const overwrittenOutputWarnings = (output: ReturnType<typeof overwrittenOutput> | undefined): string[] =>
+  overwriteWarnings(output?.map(({ previousOwner, ...replaced }) =>
+    (previousOwner === undefined ? replaced : { ...replaced, ownerBundleId: previousOwner })));
+
 /** A bundle's MCP servers, from its deployment manifest, and what names them. */
 export interface BundleMcpServers {
   /** The deployment manifest's `mcpServers`. */
@@ -448,6 +458,8 @@ export interface RecordedRepositoryInstall {
   deleted: string[];
   /** Non-fatal problems: exclude-file updates and skipped deletions. */
   warnings: string[];
+  /** Files `--force` took from other bundles' entries; `service.restoreReleased` gives them back on rollback. */
+  released?: ReleasedRecordFile[];
 }
 
 /**
@@ -704,7 +716,8 @@ export const recordRepositoryInstall = async (
   return {
     lockfile: prepared.location.path,
     deleted: removal.deleted,
-    warnings: [...overwriteWarnings(install.overwritten), ...mcpWarnings, ...change.warnings, ...removal.warnings]
+    warnings: [...overwriteWarnings(install.overwritten), ...mcpWarnings, ...change.warnings, ...removal.warnings],
+    ...(change.released === undefined ? {} : { released: change.released })
   };
 };
 

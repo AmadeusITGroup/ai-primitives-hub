@@ -333,6 +333,32 @@ describe('repository install record', () => {
 
       expect(filesIn(committed, BUNDLE, 'kiro')).toEqual(['docs/shared.md']);
     });
+
+    it('gives the released paths back with restoreReleased, as a rollback of the takeover does', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a', location: localOnly });
+      await install('vscode', ['.github/agents/people.agent.md', '.github/agents/staff.agent.md'], { bundleId: 'team-c' });
+      const before = read(localOnly).bundles['team-a'].tools.vscode.files;
+
+      const change = await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/people.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md'), path.join(root, '.github', 'agents', 'people.agent.md')]
+      });
+      expect(change.released?.map((item) => [item.location.path, item.bundleId, item.tool, item.file.path])).toEqual([
+        [committed.path, 'team-c', 'vscode', '.github/agents/people.agent.md'],
+        [localOnly.path, 'team-a', 'vscode', '.github/agents/shared.agent.md']
+      ]);
+      await service.recordUninstall({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+      await service.restoreReleased(change.released ?? []);
+
+      expect(read(localOnly).bundles['team-a'].tools.vscode.files).toEqual(before);
+      expect(filesIn(committed, 'team-c', 'vscode').toSorted()).toEqual(['.github/agents/people.agent.md', '.github/agents/staff.agent.md']);
+    });
+
+    it('reports nothing released when no other bundle listed the path', async () => {
+      const change = await install('vscode', ['docs/shared.md'], { takeOverPaths: [path.join(root, 'docs', 'shared.md')] });
+
+      expect(change.released).toBeUndefined();
+    });
   });
 
   it('keeps both entries when two installs at one root are recorded at the same time', async () => {

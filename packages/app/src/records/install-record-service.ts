@@ -174,12 +174,24 @@ export interface SiblingSync {
   synced: boolean;
 }
 
+/** A file `takeOverPaths` removed from another bundle's entry. */
+export interface ReleasedRecordFile {
+  /** Record file holding the entry. */
+  location: RecordLocation;
+  bundleId: string;
+  tool: string;
+  /** The file as that entry recorded it. */
+  file: RecordedFile;
+}
+
 /** Outcome of {@link InstallRecordService.recordInstall}. */
 export interface RecordInstallResult extends RecordChange {
   /** Non-fatal problems from the saves, for the caller to log. */
   warnings: string[];
   /** Sibling entries found by the shared-folder sync, sorted by tool; empty for an uninstall. */
   siblings: SiblingSync[];
+  /** Files taken from other bundles' entries, for {@link InstallRecordService.restoreReleased} to give back. */
+  released?: ReleasedRecordFile[];
 }
 
 /** One `status` row: one (bundle, tool) entry of a record file. */
@@ -794,30 +806,29 @@ export class InstallRecordService {
 
   /**
    * Remove paths from every entry of another bundle, so they belong to the bundle being installed.
-   * @param record - Record file to change.
+   * @param file - Record file to change.
    * @param bundleId - Key of the bundle being installed.
    * @param identity - Its identity; entries of the same identity are its own.
    * @param paths - Record-relative paths to release.
-   * @returns Whether an entry changed.
+   * @returns The files removed.
    */
-  private releasePaths(record: InstallRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): boolean {
-    let changed = false;
+  private releasePaths(file: LoadedRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): ReleasedRecordFile[] {
+    const released: ReleasedRecordFile[] = [];
     if (paths.size === 0) {
-      return changed;
+      return released;
     }
-    for (const [key, bundle] of Object.entries(record.bundles)) {
-      for (const entry of Object.values(bundle.tools)) {
+    for (const [key, bundle] of Object.entries(file.record.bundles)) {
+      for (const [tool, entry] of Object.entries(bundle.tools)) {
         if (key === bundleId || recordIdentityOf(key, entry.version) === identity) {
           continue;
         }
-        const kept = entry.files.filter((file) => !paths.has(file.path));
-        if (kept.length !== entry.files.length) {
-          entry.files = kept;
-          changed = true;
-        }
+        released.push(...entry.files
+          .filter((recorded) => paths.has(recorded.path))
+          .map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
+        entry.files = entry.files.filter((recorded) => !paths.has(recorded.path));
       }
     }
-    return changed;
+    return released;
   }
 
   // Also removes the bundle when no tool is left.
@@ -1075,8 +1086,8 @@ export class InstallRecordService {
 
     const identity = recordIdentityOf(bundleId, input.version);
     const takenOver = new Set(await Promise.all((input.takeOverPaths ?? []).map((taken) => this.toRelative(location.root, taken))));
-    this.releasePaths(target.record, bundleId, identity, takenOver);
-    const releasedOther = other !== undefined && this.releasePaths(other.record, bundleId, identity, takenOver);
+    const released = this.releasePaths(target, bundleId, identity, takenOver);
+    const releasedOther = other === undefined ? [] : this.releasePaths(other, bundleId, identity, takenOver);
     const previous = this.removeSameIdentity(target.record, bundleId, identity, tool);
     const moved = other === undefined ? [] : this.removeSameIdentity(other.record, bundleId, identity, tool);
     previous.push(...moved);
@@ -1145,7 +1156,7 @@ export class InstallRecordService {
     this.clearUnknown(target.record, bundleId, identity);
 
     const warnings = [...(await this.save(location, target.record)).warnings];
-    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther || sync.changed.has(other))) {
+    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther.length > 0 || sync.changed.has(other))) {
       try {
         warnings.push(...(await this.saveOther(other)));
       } catch (cause) {
@@ -1172,8 +1183,40 @@ export class InstallRecordService {
       ...(removedMcpServers.length > 0 ? { removedMcpServers } : {}),
       location,
       warnings,
-      siblings: sync.siblings
+      siblings: sync.siblings,
+      ...(released.length + releasedOther.length > 0 ? { released: [...released, ...releasedOther] } : {})
     };
+  }
+
+  /**
+   * Give files back to the entries {@link recordInstall} took them from, as when the
+   * install that took them is undone. An entry that is gone, or lists the path again, is left as is.
+   * @param released - From {@link RecordInstallResult.released}.
+   * @throws {RegistryError} Any `RECORD.*` load or save error.
+   */
+  public async restoreReleased(released: readonly ReleasedRecordFile[]): Promise<void> {
+    const byFile = new Map<string, ReleasedRecordFile[]>();
+    for (const item of released) {
+      byFile.set(item.location.path, [...(byFile.get(item.location.path) ?? []), item]);
+    }
+    for (const items of byFile.values()) {
+      const { location } = items[0];
+      await serializeByRoot(location.root, async () => {
+        const { record } = await this.store.load(location);
+        let changed = false;
+        for (const item of items) {
+          const bundle = Object.hasOwn(record.bundles, item.bundleId) ? record.bundles[item.bundleId] : undefined;
+          const entry = bundle !== undefined && Object.hasOwn(bundle.tools, item.tool) ? bundle.tools[item.tool] : undefined;
+          if (entry !== undefined && !entry.files.some((file) => file.path === item.file.path)) {
+            entry.files.push(item.file);
+            changed = true;
+          }
+        }
+        if (changed) {
+          await this.save(location, record);
+        }
+      });
+    }
   }
 
   /**

@@ -207,7 +207,7 @@ If multiple team members install bundles simultaneously, merge `ai-primitives-hu
 
 ### Files in the way of a command-line install
 
-`ai-primitives-hub install`, `profile install` and `profile activate` stop with `BUNDLE.DESTINATION_CONFLICT` when a file they would write already exists and the record does not list it, another bundle's record entry lists it, or it was edited after install. Nothing is written. Re-run the command with `--force` to replace those files, after saving any local edits. A file another bundle installed then belongs to the bundle you install, so uninstalling the other bundle later keeps it. The command prints one warning per replaced file.
+`ai-primitives-hub install`, `profile install` and `profile activate` refuse to install a bundle when a file they would write already exists and the record does not list it, another bundle's record entry lists it, or it was edited after install. That bundle writes nothing. `install` stops with `BUNDLE.DESTINATION_CONFLICT`. The profile commands list the bundle under `Failures:` and exit 1, keeping the bundles that installed; for a `required: true` bundle they fail with `HUB.REQUIRED_BUNDLE_MISSING` and remove the bundles the run added (see [Bundle Install](../reference/commands.md#bundle-install-cli)). Re-run the command with `--force` to replace those files, after saving any local edits. A file another bundle installed then belongs to the bundle you install, so uninstalling the other bundle later keeps it. The command prints one warning per replaced file.
 
 ### Bundles listed as needing a reinstall
 

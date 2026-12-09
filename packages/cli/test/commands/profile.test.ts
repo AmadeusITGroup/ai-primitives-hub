@@ -726,6 +726,25 @@ profiles:
     expect((JSON.parse(current.stdout) as JsonEnvelope<{ active: unknown }>).data.active).toBeNull();
   });
 
+  it('gives a file taken with --force back to its owner when the activation rolls back', async () => {
+    const otherDir = path.join(workspace, 'other-bundle');
+    await writeReleaseArchive(otherDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+    expect((await run(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+    const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+    const ownerBytes = await readFile(prompt);
+
+    const result = await run(['profile', 'activate', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+    expect(await readFile(prompt)).toEqual(ownerBytes);
+    const record = await readInstallRecord(userRecordPath(env()));
+    expect(Object.keys(record.bundles)).toEqual(['other-bundle']);
+    expect(record.bundles['other-bundle'].tools['copilot-cli'].files.map((file) => file.path)).toEqual(['target/prompts/hello.prompt.md']);
+    // Still its own file: reinstalling the owner needs no --force.
+    expect((await run(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+  });
+
   it('keeps the source hint when a required bundle fails for another reason than an unrecorded file', async () => {
     const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
     await mkdir(path.dirname(prompt), { recursive: true });
@@ -835,6 +854,42 @@ profiles:
       expect(result.stdout).toContain('acme-org-sample-skills-other-bundle');
       expect(await readFile(prompt, 'utf8')).toBe('# Personal prompt\n');
       expect(await recordedBundleIds()).toEqual([]);
+    });
+
+    it('gives a file taken with --force back to its owner when the batch rolls back', async () => {
+      const otherDir = path.join(workspace, 'other-bundle');
+      await writeReleaseArchive(otherDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+      expect((await run(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+      const ownerBytes = await readFile(prompt);
+
+      const result = await run(['profile', 'install', 'partial-required', '--target', 'copilot', '--force', '-o', 'json']);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('HUB.REQUIRED_BUNDLE_MISSING');
+      expect(await readFile(prompt)).toEqual(ownerBytes);
+      expect(await recordedBundleIds()).toEqual(['other-bundle']);
+      const record = await readRecordFile(userRecordPath(env()));
+      expect(record.bundles?.['other-bundle'].tools['copilot-cli'].files.map((file) => file.path)).toEqual(['target/prompts/hello.prompt.md']);
+      expect((await run(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+    });
+
+    it('records a file an already installed bundle takes back with --force', async () => {
+      expect((await run(['profile', 'install', 'install-only', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+      const otherDir = path.join(workspace, 'other-bundle');
+      await writeReleaseArchive(otherDir, createLegacyReleaseArchive({ id: 'other-bundle' }));
+      expect((await run(['install', 'other-bundle', '--from', otherDir, '--target', 'copilot', '--force', '-o', 'json'])).exitCode).toBe(0);
+      const prompt = path.join(targetDir, 'prompts', 'hello.prompt.md');
+
+      const result = await run(['profile', 'install', 'install-only', '--target', 'copilot', '--force', '-o', 'json']);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      const envelope = JSON.parse(result.stdout) as JsonEnvelope<{ alreadyInstalled: unknown[] }> & { warnings?: string[] };
+      expect(envelope.data.alreadyInstalled).toEqual([{ bundleId, version: '1.8.1' }]);
+      expect(envelope.warnings).toContain(`overwrote ${prompt} (was owned by other-bundle)`);
+      const record = await readRecordFile(userRecordPath(env()));
+      expect(record.bundles?.[bundleId].tools['copilot-cli'].files.map((file) => file.path)).toContain('target/prompts/hello.prompt.md');
+      expect(record.bundles?.['other-bundle'].tools['copilot-cli'].files.map((file) => file.path)).not.toContain('target/prompts/hello.prompt.md');
     });
 
     it('keeps a restored original file when its bytes match the installed bundle', async () => {

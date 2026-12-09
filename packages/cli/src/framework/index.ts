@@ -120,6 +120,7 @@ export {
   installDestinationWritePolicy,
   overwriteWarnings,
   overwrittenOutput,
+  overwrittenOutputWarnings,
   takingOverOwnedFiles,
   DESTINATION_CONFLICT_HINT,
   unrecordedDestinationWritePolicy,

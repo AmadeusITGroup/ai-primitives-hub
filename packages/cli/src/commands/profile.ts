@@ -35,6 +35,7 @@ import {
   githubRepoSlugForSource,
   type HubConfigStore,
   type HubManager,
+  type InstallRecordService,
   type Lockfile,
   type LockfileBundleEntry,
   type LockfileSourceEntry,
@@ -45,6 +46,7 @@ import {
   type RecordHubInput,
   recordIdentityOf,
   type RecordSourceInput,
+  type ReleasedRecordFile,
   removeBundleEntry,
   removeSupersededFiles,
   resolveUserConfigPaths,
@@ -944,6 +946,17 @@ async function rollbackProfileActivation(
       failures.push(error);
     }
   }
+  // A file taken with --force that has its earlier bytes again goes back to its earlier entry.
+  const restored = new Set(report.rollbackSnapshots
+    .filter((snapshot) => snapshot.bytes !== undefined && snapshot.bytes !== null)
+    .map((snapshot) => path.resolve(snapshot.path)));
+  for (const { service, files } of report.released) {
+    try {
+      await service.restoreReleased(files.filter((item) => restored.has(path.resolve(item.location.root, ...item.file.path.split('/')))));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   if (failures.length > 0) {
     throw new AggregateError(failures, failures.map((error) => error instanceof Error ? error.message : String(error)).join('; '));
   }
@@ -959,6 +972,8 @@ interface TargetProfileSyncReport {
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
+  /** Files `--force` took from other bundles' record entries, given back when the activation rolls back. */
+  released: { service: InstallRecordService; files: ReleasedRecordFile[] }[];
   /** Unexpected error (e.g. a record or lockfile I/O error) that app's lifecycle would otherwise swallow. */
   error?: Error;
 }
@@ -984,7 +999,7 @@ function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
   const report: TargetProfileSyncReport = {
-    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: []
+    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: [], released: []
   };
   return {
     report,
@@ -1148,6 +1163,9 @@ async function installProfileBundles(
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
         }
         report.warnings.push(...recorded.warnings);
+        if (recorded.released !== undefined) {
+          report.released.push({ service: record.service, files: recorded.released });
+        }
       }
       synced.set(bundleRef.id, outcome.entry.version);
     }
@@ -1415,6 +1433,8 @@ async function runProfileInstall(
   const originalSnapshots = new Map<string, TargetWriteSnapshot>();
   const retainedFiles = new Set<string>();
   const createdEntries = new Map<string, Map<string, InstallStatus>>();
+  // Files a new bundle took from other bundles' record entries with --force, per target and bundle.
+  const releasedFiles = new Map<string, Map<string, ReleasedRecordFile[]>>();
   const statusRank = { unchanged: 0, updated: 1, new: 2 } as const;
   // Each bundle's install outcome across targets (the strongest change wins).
   const installed = new Map<string, { version: string; status: InstallStatus }>();
@@ -1448,6 +1468,9 @@ async function runProfileInstall(
           const keepPaths = new Map(uninstall.keepPaths);
           keepPaths.set(bundleId, new Set([...(keepPaths.get(bundleId) ?? []), ...restored]));
           await recordRepositoryUninstall({ ...uninstall, keepPaths }, bundleId);
+          // A file taken from another bundle and restored to its earlier bytes is that bundle's again.
+          const released = (releasedFiles.get(target.name)?.get(bundleId) ?? []).filter((item) => restored.includes(item.file.path));
+          await uninstall.service.restoreReleased(released);
         }
       }
       return;
@@ -1602,8 +1625,9 @@ async function runProfileInstall(
         }
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
-      } else if (record !== undefined && status !== 'unchanged') {
-        // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files.
+      } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0)) {
+        // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
+        // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
           // Noted before recording, so a failed record still undoes the files.
           noteAddedWrite(target, bundleRef.id, outcome.written, outcome.rollbackSnapshots);
@@ -1623,6 +1647,9 @@ async function runProfileInstall(
           records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
         }
         warnings.push(...recorded.warnings);
+        if (status === 'new' && recorded.released !== undefined) {
+          releasedFiles.set(target.name, (releasedFiles.get(target.name) ?? new Map<string, ReleasedRecordFile[]>()).set(bundleRef.id, recorded.released));
+        }
       }
       noteInstalled(target, bundleRef.id, outcome.entry.version, status, outcome.written, outcome.rollbackSnapshots);
     }

@@ -99,6 +99,9 @@ import {
   migrateDecision,
   Option,
   type OutputFormat,
+  overwriteWarnings,
+  overwrittenOutput,
+  overwrittenOutputWarnings,
   type PreparedRecordSelection,
   prepareOldFileOnly,
   prepareRecordDecision,
@@ -342,15 +345,24 @@ export class UpdateCommand extends BaseUpdateCommand {
         return renderNoUpdates(ctx, fmt, bundleIds.length, skipped.length, discoveryFailures);
       }
 
-      const { updatedCount, updateResults, failures: updateFailures } = await applyUpdates(
+      const { updatedCount, updateResults, failures: updateFailures, overwritten } = await applyUpdates(
         toInstall, target, scope, commitMode, lockPath, ctx, http, tokens, opts.force === true
       );
       const failures = [...discoveryFailures, ...updateFailures];
 
       formatOutput({
-        ctx, command: 'update', output: fmt, status: failures.length > 0 ? 'warning' : 'ok',
-        data: { lockfile: lockPath, target: target.name, checked: bundleIds.length, updated: updatedCount, skipped: skipped.length, updates: updateResults, failures },
-        warnings: failures,
+        ctx, command: 'update', output: fmt, status: failures.length > 0 || overwritten.length > 0 ? 'warning' : 'ok',
+        data: {
+          lockfile: lockPath,
+          target: target.name,
+          checked: bundleIds.length,
+          updated: updatedCount,
+          skipped: skipped.length,
+          updates: updateResults,
+          failures,
+          ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+        },
+        warnings: [...overwriteWarnings(overwritten), ...failures],
         textRenderer: failures.length > 0
           ? (data) => {
             const lines = data.updates.length > 0
@@ -689,14 +701,15 @@ async function applyUpdates(
   http: HttpClient,
   tokens: TokenProvider,
   force: boolean
-): Promise<{ updatedCount: number; updateResults: UpdateEntry[]; failures: string[] }> {
+): Promise<{ updatedCount: number; updateResults: UpdateEntry[]; failures: string[]; overwritten: InstallDestinationConflict[] }> {
   let updatedCount = 0;
   const updateResults: UpdateEntry[] = [];
   const failures: string[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
 
   for (const candidate of toInstall) {
     try {
-      await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens, force);
+      overwritten.push(...await applyUpdate(candidate, target, scope, commitMode, lockPath, ctx, http, tokens, force));
       updateResults.push({ bundleId: candidate.bundleId, from: candidate.from, to: candidate.to });
       updatedCount++;
     } catch (err) {
@@ -705,7 +718,7 @@ async function applyUpdates(
     }
   }
 
-  return { updatedCount, updateResults, failures };
+  return { updatedCount, updateResults, failures, overwritten };
 }
 
 async function syncActiveHub(ctx: Context): Promise<void> {
@@ -736,12 +749,12 @@ async function applyUpdate(
   http: HttpClient,
   tokens: TokenProvider,
   force: boolean
-): Promise<void> {
+): Promise<InstallDestinationConflict[]> {
   const { dl, files, manifest } = await downloadCandidate(candidate, http, tokens);
   const isArtifactory = candidate.source.type === 'artifactory';
   const lock = await readLockfile(lockPath, ctx.fs);
   if (lock === null) {
-    return;
+    return [];
   }
   const lockKey = isArtifactory ? candidate.installable.ref.bundleId : manifest.id;
   const prepared = await prepareRecordForTarget(ctx, target);
@@ -780,6 +793,7 @@ async function applyUpdate(
     throw cause;
   }
   await removeSupersededFiles(writer, target, previousFiles, entry.files);
+  return result.overwritten ?? [];
 }
 
 async function downloadCandidate(
@@ -885,6 +899,8 @@ interface OldFileUpdate {
   /** Old-file-only bundles that could not be looked up or are not remote. */
   skipped: number;
   failures: string[];
+  /** Files the update replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
 }
 
 /**
@@ -1177,6 +1193,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
   const oldFile = await updateOldFileOnly(run);
   if (oldFile !== undefined) {
     data.oldFile = oldFile;
+    warnings.push(...overwrittenOutputWarnings(oldFile.overwritten));
     failures.push(...oldFile.failures);
   }
 
@@ -1230,5 +1247,11 @@ async function updateOldFileOnly(run: RecordUpdateRun): Promise<OldFileUpdate | 
   const applied = await applyUpdates(
     toInstall, target, target.scope, target.commitMode ?? 'commit', lockPath, ctx, http, tokens, run.force
   );
-  return { ...checkedOnly, updated: applied.updatedCount, updates: applied.updateResults, failures: [...failures, ...applied.failures] };
+  return {
+    ...checkedOnly,
+    updated: applied.updatedCount,
+    updates: applied.updateResults,
+    failures: [...failures, ...applied.failures],
+    ...(applied.overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(applied.overwritten) })
+  };
 }

@@ -420,6 +420,10 @@ prompts:
 
     expect(forced.exitCode, forced.stdout).toBe(0);
     expect(await readFile(path.join(kiroDir, 'steering', 'keep.prompt.md'), 'utf8')).not.toBe('# Keep v1\n');
+    const keep = path.join(kiroDir, 'steering', 'keep.prompt.md');
+    const envelope = JSON.parse(forced.stdout) as { warnings?: string[]; data: { overwritten?: unknown[] } };
+    expect(envelope.warnings).toContain(`overwrote ${keep} (not in the install record)`);
+    expect(envelope.data.overwritten).toContainEqual({ path: keep, reason: 'unrecorded-file' });
   });
 
   it('does not let --force legacy update overwrite another recorded bundle', async () => {
@@ -452,6 +456,11 @@ prompts:
     const updated = await run([...args.slice(0, -2), '--force', ...args.slice(-2)]);
 
     expect(updated.exitCode, updated.stdout).toBe(0);
+    const keep = path.join(kiroDir, 'steering', 'keep.prompt.md');
+    const envelope = JSON.parse(updated.stdout) as { status: string; warnings?: string[]; data: { overwritten?: unknown[] } };
+    expect(envelope.status).toBe('warning');
+    expect(envelope.warnings).toContain(`overwrote ${keep} (not in the install record)`);
+    expect(envelope.data.overwritten).toContainEqual({ path: keep, reason: 'unrecorded-file' });
     expect(await listFiles(kiroDir)).toEqual(['steering/keep.prompt.md', 'steering/x.prompt.md']);
     expect(await readFile(path.join(kiroDir, 'steering', 'x.prompt.md'), 'utf8')).toBe('# X v2\n');
     // A file written to the same place by both versions is kept (overwritten).

@@ -112,6 +112,7 @@ import {
   type OutputFormat,
   overwriteWarnings,
   overwrittenOutput,
+  overwrittenOutputWarnings,
   type PreparedRecordSelection,
   type PreparedRepositoryRecord,
   prepareOldFileOnly,
@@ -363,7 +364,7 @@ export interface InstallOptions {
    * own result, when one command installs several bundles and prints a
    * single summary (the interactive hub install).
    */
-  onInstalled?: (installed: { version: string }) => void;
+  onInstalled?: (installed: { version: string; warnings: string[]; overwritten?: InstallDestinationConflict[] }) => void;
   /**
    * Verbose mode: show detailed progress and error messages.
    */
@@ -983,7 +984,7 @@ async function interactiveBundleSelection(
       return 0;
     }
 
-    const { installed, failures } = await installSelectedBundles(selectedBundles, sourceMap, opts, target, ctx, fmt);
+    const { installed, failures, warnings, overwritten } = await installSelectedBundles(selectedBundles, sourceMap, opts, target, ctx, fmt);
     const failureLines = failures.map((f) => `${f.bundleId}: ${f.reason}`);
     if (installed.length === 0 && failures.length > 0) {
       return failWith(ctx, fmt, 'install', new RegistryError({
@@ -998,9 +999,15 @@ async function interactiveBundleSelection(
       ctx,
       command: 'install',
       output: fmt,
-      status: failures.length === 0 ? 'ok' : 'warning',
-      data: { installed: installed.length, total: selectedBundles.length, bundles: installed, failures },
-      warnings: failures.length > 0 ? failureLines : undefined,
+      status: failures.length === 0 && overwritten.length === 0 ? 'ok' : 'warning',
+      data: {
+        installed: installed.length,
+        total: selectedBundles.length,
+        bundles: installed,
+        failures,
+        ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+      },
+      warnings: failureLines.length + warnings.length > 0 ? [...warnings, ...failureLines] : undefined,
       textRenderer: (d) => `Installed ${d.installed}/${d.total} bundles\n`
         + (d.failures.length > 0
           ? `Failures:\n${d.failures.map((f) => `  - ${f.bundleId}: ${f.reason}\n`).join('')}`
@@ -1112,9 +1119,16 @@ async function installSelectedBundles(
   target: Target,
   ctx: Context,
   fmt: OutputFormat
-): Promise<{ installed: { bundleId: string; version: string }[]; failures: { bundleId: string; reason: string }[] }> {
+): Promise<{
+  installed: { bundleId: string; version: string }[];
+  failures: { bundleId: string; reason: string }[];
+  warnings: string[];
+  overwritten: InstallDestinationConflict[];
+}> {
   const installed: { bundleId: string; version: string }[] = [];
   const failures: { bundleId: string; reason: string }[] = [];
+  const warnings: string[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
   const sourceAwareDependencyCache = isGitHubAppAuthEnabled(ctx.env)
     ? createSourceAwareInstallDependencyCache(opts.http ?? new NodeHttpClient(), ctx)
     : undefined;
@@ -1133,6 +1147,8 @@ async function installSelectedBundles(
       sourceAwareDependencyCache,
       onInstalled: (result) => {
         version = result.version;
+        warnings.push(...result.warnings);
+        overwritten.push(...(result.overwritten ?? []));
       }
     };
     try {
@@ -1142,7 +1158,7 @@ async function installSelectedBundles(
       failures.push({ bundleId: bundle.id, reason: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { installed, failures };
+  return { installed, failures, warnings, overwritten };
 }
 
 /**
@@ -1344,7 +1360,7 @@ async function performLockfileInstall(
     ? createSourceAwareInstallDependencyCache(http, ctx)
     : undefined;
 
-  const { replayed, failures } = await replayLockfileEntries({
+  const { replayed, failures, overwritten } = await replayLockfileEntries({
     bundleIds,
     lock,
     http,
@@ -1369,22 +1385,21 @@ async function performLockfileInstall(
     }
   }
 
-  const status = failures.length === 0 ? 'ok' : 'warning';
+  const warnings = [...overwriteWarnings(overwritten), ...failures.map((f) => `${f.bundleId}: ${f.reason}`)];
   formatOutput({
     ctx,
     command: 'install',
     output: fmt,
-    status,
+    status: warnings.length === 0 ? 'ok' : 'warning',
     data: {
       lockfile: lockPath,
       target: effectiveTarget.name,
       replayPlanned: bundleIds.length,
       replayed,
-      failures
+      failures,
+      ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
     },
-    warnings: failures.length > 0
-      ? failures.map((f) => `${f.bundleId}: ${f.reason}`)
-      : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
     textRenderer: (d) => {
       let suffix: string;
       if (d.failures.length === 0) {
@@ -1443,6 +1458,8 @@ interface OldFileReplay {
   replayPlanned: number;
   replayed: string[];
   failures: LockfileReplayFailure[];
+  /** Files the replay replaced with `--force`. */
+  overwritten?: ReturnType<typeof overwrittenOutput>;
 }
 
 function renderRecordReplay(d: RecordReplayData): string {
@@ -1576,6 +1593,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
     ...data.skipped.map((s) => `${s.bundleId} (${s.tool}): ${s.reason}`),
     ...data.needsReinstall.map((n) => `${n.bundleId}: needs reinstall`),
     ...data.failures.map((f) => `${f.bundleId} (${f.tool}): ${f.reason}`),
+    ...overwrittenOutputWarnings(data.oldFile?.overwritten),
     ...(data.oldFile?.failures ?? []).map((f) => `${f.bundleId}: ${f.reason}`)
   );
 
@@ -1620,7 +1638,7 @@ async function replayOldFileOnly(
   }
   const { target } = old;
   const targetRecord = await prepareRecordForTarget(ctx, target);
-  const { replayed, failures } = await replayLockfileEntries({
+  const { replayed, failures, overwritten } = await replayLockfileEntries({
     bundleIds,
     lock,
     http: fetch.http,
@@ -1633,7 +1651,14 @@ async function replayOldFileOnly(
     prepared: targetRecord,
     sourceAwareDependencyCache: fetch.cache
   });
-  return { lockfile: lockPath, target: target.name, replayPlanned: bundleIds.length, replayed, failures };
+  return {
+    lockfile: lockPath,
+    target: target.name,
+    replayPlanned: bundleIds.length,
+    replayed,
+    failures,
+    ...(overwritten.length === 0 ? {} : { overwritten: overwrittenOutput(overwritten) })
+  };
 }
 
 /**
@@ -1827,7 +1852,7 @@ async function performRemoteInstall(
     }, rollbackWritten);
 
     if (opts.onInstalled !== undefined) {
-      opts.onInstalled({ version: manifest.version });
+      opts.onInstalled({ version: manifest.version, warnings, ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }) });
       return 0;
     }
     formatOutput({
@@ -1927,7 +1952,7 @@ interface ReplayLockfileEntriesOptions {
 
 async function replayLockfileEntries(
   opts: ReplayLockfileEntriesOptions
-): Promise<{ replayed: string[]; failures: LockfileReplayFailure[] }> {
+): Promise<{ replayed: string[]; failures: LockfileReplayFailure[]; overwritten: InstallDestinationConflict[] }> {
   const {
     bundleIds,
     lock,
@@ -1943,6 +1968,7 @@ async function replayLockfileEntries(
   } = opts;
   const replayed: string[] = [];
   const failures: LockfileReplayFailure[] = [];
+  const overwritten: InstallDestinationConflict[] = [];
 
   if (verbose) {
     ctx.stdout.write(`[verbose] Planning to replay ${bundleIds.length} bundles\n`);
@@ -1966,12 +1992,13 @@ async function replayLockfileEntries(
     });
     if (result.success) {
       replayed.push(bundleId);
+      overwritten.push(...(result.overwritten ?? []));
     } else {
       failures.push({ bundleId, reason: result.reason, ...(result.hint === undefined ? {} : { hint: result.hint }) });
     }
   }
 
-  return { replayed, failures };
+  return { replayed, failures, overwritten };
 }
 
 interface ReplaySingleEntryOptions {
@@ -1991,7 +2018,7 @@ interface ReplaySingleEntryOptions {
 
 async function replaySingleEntry(
   opts: ReplaySingleEntryOptions
-): Promise<{ success: boolean; reason: string; hint?: string }> {
+): Promise<{ success: boolean; reason: string; hint?: string; overwritten?: InstallDestinationConflict[] }> {
   const {
     bundleId,
     entry,
@@ -2025,8 +2052,8 @@ async function replaySingleEntry(
     if (files === null) {
       return handleFetchFailure(bundleId, src, verbose, ctx);
     }
-    await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force, prepared);
-    return { success: true, reason: '' };
+    const overwritten = await validateAndWrite(files, bundleId, entry, writer, target, ctx, verbose, src, force, prepared);
+    return { success: true, reason: '', ...(overwritten === undefined ? {} : { overwritten }) };
   } catch (cause) {
     return handleInstallError(bundleId, cause, verbose, ctx);
   }
@@ -2043,7 +2070,7 @@ async function validateAndWrite(
   src: LockfileSourceEntry,
   force: boolean,
   prepared?: PreparedRepositoryRecord
-): Promise<void> {
+): Promise<InstallDestinationConflict[] | undefined> {
   const manifest = validateManifest(files, {
     expectedId: src.type === 'artifactory' ? undefined : bundleId,
     expectedVersion: entry.version,
@@ -2054,7 +2081,7 @@ async function validateAndWrite(
   const conflictPolicy = prepared === undefined
     ? unrecordedDestinationWritePolicy(bundleId, manifest.version, force)
     : await installDestinationWritePolicy(prepared.service, prepared.locations, bundleId, manifest.version, force);
-  await writeBundleSafely(
+  const { result } = await writeBundleSafely(
     writer,
     target,
     files,
@@ -2064,6 +2091,7 @@ async function validateAndWrite(
   if (verbose) {
     ctx.stdout.write(`[verbose] Successfully installed ${bundleId}\n`);
   }
+  return result.overwritten;
 }
 
 function handleMissingSource(
