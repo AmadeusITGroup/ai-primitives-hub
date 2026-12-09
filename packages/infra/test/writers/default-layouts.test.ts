@@ -60,7 +60,7 @@ describe('built-in default layouts', () => {
   });
 
   it('leaves no unresolved token style other than the supported ones', () => {
-    const supported = new Set(['HOME', 'workspaceRoot', 'vscodeUserDir']);
+    const supported = new Set(['HOME', 'workspaceRoot', 'vscodeUserDir', 'copilotHome']);
     for (const [type, def] of Object.entries(defaultLayouts.layouts)) {
       for (const scope of ['user', 'repository'] as const) {
         const templatePath = def[scope]?.mcpConfig?.path;

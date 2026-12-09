@@ -6,34 +6,9 @@ import {
 } from '../../src/utils/mcp-config-locator';
 
 suite('McpConfigLocator Test Suite', () => {
-  test('user-scope path for VS Code resolves per platform', () => {
-    // Host detection defaults to VS Code under the test mock, whose user path is
-    // derived from the ${vscodeUserDir} token rather than a HOME-relative template.
+  test('VS Code user scope resolves to the Copilot home on every platform', () => {
     const configPath = McpConfigLocator.getMcpConfigPath('user', 'vscode');
-    assert.ok(configPath, 'Config path should not be empty');
-    assert.ok(configPath.includes('mcp.json'), 'Path should contain mcp.json');
-    assert.ok(!configPath.includes('${'), 'All tokens should be resolved');
-
-    const platform = os.platform();
-    switch (platform) {
-      case 'linux': {
-        assert.ok(configPath.includes('.config'), 'Linux path should contain .config');
-
-        break;
-      }
-      case 'darwin': {
-        assert.ok(configPath.includes(path.join('Library', 'Application Support')),
-          'macOS path should contain Library/Application Support');
-
-        break;
-      }
-      case 'win32': {
-        assert.ok(configPath.includes('AppData'), 'Windows path should contain AppData');
-
-        break;
-      }
-    // No default
-    }
+    assert.strictEqual(configPath, path.resolve(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'mcp-config.json'));
   });
 
   test('tracking path sits parallel to the config file', () => {

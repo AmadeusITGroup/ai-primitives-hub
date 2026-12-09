@@ -213,8 +213,8 @@ describe('manifest-driven placement of a Copilot-layout bundle', () => {
     XDG_CACHE_HOME: path.join(workspace, 'xdg-cache')
   });
 
-  const run = async (argv: string[]): Promise<{ exitCode: number; stdout: string }> => {
-    const ctx = createTestContext({ cwd: workspace, fs: new NodeFileSystem(), env: env() });
+  const run = async (argv: string[], extraEnv: Record<string, string> = {}): Promise<{ exitCode: number; stdout: string }> => {
+    const ctx = createTestContext({ cwd: workspace, fs: new NodeFileSystem(), env: { ...env(), ...extraEnv } });
     const exitCode = await runCli(argv, {
       ctx,
       http,
@@ -568,6 +568,72 @@ prompts:
     expect(written.some((p) => p.endsWith('/skills/sample-skill/references/notes.md'))).toBe(true);
     expect(written.some((p) => p.endsWith('/instructions/sample-rules.instructions.md'))).toBe(true);
     expect(written.some((p) => p.endsWith('/instructions/copilot-instructions.instructions.md'))).toBe(true);
+    expect(JSON.parse(await readFile(path.join(workspace, '.copilot', 'mcp-config.json'), 'utf8'))).toMatchObject({
+      mcpServers: { [SERVER_KEY]: { type: 'http', url: 'https://example.invalid/sse' } }
+    });
+  });
+
+  it.each(['user', 'repository'] as const)('merges and uninstalls native Copilot MCP servers at %s scope', async (scope) => {
+    const project = path.join(workspace, 'project');
+    const copilotHome = path.join(workspace, 'custom-copilot-home');
+    const config = scope === 'user' ? path.join(copilotHome, 'mcp-config.json') : path.join(project, '.mcp.json');
+    const extraEnv = { COPILOT_HOME: copilotHome };
+    const existing = { mcpServers: { manual: { type: 'stdio', command: 'my-server', tools: ['read'] } } };
+    await mkdir(path.dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify(existing));
+    await writeFile(path.join(bundleDir, 'deployment-manifest.yml'), MANIFEST + [
+      '    headers:',
+      '      Authorization: "Bearer ${env:TEST_MCP_TOKEN}"',
+      '    disabled: true',
+      '  legacy:',
+      '    type: http',
+      '    url: https://example.invalid/mcp',
+      '    headers:',
+      '      Authorization: "Bearer ${input:test-token}"',
+      ''
+    ].join('\n'));
+
+    const added = await run(['target', 'add', 'vsc', '--type', 'vscode-insiders', '--scope', scope,
+      ...(scope === 'repository' ? ['--workspace-root', project] : []), '-o', 'json'], extraEnv);
+    expect(added.exitCode, added.stdout).toBe(0);
+    const installed = await run(['install', '--from', bundleDir, '--target', 'vsc', '-o', 'json'], extraEnv);
+    expect(installed.exitCode, installed.stdout).toBe(0);
+    expect(installed.stdout).toContain('${input:');
+    expect(installed.stdout).toContain('installed enabled by default');
+    expect(installed.stdout).toContain('recommends that it be disabled by default');
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      mcpServers: {
+        ...existing.mcpServers,
+        [SERVER_KEY]: {
+          type: 'http', url: 'https://example.invalid/sse', tools: ['*'],
+          headers: { Authorization: 'Bearer ${TEST_MCP_TOKEN}' }
+        }
+      }
+    });
+    const disabledConfig = JSON.parse(await readFile(config, 'utf8')) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    disabledConfig.mcpServers[SERVER_KEY].disabled = true;
+    await writeFile(config, JSON.stringify(disabledConfig));
+    const reinstalled = await run(['install', '--from', bundleDir, '--target', 'vsc', '-o', 'json'], extraEnv);
+    expect(reinstalled.exitCode, reinstalled.stdout).toBe(0);
+    expect(JSON.parse(await readFile(config, 'utf8')).mcpServers[SERVER_KEY]).not.toHaveProperty('disabled');
+
+    const removed = await run(['uninstall', '--bundle', 'sample-skills', '--target', 'vsc', '-o', 'json'], extraEnv);
+    expect(removed.exitCode, removed.stdout).toBe(0);
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(existing);
+  });
+
+  it('refuses to write user MCP configuration outside the home tracked by the CLI', async () => {
+    const copilotHome = path.join(path.dirname(workspace), `${path.basename(workspace)}-external-mcp`);
+    const extraEnv = { COPILOT_HOME: copilotHome };
+    const added = await run(['target', 'add', 'vsc', '--type', 'vscode', '-o', 'json'], extraEnv);
+    expect(added.exitCode, added.stdout).toBe(0);
+
+    const installed = await run(['install', '--from', bundleDir, '--target', 'vsc', '-o', 'json'], extraEnv);
+    expect(installed.exitCode, installed.stdout).toBe(1);
+    expect(installed.stdout).toContain('RECORD.PATH_OUTSIDE_ROOT');
+    await expect(readFile(path.join(copilotHome, 'mcp-config.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('round-trips profile activate, deactivate and lockfile replay on a Kiro target', async () => {

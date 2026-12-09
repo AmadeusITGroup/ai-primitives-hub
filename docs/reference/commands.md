@@ -163,7 +163,7 @@ The VS Code extension uses the same record under its editor's tool (`vscode`, `v
 
 ### MCP servers
 
-A bundle's `mcpServers` go into the tool's MCP file at the install level, such as `.vscode/mcp.json`, `.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json`. They are named `ai-primitives-hub:<owner>:<repo>:<collection>:<server>`, and `${env:VAR}` stays unresolved.
+A bundle's `mcpServers` go into the tool's MCP file at the install level, such as `.mcp.json` or `$COPILOT_HOME/mcp-config.json` for VS Code, and `.kiro/settings/mcp.json` or `~/.kiro/settings/mcp.json` for Kiro. `COPILOT_HOME` defaults to `~/.copilot`. Servers are named `ai-primitives-hub:<owner>:<repo>:<collection>:<server>`, and `${env:VAR}` stays unresolved and is written using the target's syntax.
 
 - The record lists the servers each entry wrote (`mcpServers[]`: `config`, `name`, `item`, `checksum`), since the file also holds servers you added yourself.
 - Uninstall removes only the entry's servers. A server you changed is kept and reported (toggling `disabled` is not a change), and a server another entry lists stays. The file is deleted only when no server is left.

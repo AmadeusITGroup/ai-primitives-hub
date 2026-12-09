@@ -193,7 +193,13 @@ If you've modified bundle files locally, you'll see a warning before updating wi
 | Instructions (`.instructions.md`) | `.github/instructions/` |
 | Agents (`.agent.md`) | `.github/agents/` |
 | Skills | `.github/skills/<skill-name>/` |
-| MCP Servers | `.vscode/mcp.json` |
+| MCP Servers (VS Code Copilot harness) | `.mcp.json` at the workspace root |
+
+Both AI Primitives Hub installers write native Copilot configuration under `mcpServers`. User-scope VS Code installs use `$COPILOT_HOME/mcp-config.json`, or `~/.copilot/mcp-config.json` when the override is unset. The AI Primitives Hub CLI requires the user MCP file to stay inside the user's home directory so it can safely track and remove its entries. For remote sessions, use the home directory of the host running the harness.
+
+Existing `.vscode/mcp.json` and VS Code profile configurations are not automatically migrated. Reinstall the bundle for the new destination, then check for duplicate entries forwarded from the old configuration. Use `${VAR}` references for credentials in the native files; do not commit credential values. The installers warn and skip definitions that rely on editor-only features such as `${input:...}` prompts or `envFile`.
+
+Native Copilot does not support the bundle `disabled` field. If a server is marked `disabled: true`, the installers write it without that field, so it is enabled by default, and warn that the bundle recommends it be disabled. In Copilot CLI, run `copilot mcp list` to find its configured name, then `copilot mcp disable <configured-server-name>`. In VS Code, run **Chat: Open Customizations** from Ctrl+Shift+P, select **MCP Servers**, and disable it.
 
 ## Troubleshooting
 

@@ -77,20 +77,20 @@ mcpServers:
 | `${bundleId}` | Bundle identifier |
 | `${bundleVersion}` | Bundle version |
 | `${env:VAR_NAME}` | Environment variable, resolved by the host at runtime (see below) |
-| `${input:id}` | VS Code input prompt (defined in `mcp.inputs`) |
+| `${input:id}` | Legacy VS Code Local input prompt (defined in `mcp.inputs`) |
 
 `${bundlePath}`, `${bundleId}` and `${bundleVersion}` are substituted at install time. `${env:VAR_NAME}` is never resolved at install time, because that would write secrets (tokens, passwords) to the host's MCP config file in cleartext. The placeholder is written instead, translated to the host's runtime syntax by the `mcpConfig.envPlaceholderStyle` field in `default-layouts.json`:
 
 | `envPlaceholderStyle` | Written as | Hosts |
 |---|---|---|
-| `prefixed` (default) | `${env:VAR_NAME}` | VS Code, Cursor, Windsurf, and any host without an explicit style |
-| `bare` | `${VAR_NAME}` | Kiro, Kiro CLI, Claude Code |
+| `prefixed` (default) | `${env:VAR_NAME}` | Cursor, Windsurf, and any host without an explicit style |
+| `bare` | `${VAR_NAME}` | VS Code, VS Code Insiders, Kiro, Kiro CLI, Claude Code |
 
 A `:-default` suffix is kept as-is (`${env:VAR:-x}` becomes `${VAR:-x}` on `bare` hosts). Kiro only expands variables listed in its "Mcp Approved Env Vars" setting.
 
 ## Input Definitions
 
-Collections can define `mcp.inputs` to declare secrets or configurable values that VS Code will prompt the user for. These follow the [VS Code `mcp.json` inputs spec](https://code.visualstudio.com/docs/copilot/chat/mcp-servers).
+Collections can define `mcp.inputs` for the [legacy VS Code Local harness](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_editor-managed-configuration-for-local-harness-compatibility). The native Copilot harness does not support these prompts: for new VS Code installs, use environment-variable references or server-supported OAuth instead.
 
 ### Schema
 
@@ -142,7 +142,7 @@ mcp:
 
 ### Merge Behaviour
 
-When a collection is installed, its `mcp.inputs` are **merged** into the existing `mcp.json`:
+When a layout explicitly declares legacy input support, the collection's `mcp.inputs` are **merged** into the existing `mcp.json`:
 - Inputs are deduplicated by `id` — the **existing** definition takes priority over incoming ones
 - This allows multiple collections to share the same input without conflict
 - Inputs are added to the top-level `inputs` array of `mcp.json`
@@ -292,7 +292,8 @@ same way as the primitive layout fields:
 | Field | Meaning |
 |-------|---------|
 | `path` | Full path template to the config file, including the filename. Tokens are resolved by `resolvePathTokens`. |
-| `serversKey` | JSON root key for the server map: `servers` (VS Code) or `mcpServers` (all other known IDEs). |
+| `serversKey` | JSON root key for the server map: `mcpServers` for native Copilot, `servers` for legacy VS Code Local. |
+| `copilotNative` | Write portable server definitions with a tool list; warn and skip unsupported editor-specific definitions. |
 
 ### Path Tokens
 
@@ -306,7 +307,8 @@ literally named `${...}`, and an empty `${HOME}` would turn
 |-------|-------|
 | `${HOME}` | User home directory. |
 | `${workspaceRoot}` | Absolute workspace root. Required in every `repository` path. |
-| `${vscodeUserDir}` | VS Code user data `User` directory, resolved from the running host. |
+| `${vscodeUserDir}` | Legacy VS Code user data `User` directory. |
+| `${copilotHome}` | `$COPILOT_HOME`, defaulting to `~/.copilot`, on the host running the installer. |
 
 `${vscodeUserDir}` exists because VS Code is the only supported host whose config
 directory is neither HOME-relative nor identical across platforms: it follows each OS's
@@ -317,7 +319,7 @@ Kiro), and portable installs, `--user-data-dir` and remote sessions move it enti
 
 A missing `mcpConfig` means **the IDE has no MCP config file at that scope**. It is
 never inherited from the other scope, unlike `baseDir`, where `repository` falls back to
-`user`. Windsurf and Copilot CLI have no workspace-level MCP file, so inheriting the
+`user`. Windsurf has no workspace-level MCP file, so inheriting the
 user entry would make a repository-scope install write into the user's home config.
 
 Note the consequence: two fields in the same object have opposite inheritance rules.
@@ -326,45 +328,26 @@ deliberately does not.
 
 ### On-disk Syntax
 
-Files are always read with the JSONC parser, so comments and trailing commas are
-accepted regardless of host. There is deliberately **no** `format` field: writes
-currently go through `JSON.stringify`, so nothing would branch on it.
+The extension reads JSONC, while the CLI's install-record writer requires plain
+JSON. Both write with `JSON.stringify`.
 
 Known gap: because writes replace the whole file, **comments and formatting in a
 user's `mcp.json` are lost on write**. Comment-preserving writes would use
 `jsonc-parser`'s `modify`/`applyEdits` to touch only changed keys, and a `format` field
 belongs here only once that exists to consume it.
 
-### Known Limitation: VS Code Profiles
+### VS Code and VS Code Insiders
 
-For VS Code and VS Code Insiders the user-level path resolves through
-`${vscodeUserDir}`, which comes from `context.globalStorageUri`
-(`<userDataDir>/User/mcp.json`).
-
-**This always resolves to the default profile.** VS Code supports per-profile MCP
-configuration, where a non-default profile's file lives at
-`<userDataDir>/User/profiles/<profileId>/mcp.json`. A user-scope install performed while a
-non-default profile is active therefore writes to a file the active profile does not read —
-the server is written successfully but never appears. Workspace-scope installs are
-unaffected, since `.vscode/mcp.json` is profile-independent.
-
-This is not fixable with the current extension API. There is no supported way to obtain the
-active profile's directory:
-
-- [microsoft/vscode#160466](https://github.com/microsoft/vscode/issues/160466) — requests a
-  profile-aware `globalStorageUri`; closed as not planned.
-- [microsoft/vscode#211890](https://github.com/microsoft/vscode/issues/211890) — requests a
-  Profiles API; closed as not planned.
-
-The profile ID cannot be expressed as a `path` template either, since it is neither
-HOME-relative nor knowable at authoring time. Confining resolution to the single
-`${vscodeUserDir}` token keeps the fix a one-function change if VS Code ever ships an API.
-
-The long-term fix is [`vscode.lm.registerMcpServerDefinitionProvider`](https://code.visualstudio.com/docs/copilot/guides/mcp-developer-guide),
-which lets the extension contribute MCP servers programmatically and hands storage and
-profile scoping to VS Code, removing the need to write `mcp.json` for VS Code at all. That
-only covers VS Code, so file-based writing remains for Kiro, Windsurf, Claude Code and
-Copilot CLI.
+The Copilot harness reads `${copilotHome}/mcp-config.json` at user scope and
+`${workspaceRoot}/.mcp.json` at repository scope. The native user file is shared
+across VS Code profiles. New installs do not migrate legacy Local harness files.
+Native entries leave enablement to Copilot rather than writing legacy `disabled`
+flags to suppress duplicates. For a bundle entry with `disabled: true`, the
+installers omit the unsupported field, write the server enabled by default, and
+warn that the bundle recommends it be disabled. Copilot CLI users can find its
+configured name with `copilot mcp list` and disable it with
+`copilot mcp disable <configured-server-name>`; VS Code users can run **Chat:
+Open Customizations** from Ctrl+Shift+P, select **MCP Servers**, and disable it.
 
 ## See Also
 

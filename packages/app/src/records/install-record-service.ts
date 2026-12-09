@@ -323,7 +323,8 @@ export interface InstallRecordServiceOptions {
 /** Repository-scope MCP config paths of the built-in layouts; merged, not owned, so never recorded. */
 const mergedMcpConfigPaths = (): string[] => {
   const prefix = WORKSPACE_ROOT_TOKEN;
-  const paths = new Set<string>();
+  // Keep old VS Code config files protected from whole-file ownership.
+  const paths = new Set(['.vscode/mcp.json']);
   for (const type of TARGET_TYPES) {
     const config = resolveMcpLayoutConfig(type, 'repository', [defaultLayouts]);
     if (config?.path.startsWith(prefix)) {

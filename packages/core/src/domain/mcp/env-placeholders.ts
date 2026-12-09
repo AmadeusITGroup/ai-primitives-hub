@@ -13,8 +13,8 @@
 
 /**
  * Environment placeholder syntax a host resolves at runtime.
- * - `prefixed`: `${env:VAR}` (VS Code, Cursor, Windsurf).
- * - `bare`: `${VAR}` (Kiro, Claude Code).
+ * - `prefixed`: `${env:VAR}` (legacy VS Code Local, Cursor, Windsurf).
+ * - `bare`: `${VAR}` (native VS Code Copilot, Kiro, Claude Code).
  */
 export type McpEnvPlaceholderStyle = 'prefixed' | 'bare';
 

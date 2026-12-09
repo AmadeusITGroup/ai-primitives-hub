@@ -24,14 +24,13 @@ suite('McpServerManager Repository Scope Test Suite', () => {
   let testWorkspaceRoot: string;
   let sandbox: sinon.SinonSandbox;
 
-  // Helper to get .vscode/mcp.json path
   const getMcpConfigPath = (): string => {
-    return path.join(testWorkspaceRoot, '.vscode', 'mcp.json');
+    return path.join(testWorkspaceRoot, '.mcp.json');
   };
 
   // Helper to get tracking metadata path
   const getTrackingPath = (): string => {
-    return path.join(testWorkspaceRoot, '.vscode', 'prompt-registry-mcp-tracking.json');
+    return path.join(testWorkspaceRoot, 'prompt-registry-mcp-tracking.json');
   };
 
   // Helper to get .git/info/exclude path
@@ -46,14 +45,16 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       return null;
     }
     const content = await fs.readFile(configPath, 'utf8');
-    return JSON.parse(content);
+    const { mcpServers, ...rest } = JSON.parse(content) as Omit<McpConfiguration, 'servers'> & { mcpServers: McpConfiguration['servers'] };
+    return { ...rest, servers: mcpServers };
   };
 
   // Helper to write mcp.json
   const writeMcpConfig = async (config: McpConfiguration): Promise<void> => {
     const configPath = getMcpConfigPath();
     await fs.ensureDir(path.dirname(configPath));
-    await fs.writeFile(configPath, JSON.stringify(config, null, 2), 'utf8');
+    const { servers, ...rest } = config;
+    await fs.writeFile(configPath, JSON.stringify({ ...rest, mcpServers: servers }, null, 2), 'utf8');
   };
 
   // Helper to read tracking metadata
@@ -98,7 +99,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
   });
 
   suite('installServersToWorkspace()', () => {
-    test('should create .vscode/mcp.json if it does not exist', async () => {
+    test('should create .mcp.json if it does not exist', async () => {
       // Arrange
       const manifest: McpServersManifest = {
         'test-server': {
@@ -121,7 +122,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       assert.strictEqual(result.serversInstalled, 1);
 
       const config = await readMcpConfig();
-      assert.ok(config, '.vscode/mcp.json should be created');
+      assert.ok(config, '.mcp.json should be created');
       assert.ok(config.servers, 'servers object should exist');
     });
 
@@ -210,13 +211,13 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       assert.deepStrictEqual(other.errors, [`Conflicts detected: ${sampleKey}`]);
       const config = await readMcpConfig();
       assert.deepStrictEqual(config!.servers, {
-        [sampleKey]: { type: 'http', url: 'https://example.invalid/mcp' }
+        [sampleKey]: { type: 'http', url: 'https://example.invalid/mcp', tools: ['*'] }
       });
       const tracking = await readTrackingMetadata();
       assert.strictEqual(tracking!.managedServers[sampleKey].bundleId, 'acme-org-sample-collections-sample-mcp-1.0.0');
     });
 
-    test('should merge MCP servers into existing .vscode/mcp.json', async () => {
+    test('should merge MCP servers into existing .mcp.json', async () => {
       // Arrange - create existing config with a server
       const existingConfig: McpConfiguration = {
         servers: {
@@ -256,7 +257,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       );
     });
 
-    test('should preserve existing MCP servers in .vscode/mcp.json', async () => {
+    test('should preserve existing MCP servers in .mcp.json', async () => {
       // Arrange
       const existingConfig: McpConfiguration = {
         servers: {
@@ -404,7 +405,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       assert.strictEqual((serverConfig as any).command, 'node', 'server should be overwritten');
     });
 
-    test('should add .vscode/mcp.json to git exclude for local-only mode', async () => {
+    test('should add .mcp.json to git exclude for local-only mode', async () => {
       // Arrange
       const manifest: McpServersManifest = {
         'test-server': {
@@ -428,12 +429,12 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       const excludeContent = await readGitExclude();
       assert.ok(excludeContent, 'git exclude should exist');
       assert.ok(
-        excludeContent.includes('.vscode/mcp.json'),
-        '.vscode/mcp.json should be in git exclude'
+        excludeContent.includes('.mcp.json'),
+        '.mcp.json should be in git exclude'
       );
     });
 
-    test('should NOT add .vscode/mcp.json to git exclude for commit mode', async () => {
+    test('should NOT add .mcp.json to git exclude for commit mode', async () => {
       // Arrange
       const manifest: McpServersManifest = {
         'test-server': {
@@ -458,8 +459,8 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       // Either no exclude file or it doesn't contain mcp.json
       if (excludeContent) {
         assert.ok(
-          !excludeContent.includes('.vscode/mcp.json'),
-          '.vscode/mcp.json should NOT be in git exclude for commit mode'
+          !excludeContent.includes('.mcp.json'),
+          '.mcp.json should NOT be in git exclude for commit mode'
         );
       }
     });
@@ -479,7 +480,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
       assert.strictEqual(result.serversInstalled, 0);
     });
 
-    test('should create .vscode directory if it does not exist', async () => {
+    test('should not create a legacy .vscode directory', async () => {
       // Arrange - ensure .vscode doesn't exist
       const vscodeDir = path.join(testWorkspaceRoot, '.vscode');
       if (await fs.pathExists(vscodeDir)) {
@@ -504,13 +505,13 @@ suite('McpServerManager Repository Scope Test Suite', () => {
 
       // Assert
       assert.strictEqual(result.success, true);
-      assert.ok(await fs.pathExists(vscodeDir), '.vscode directory should be created');
-      assert.ok(await fs.pathExists(getMcpConfigPath()), 'mcp.json should be created');
+      assert.ok(!await fs.pathExists(vscodeDir), '.vscode directory should not be created');
+      assert.ok(await fs.pathExists(getMcpConfigPath()), '.mcp.json should be created');
     });
   });
 
   suite('uninstallServersFromWorkspace()', () => {
-    test('should remove MCP servers from .vscode/mcp.json on uninstall', async () => {
+    test('should remove MCP servers from .mcp.json on uninstall', async () => {
       // Arrange - install servers first
       const manifest: McpServersManifest = {
         'server-to-remove': {
@@ -615,7 +616,7 @@ suite('McpServerManager Repository Scope Test Suite', () => {
 
       // Verify git exclude was added
       const excludeContent = await readGitExclude();
-      assert.ok(excludeContent?.includes('.vscode/mcp.json'), 'mcp.json should be in git exclude');
+      assert.ok(excludeContent?.includes('.mcp.json'), '.mcp.json should be in git exclude');
 
       // Act
       await manager.uninstallServersFromWorkspace('test-bundle', testWorkspaceRoot);
