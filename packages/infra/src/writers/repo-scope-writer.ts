@@ -562,11 +562,11 @@ export class RepositoryScopeWriter {
 
     const { conflicts, overwritten } = await this.findConflicts(targetPaths, conflictPolicy);
     if (conflictPolicy === undefined) {
-      return { writable, skipped };
+      return { writable, skipped, destinations: targetPaths };
     }
     return overwritten.length === 0
-      ? { writable, skipped, conflicts }
-      : { writable, skipped, conflicts, overwritten };
+      ? { writable, skipped, destinations: targetPaths, conflicts }
+      : { writable, skipped, destinations: targetPaths, conflicts, overwritten };
   }
 
   /**

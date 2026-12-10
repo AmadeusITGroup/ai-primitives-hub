@@ -75,6 +75,11 @@ export interface TargetWritePlan {
   writable: string[];
   /** Bundle-relative files the writer cannot place. */
   skipped: string[];
+  /**
+   * Absolute paths the writable files would be written to. Optional: a
+   * writer that does not compute them before writing leaves it out.
+   */
+  destinations?: string[];
   /** Existing destinations that violate the install ownership policy. */
   conflicts?: InstallDestinationConflict[];
   /** Conflicting destinations the write replaces because the policy sets `force`. */

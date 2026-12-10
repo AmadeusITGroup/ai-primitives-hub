@@ -259,14 +259,11 @@ export class FileTreeTargetWriter implements TargetWriter {
     }
 
     const baseDir = this.resolveBaseDir(layout);
-    const assessment = await this.findConflicts(
-      writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes)),
-      conflictPolicy,
-      alreadyWrittenPaths
-    );
+    const destinations = writable.map((bundlePath) => this.routedOutputPath(baseDir, bundlePath, layout.kindRoutes));
+    const assessment = await this.findConflicts(destinations, conflictPolicy, alreadyWrittenPaths);
     return conflictPolicy === undefined
-      ? { writable, skipped }
-      : { writable, skipped, ...planConflicts(assessment) };
+      ? { writable, skipped, destinations }
+      : { writable, skipped, destinations, ...planConflicts(assessment) };
   }
 
   /**
@@ -551,8 +548,8 @@ export class FileTreeTargetWriter implements TargetWriter {
     }
     const assessment = await this.findConflicts(outputPaths, conflictPolicy);
     return conflictPolicy === undefined
-      ? { writable, skipped }
-      : { writable, skipped, ...planConflicts(assessment) };
+      ? { writable, skipped, destinations: outputPaths }
+      : { writable, skipped, destinations: outputPaths, ...planConflicts(assessment) };
   }
 
   private routedOutputPath(

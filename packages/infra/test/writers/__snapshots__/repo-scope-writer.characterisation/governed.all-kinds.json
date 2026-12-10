@@ -24,6 +24,19 @@
       "powers/stripe/POWER.md",
       "knowledge/x.md",
       "playbooks/x.md"
+    ],
+    "destinations": [
+      "/workspace/.github/prompts/x.prompt.md",
+      "/workspace/.github/instructions/x.instructions.md",
+      "/workspace/.github/agents/x.chatmode.md",
+      "/workspace/.github/agents/x.agent.md",
+      "/workspace/.github/skills/foo/SKILL.md",
+      "/workspace/.github/skills/foo/references/ref.md",
+      "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz-renamed/SKILL.md",
+      "/workspace/.github/plugins/bar/plugin.json",
+      "/workspace/.github/plugins/bar/skills/s/SKILL.md",
+      "/workspace/.github/hooks/x.json"
     ]
   },
   "write": {
