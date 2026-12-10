@@ -161,6 +161,13 @@ export interface RecordInstallInput {
    * its uninstall or update leaves the files to this bundle.
    */
   takeOverPaths?: readonly string[];
+  /**
+   * Absolute paths of files the replaced entry lists that this install did
+   * not write but leaves in place, such as an item `--skip-unsupported` now
+   * skips. They stay in the entry with their recorded checksum, so an edit
+   * still shows, and are not deleted.
+   */
+  keepFiles?: readonly string[];
 }
 
 /** One sibling entry found by the shared-folder sync. */
@@ -1097,6 +1104,15 @@ export class InstallRecordService {
       }
     }
 
+    const keepPaths = new Set(await Promise.all((input.keepFiles ?? []).map((kept) => this.toRelative(location.root, kept))));
+    const writtenPathSet = new Set(written.map((file) => file.path));
+    const keptFiles = new Map(previous.flatMap((prior) => prior.files)
+      .filter((file) => keepPaths.has(file.path) && !writtenPathSet.has(file.path))
+      .map((file) => [file.path, file]));
+    if (keptFiles.size > 0) {
+      written.push(...keptFiles.values());
+      written.sort((left, right) => compareCodeUnits(left.path, right.path));
+    }
     const previousMcp = previous.flatMap((prior) => prior.mcpServers ?? []);
     const mcpServers = input.mcpServers === undefined ? uniqueMcpServers(previousMcp) : uniqueMcpServers(input.mcpServers);
     const entry = putToolEntry(target.record, bundleId, tool, {

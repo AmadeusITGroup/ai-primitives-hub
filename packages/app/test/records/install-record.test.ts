@@ -361,6 +361,21 @@ describe('repository install record', () => {
     });
   });
 
+  it('keepFiles carries recorded files over with their recorded checksum, and deletes none of them', async () => {
+    await install('vscode', ['.github/prompts/a.prompt.md', '.github/instructions/b.instructions.md']);
+    const before = read(committed).bundles[BUNDLE].tools.vscode.files.find((file) => file.path === '.github/instructions/b.instructions.md');
+    fs.writeFileSync(path.join(root, '.github', 'instructions', 'b.instructions.md'), 'edited by the user\n');
+
+    const change = await install('vscode', ['.github/prompts/a.prompt.md', '.github/agents/c.agent.md'], {
+      keepFiles: [path.join(root, '.github', 'instructions', 'b.instructions.md')]
+    });
+
+    const files = read(committed).bundles[BUNDLE].tools.vscode.files;
+    expect(files.map((file) => file.path)).toEqual(['.github/agents/c.agent.md', '.github/instructions/b.instructions.md', '.github/prompts/a.prompt.md']);
+    expect(files.find((file) => file.path === '.github/instructions/b.instructions.md')).toEqual(before);
+    expect(change.deletedFiles).toEqual([]);
+  });
+
   it('keeps both entries when two installs at one root are recorded at the same time', async () => {
     await Promise.all([
       install('vscode', ['.github/prompts/a.prompt.md']),
