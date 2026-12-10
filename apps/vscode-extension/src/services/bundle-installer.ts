@@ -71,6 +71,10 @@ import {
   RepositoryCommitMode,
 } from '../types/registry';
 import {
+  chooseDestinationConflicts,
+  type DestinationConflictChoice,
+} from '../ui/destination-conflict-prompt';
+import {
   getSkillName,
 } from '../utils/copilot-file-type-utils';
 import {
@@ -101,6 +105,7 @@ import {
   RepositoryScopeService,
 } from './repository-scope-service';
 import {
+  DestinationChoices,
   IScopeService,
 } from './scope-service';
 import {
@@ -198,6 +203,16 @@ interface HostInstallToRecord {
   previous?: { bundleId: string; location: RecordLocation; deleteFilesNow: boolean };
   /** Root-relative paths that were modified or missing before the write; never deleted. */
   modified: ReadonlySet<string>;
+  /** Files the bundle left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
+  declined?: readonly { path: string; heldBy?: string }[];
+  /** Files the user chose to replace although another bundle recorded them; they move to this bundle. */
+  takeOverPaths?: readonly string[];
+}
+
+/** What the user chose for the files in the way of a repository install, for the write and the record. */
+interface RepositoryDestinations {
+  choices: DestinationChoices;
+  record: Pick<HostInstallToRecord, 'declined' | 'takeOverPaths'>;
 }
 
 /**
@@ -236,6 +251,57 @@ export class BundleInstaller {
       return this.getRepositoryScopeService();
     }
     return ScopeServiceFactory.create(scope, this.context);
+  }
+
+  /**
+   * Decide what to do with the files in the way of a repository install,
+   * before anything is written. Files the bundle declined earlier stay
+   * declined; files of this bundle edited since its install are replaced,
+   * as before (an update asks about them first); any other file in the way
+   * is shown to the user, who chooses to replace or keep each one.
+   * @param bundle - Bundle being installed.
+   * @param repoService - Repository scope service of the workspace.
+   * @param installDir - Extracted bundle folder.
+   * @param prepared - The prepared repository install.
+   * @throws {Error} When the user cancels.
+   */
+  private async chooseRepositoryDestinations(
+    bundle: Bundle,
+    repoService: RepositoryScopeService,
+    installDir: string,
+    prepared: PreparedRepositoryInstall
+  ): Promise<RepositoryDestinations> {
+    const root = prepared.location.root;
+    const earlier = await repoService.declinedFor(bundle.id, bundle.version);
+    const forcePaths = [...prepared.modified].map((file) => path.resolve(root, ...file.split('/')));
+    const conflicts = await repoService.planConflicts(bundle.id, bundle.version, installDir, {
+      forcePaths,
+      declinedPaths: earlier.map((item) => item.path)
+    });
+    let choice: DestinationConflictChoice = { replace: [], keep: [] };
+    if (conflicts.length > 0) {
+      const answer = await chooseDestinationConflicts(bundle.name, conflicts, root);
+      if (answer === undefined) {
+        throw new Error(`Installation cancelled: ${conflicts.length === 1 ? 'a file' : `${conflicts.length} files`} of ${bundle.name} ${conflicts.length === 1 ? 'is' : 'are'} in the way`);
+      }
+      choice = answer;
+    }
+    const kept = choice.keep.map((conflict) => ({
+      path: conflict.path,
+      ...(conflict.reason === 'owned-by-another-bundle' && conflict.ownerBundleId !== undefined ? { heldBy: conflict.ownerBundleId } : {})
+    }));
+    return {
+      choices: {
+        bundleId: bundle.id,
+        version: bundle.version,
+        forcePaths: [...forcePaths, ...choice.replace.map((conflict) => conflict.path)],
+        declinedPaths: [...earlier, ...kept].map((item) => item.path)
+      },
+      record: {
+        declined: [...earlier, ...kept],
+        takeOverPaths: choice.replace.filter((conflict) => conflict.reason === 'owned-by-another-bundle').map((conflict) => conflict.path)
+      }
+    };
   }
 
   /** The repository scope service for the open workspace, wired to the shared record. */
@@ -308,6 +374,7 @@ export class BundleInstaller {
    * @param routeKeys - Kinds the bundle wrote, as `kindRoutes` keys.
    * @param inPlace - The old entry, for an update.
    * @param content - The installed bundle's manifest id and files.
+   * @param destinations
    */
   private async recordRepositoryInstall(
     bundle: Bundle,
@@ -315,10 +382,12 @@ export class BundleInstaller {
     written: readonly string[],
     routeKeys: readonly string[],
     inPlace?: RepositoryUpdateInPlace,
-    content?: InstalledContent
+    content?: InstalledContent,
+    destinations?: RepositoryDestinations['record']
   ): Promise<void> {
     const group = writerGroupFor(this.records.hostTool, routeKeys);
     const warnings = await this.recordHostInstall(bundle, {
+      ...destinations,
       content,
       location: prepared.location,
       source: prepared.source,
@@ -442,7 +511,9 @@ export class BundleInstaller {
         workspaceRoot: input.workspaceRoot,
         syncSiblings: input.syncSiblings,
         ...(input.content === undefined ? {} : { name: input.content.name, bundleFiles: input.content.files }),
-        ...(mcpServers === undefined ? {} : { mcpServers })
+        ...(mcpServers === undefined ? {} : { mcpServers }),
+        ...(input.declined === undefined ? {} : { declined: input.declined }),
+        ...(input.takeOverPaths === undefined ? {} : { takeOverPaths: input.takeOverPaths })
       });
       changes.push(change);
       warnings.push(...change.warnings);
@@ -1372,9 +1443,10 @@ export class BundleInstaller {
         if (repository) {
           // Step 11: record the written files in the shared install record.
           const repoService = this.getRepositoryScopeService();
+          const destinations = await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository);
           await this.removingUnrecordedMcpServersOnFailure(repository.location, installedMcp, async () => {
-            const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
-            await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf());
+            const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
+            await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
         } else if (user) {
           // The user record is the store of this install: RegistryStorage is not written.
