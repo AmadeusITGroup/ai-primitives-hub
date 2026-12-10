@@ -61,7 +61,10 @@ export async function chooseDestinationConflicts(
     {
       modal: true,
       detail: conflicts.map((conflict) => `${shown(conflict)} (${conflictReasonText(conflict)})`).join('\n')
-        + '\n\nReplace them with the bundle\'s version, or keep them as they are. The choice is remembered for this bundle.'
+        + (conflicts.length === 1
+          ? '\n\nReplace it with the bundle\'s version, or keep it as it is.'
+          : '\n\nReplace them with the bundle\'s version, or keep them as they are.')
+        + ' The choice is remembered for this bundle.'
     },
     REPLACE_ALL,
     KEEP_ALL,
