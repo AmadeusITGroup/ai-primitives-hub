@@ -33,6 +33,16 @@ suite('chooseDestinationConflicts', () => {
     const detail = (ask.firstCall.args[1] as { detail: string }).detail;
     assert.ok(detail.includes('.github/prompts/a.prompt.md (installed by team-a)'));
     assert.ok(detail.includes('.github/prompts/b.prompt.md (not installed by a bundle)'));
+    assert.ok(detail.includes('Replace them with the bundle\'s version, or keep them as they are.'));
+  });
+
+  test('speaks of one file as one file', async () => {
+    const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
+
+    await chooseDestinationConflicts('Team B', [conflicts[1]], root);
+
+    assert.ok(String(ask.firstCall.args[0]).startsWith('A file that "Team B" installs is already in place.'));
+    assert.ok((ask.firstCall.args[1] as { detail: string }).detail.includes('Replace it with the bundle\'s version, or keep it as it is.'));
   });
 
   test('Choose… replaces the picked files and keeps the others', async () => {
