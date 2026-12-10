@@ -240,4 +240,30 @@ profiles:
     expect(again.exitCode, again.stdout).toBe(0);
     expect((await recordedFiles()).toSorted()).toEqual(['.kiro/steering/hello.prompt.md', '.kiro/steering/style.instructions.md']);
   });
+
+  it('keeps an edited file that a later same-version run skips, with its record entry', async () => {
+    await rm(path.join(workspace, 'bundle'), { recursive: true });
+    await useHub({
+      'deployment-manifest.yml': `${MANIFEST}  - id: style\n    name: Style\n    file: instructions/style.instructions.md\n    type: instructions\n`,
+      'prompts/hello.prompt.md': '# Hello\n',
+      'instructions/style.instructions.md': '# Style\n'
+    });
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '-o', 'json'])).exitCode).toBe(0);
+    const style = path.join(repoRoot, '.kiro', 'steering', 'style.instructions.md');
+    await writeFile(style, '# My edited style\n');
+    const configFile = path.join(repoRoot, 'ai-primitives-hub.yml');
+    const config = load(await readFile(configFile, 'utf8')) as { targets: { allowedKinds?: string[] }[] };
+    for (const target of config.targets) {
+      target.allowedKinds = ['prompt'];
+    }
+    await writeFile(configFile, dump(config));
+
+    const again = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
+
+    expect(again.exitCode, again.stdout).toBe(0);
+    expect(await readFile(style, 'utf8')).toBe('# My edited style\n');
+    if (command === 'install') {
+      expect((await recordedFiles()).toSorted()).toEqual(['.kiro/steering/hello.prompt.md', '.kiro/steering/style.instructions.md']);
+    }
+  });
 });

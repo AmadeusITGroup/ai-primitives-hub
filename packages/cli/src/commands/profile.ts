@@ -1450,23 +1450,34 @@ interface ProfileInstallRunResult {
 }
 
 /**
- * Whether the bundle's entry for the tool lists exactly the files a write wrote,
- * so an unchanged bundle need not be recorded again. A same-version run can
- * write more, for example once `--skip-unsupported` no longer skips an item.
+ * Whether a run that left a bundle at the same version wrote files its entry
+ * does not list yet, without dropping any it lists, as when a later
+ * `--skip-unsupported` run writes an item the target now allows. Only then is
+ * the bundle recorded again: a smaller file set would make the record delete
+ * the files left out, edited ones included.
  * @param record - The target's prepared install record.
  * @param bundleId - Bundle written.
+ * @param version - Its version.
  * @param tool - The target's type.
  * @param written - Absolute paths the write wrote.
  */
-async function recordsWrittenFiles(record: PreparedRepositoryRecord, bundleId: string, tool: string, written: readonly string[]): Promise<boolean> {
-  const entry = (await record.service.listToolEntries(record.locations))
-    .find((located) => located.bundleId === bundleId && located.tool === tool);
-  if (entry === undefined) {
-    // Recorded under another key of its identity: keep the entry as it is.
-    return true;
+async function addsRecordedFiles(
+  record: PreparedRepositoryRecord,
+  bundleId: string,
+  version: string,
+  tool: string,
+  written: readonly string[]
+): Promise<boolean> {
+  const identity = recordIdentityOf(bundleId, version);
+  const entries = (await record.service.listToolEntries(record.locations)).filter((located) => located.tool === tool
+    && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
+  if (entries.length === 0) {
+    return false;
   }
-  const recorded = new Set(entry.entry.files.map((file) => path.resolve(entry.location.root, ...file.path.split('/'))));
-  return written.length === recorded.size && written.every((file) => recorded.has(path.resolve(file)));
+  const recorded = new Set(entries.flatMap(({ location, entry }) =>
+    entry.files.map((file) => path.resolve(location.root, ...file.path.split('/')))));
+  const wrote = new Set(written.map((file) => path.resolve(file)));
+  return [...recorded].every((file) => wrote.has(file)) && [...wrote].some((file) => !recorded.has(file));
 }
 
 /** How a bundle's install changed a target: new to it, another version, or the same. */
@@ -1755,7 +1766,7 @@ async function runProfileInstall(
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0
-        || !(await recordsWrittenFiles(record, bundleRef.id, target.type, outcome.written)))) {
+        || await addsRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written))) {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
         // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
