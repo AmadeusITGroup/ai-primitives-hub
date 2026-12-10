@@ -142,7 +142,7 @@ export class SourceDispatcher {
       case 'skills': {
         return new SkillsBundleResolver({
           repoSlug: this.repoSlug(source.url),
-          ref: (source as { ref?: string }).ref,
+          ref: (source as { config?: { branch?: string } }).config?.branch,
           githubApi: this.apiFor(source)
         });
       }
