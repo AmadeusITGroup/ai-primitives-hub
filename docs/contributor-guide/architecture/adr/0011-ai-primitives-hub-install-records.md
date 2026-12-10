@@ -27,6 +27,14 @@ that the extension did not share.
 - The CLI drops `target-state.json`: without `--target` it uses the only
   configured target; `update` and `uninstall --bundle <bundle-id>` use the record's tools.
 - The extension name, publisher and `promptregistry.*` command IDs are unchanged.
+- An entry may list `declined` files: files the bundle ships that the user chose
+  not to install, keeping the file in place (their own, or the one `heldBy`
+  another bundle). The Hub cannot know which file the user's tool should load,
+  so it asks once, when an install finds the file in the way, and records the
+  answer: install, update and replay skip a declined file, and replacing it
+  (`--force`, or the extension's choice) removes it from `declined`. A file
+  another bundle takes with `--force` is declined by its earlier owner, so
+  uninstalling the new owner can say that the earlier owner ships it too.
 
 ## Consequences
 
@@ -36,6 +44,8 @@ that the extension did not share.
 - Migrated `unknown` entries must be reinstalled before the extension moves them.
 - The CLI's workspace scope still writes the 2.0.0 user lockfile; `profile activate` refuses two targets of one type at one level.
 - With two or more targets, more CLI commands need `--target`.
+- Releases without `declined` keep the field (unknown fields are preserved) but
+  do not honour it, so they ask again, or replace with `--force`.
 
 ## Alternatives Rejected
 
