@@ -41,11 +41,13 @@ export type {
 } from './target-write';
 
 export {
+  planBundleWrite,
   writeBundleForInstall,
 } from './partial-target-write';
 
 export type {
   BundleInstallWrite,
+  BundleWritePlan,
   SkippedBundleContent,
   WriteBundleForInstallOptions,
 } from './partial-target-write';

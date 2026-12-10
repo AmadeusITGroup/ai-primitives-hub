@@ -21,6 +21,7 @@ import {
   vi,
 } from 'vitest';
 import {
+  planBundleWrite,
   writeBundleForInstall,
 } from '../../src/install/partial-target-write';
 import {
@@ -311,5 +312,48 @@ describe('writeBundleForInstall (skipUnsupported)', () => {
     expect(outcome.result).toEqual(reference.result);
     expect(outcome.installableFiles).toEqual(reference.installableFiles);
     expect(outcome.skipped).toEqual([]);
+  });
+});
+
+describe('planBundleWrite', () => {
+  it.each([
+    ['a path-routed bundle', pathRoutedBundle, pathRoutedManifest],
+    ['a bundle with manifest items', itemBundle, itemManifest]
+  ])('plans what writeBundleForInstall writes and skips for %s, and writes nothing', async (_label, bundle, manifest) => {
+    const planFs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: planFs, env }), kiroTarget(), bundle(), manifest(), { skipUnsupported: true });
+    const written = await writeBundleForInstall(
+      new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), bundle(), manifest(), { skipUnsupported: true }
+    );
+
+    expect(plan.destinations?.toSorted()).toEqual(written.result.written.toSorted());
+    expect(plan.skipped).toEqual(written.skipped.map((item) => item.path));
+    expect(plan.conflicts).toEqual([]);
+    expect(planFs.list(kiroDir)).toEqual([]);
+  });
+
+  it('lists the content a target cannot hold without failing', async () => {
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest());
+
+    expect(plan.skipped).toEqual(['hooks/pre-commit.hook.json']);
+    expect(plan.destinations).toEqual([localPath(kiroDir, 'steering', 'a.prompt.md')]);
+  });
+
+  it('reports the conflicts the write would stop on, and what --force would replace', async () => {
+    const fs = new ListingFileSystem();
+    const destination = localPath(kiroDir, 'steering', 'rules.instructions.md');
+    await fs.writeFile(destination, '# Mine');
+    const policy = { bundleId: 'sample-items', owners: [] };
+
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), { conflictPolicy: policy });
+    const forced = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      conflictPolicy: { ...policy, force: true }
+    });
+
+    expect(plan.conflicts).toEqual([{ path: destination, reason: 'unrecorded-file' }]);
+    expect(plan.overwritten).toEqual([]);
+    expect(forced.conflicts).toEqual([]);
+    expect(forced.overwritten).toEqual([{ path: destination, reason: 'unrecorded-file' }]);
+    expect(await fs.readFile(destination)).toBe('# Mine');
   });
 });
