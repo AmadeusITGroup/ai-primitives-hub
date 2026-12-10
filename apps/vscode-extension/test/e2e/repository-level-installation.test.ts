@@ -1901,6 +1901,8 @@ suite('E2E: Repository-Level Installation Tests', () => {
       const localBundles = await testContext.storage.getCachedSourceBundles(localSourceId);
       const localBundle = localBundles[0];
 
+      // Both fixture bundles ship prompts/test.prompt.md: the second install asks, and replaces it.
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
       try {
         await testContext.registryManager.installBundle(localBundle.id, {
           scope: 'repository',
