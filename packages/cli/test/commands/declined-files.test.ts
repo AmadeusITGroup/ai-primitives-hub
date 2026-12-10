@@ -7,6 +7,7 @@ import {
   realpathSync,
 } from 'node:fs';
 import {
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -33,6 +34,9 @@ import {
 import {
   TargetAddCommand,
 } from '../../src/commands/target-add';
+import {
+  UninstallCommand,
+} from '../../src/commands/uninstall';
 import {
   addRepositoryTargets,
   initGitRoot,
@@ -169,5 +173,45 @@ profiles:
     expect(result.exitCode, result.stdout).toBe(0);
     expect((JSON.parse(result.stdout) as Envelope).warnings).toContain(`kept ${prompt()} in place, as chosen earlier; --force replaces it`);
     expect(await readFile(prompt(), 'utf8')).toBe('# Mine\n');
+  });
+});
+
+describe('uninstalling a bundle that took a file with --force (#767)', () => {
+  let workspace = '';
+  let fooDir = '';
+  let otherDir = '';
+  const run = makeRun(() => workspace, [InstallCommand, TargetAddCommand, UninstallCommand]);
+  const prompt = (): string => path.join(workspace, PROMPT);
+
+  beforeEach(async () => {
+    workspace = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'cli-declined-uninstall-')));
+    await initGitRoot(workspace);
+    fooDir = path.join(workspace, 'foo');
+    otherDir = path.join(workspace, 'other');
+    await writeLocalFooBundle(fooDir);
+    await mkdir(path.join(otherDir, 'prompts'), { recursive: true });
+    await writeFile(path.join(otherDir, 'deployment-manifest.yml'),
+      'id: other\nversion: 1.0.0\nname: Other\nitems:\n  - path: prompts/hello.prompt.md\n    kind: prompt\n');
+    await writeFile(path.join(otherDir, 'prompts', 'hello.prompt.md'), '# Other\n');
+    await addRepositoryTargets(run, workspace, [['repo-vscode', 'vscode']], { bundleDir: fooDir });
+    expect((await run(['install', 'other', '--from', otherDir, '--target', 'repo-vscode', '--force', '-o', 'json'])).exitCode).toBe(0);
+  });
+
+  afterEach(async () => {
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  it('says the earlier owner ships the removed file, and installing it again restores the file without --force', async () => {
+    const uninstall = await run(['uninstall', '--bundle', 'other', '-o', 'json']);
+
+    expect(uninstall.exitCode, uninstall.stdout).toBe(0);
+    expect((JSON.parse(uninstall.stdout) as Envelope).warnings)
+      .toContain(`Removed ${PROMPT}, which local-foo (vscode) also ships: install local-foo again to restore it.`);
+    await expect(readFile(prompt(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const reinstall = await run(['install', 'local-foo', '--from', fooDir, '--target', 'repo-vscode', '-o', 'json']);
+
+    expect(reinstall.exitCode, reinstall.stdout).toBe(0);
+    expect(await readFile(prompt(), 'utf8')).toBe('# Hello Prompt\n');
   });
 });

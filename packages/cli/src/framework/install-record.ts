@@ -1069,7 +1069,13 @@ export const recordRepositoryUninstall = async (
     throw isRecordError(error) ? toCommandRecordError('uninstall', error) : error;
   }
   const { change, deleted } = result;
-  const warnings = [...result.warnings, ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`)];
+  const warnings = [
+    ...result.warnings,
+    ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`),
+    // A file this bundle took with --force from another installed bundle (#767).
+    ...result.alsoShippedBy.map((shipped) => `Removed ${shipped.path}, which ${shipped.bundleId} (${shipped.tool}) also ships: `
+      + `install ${shipped.bundleId} again to restore it.`)
+  ];
   if (change.location.commitMode === 'local-only' && deleted.length > 0 && prepared.exclusion !== undefined) {
     // Drop the removed files' `info/exclude` entries, as the old uninstall did.
     try {
