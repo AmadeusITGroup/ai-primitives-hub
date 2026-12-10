@@ -72,14 +72,19 @@ suite('BundleInstaller', () => {
   });
 
   suite('installFromBuffer (unified architecture)', () => {
-    const artifactoryZip = (id: string, version = '1.0.1'): Buffer => {
+    const artifactoryZip = (id: string, version = '1.0.1', content = '# Replicated prompt\n', promptId = 'replicated-prompt'): Buffer => {
       const zip = new AdmZip();
-      zip.addFile('deployment-manifest.yml', Buffer.from(JSON.stringify({ id, version, name: 'Amadeus OSPO' })));
+      const prompts = [{ id: promptId, name: 'Replicated prompt', file: 'prompts/replicated.prompt.md', type: 'prompt' }];
+      zip.addFile('deployment-manifest.yml', Buffer.from(JSON.stringify({ id, version, name: 'Amadeus OSPO', prompts })));
+      zip.addFile('prompts/replicated.prompt.md', Buffer.from(content));
       return zip.toBuffer();
     };
 
+    setup(() => {
+      sinon.stub(process.env, 'HOME').value(path.join(tempDir, 'home'));
+    });
+
     test('installs a replicated bundle using its catalog provenance', async () => {
-      sinon.stub(UserScopeService.prototype, 'syncBundle').resolves([]);
       const bundle: Bundle & { canonicalSource: string } = {
         ...mockBundle,
         id: 'Amadeus-xDLC-ospo-skills-collection-amadeus-ospo',
@@ -89,10 +94,10 @@ suite('BundleInstaller', () => {
       const result = await installer.installFromBuffer(bundle, artifactoryZip('amadeus-ospo'), { scope: 'workspace' }, 'artifactory');
       assert.strictEqual(result.bundleId, bundle.id);
       assert.ok(fs.existsSync(path.join(result.installPath, 'deployment-manifest.yml')));
+      assert.strictEqual(fs.readFileSync(path.join(tempDir, 'home', '.copilot', 'prompts', 'replicated-prompt.prompt.md'), 'utf8'), '# Replicated prompt\n');
     });
 
     test('supports repository fallback and exact IDs without provenance', async () => {
-      sinon.stub(UserScopeService.prototype, 'syncBundle').resolves([]);
       const bundle: Bundle = {
         ...mockBundle,
         id: 'Amadeus-xDLC-ospo-skills-collection-amadeus-ospo',
@@ -100,7 +105,15 @@ suite('BundleInstaller', () => {
         repository: 'https://github.com/Amadeus-xDLC/ospo-skills-collection'
       };
       await installer.installFromBuffer(bundle, artifactoryZip('amadeus-ospo'), { scope: 'workspace' }, 'artifactory');
-      await installer.installFromBuffer({ ...bundle, id: 'amadeus-ospo', repository: undefined }, artifactoryZip('amadeus-ospo'), { scope: 'workspace' }, 'artifactory');
+      const syncedPrompt = path.join(tempDir, 'home', '.copilot', 'prompts', 'replicated-prompt.prompt.md');
+      assert.strictEqual(fs.readFileSync(syncedPrompt, 'utf8'), '# Replicated prompt\n');
+      await installer.installFromBuffer(
+        { ...bundle, id: 'amadeus-ospo', repository: undefined },
+        artifactoryZip('amadeus-ospo', '1.0.1', '# Exact ID\n', 'exact-prompt'),
+        { scope: 'workspace' },
+        'artifactory'
+      );
+      assert.strictEqual(fs.readFileSync(path.join(tempDir, 'home', '.copilot', 'prompts', 'exact-prompt.prompt.md'), 'utf8'), '# Exact ID\n');
     });
 
     test('rejects a versionless qualified ID without matching provenance or version', async () => {
