@@ -78,7 +78,15 @@ describe('RecordSchemaValidator', () => {
     expect(() => new RecordSchemaValidator().validate(parsed, 'ai-primitives-hub.user.lock.json')).not.toThrow();
   });
 
+  it('accepts the files an entry declined, with the bundle that holds each one when there is one', () => {
+    const parsed = recordWith({ declined: [{ path: 'steering/b.md', heldBy: 'team-tools' }, { path: 'steering/c.md' }] });
+
+    expect(() => new RecordSchemaValidator().validate(parsed, 'ai-primitives-hub.user.lock.json')).not.toThrow();
+  });
+
   it.each([
+    ['a declined file without a path', { declined: [{ heldBy: 'team-tools' }] }, {}],
+    ['a declined file outside the root', { declined: [{ path: '../b.md' }] }, {}],
     ['an integrity that is not sha256', { integrity: 'md5:abc' }, {}],
     ['a file mode that is not octal', {}, { mode: 'rwx' }],
     ['an MCP server without its config file', { mcpServers: [{ name: 'inspector' }] }, {}]
