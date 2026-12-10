@@ -176,7 +176,8 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
         const fs = new InMemoryFileSystem();
         const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
         const files = bundle(manifest, KIND_FILES);
-        const preflight = await writer.preflight(files, allowedKinds);
+        const plan = await writer.preflight(files, allowedKinds);
+        const preflight = { ...plan, destinations: plan.destinations?.map((filePath) => toPosix(filePath)) };
         const result = await writer.write(files, allowedKinds);
         const write = {
           ...result,
