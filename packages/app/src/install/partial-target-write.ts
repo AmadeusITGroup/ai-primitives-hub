@@ -9,8 +9,10 @@
  */
 import type {
   ExtractedFiles,
+  InstallDestinationConflict,
   InstallDestinationWritePolicy,
   Target,
+  TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
   ValidatedManifest,
@@ -136,6 +138,99 @@ export async function writeBundleForInstall(
 }
 
 /**
+ * What {@link planBundleWrite} found: where the bundle would be written,
+ * what the target cannot hold, and the existing files in the way.
+ */
+export interface BundleWritePlan {
+  /** Absolute paths the write would create or replace; absent when the writer does not report them. */
+  destinations?: string[];
+  /**
+   * Bundle paths the target cannot hold, sorted. Without `skipUnsupported`
+   * the install fails on them; with it, they are skipped.
+   */
+  skipped: string[];
+  /** Existing files the write would stop on (`BUNDLE.DESTINATION_CONFLICT`). */
+  conflicts: InstallDestinationConflict[];
+  /** Existing files the write would replace because the policy sets `force`. */
+  overwritten: InstallDestinationConflict[];
+}
+
+/**
+ * Plan a bundle write without changing the target: the same preflight
+ * {@link writeBundleForInstall} runs before it writes, returned instead of
+ * thrown, for a dry run.
+ * @param writer Target writer.
+ * @param target Target configuration.
+ * @param files Extracted bundle files (full archive).
+ * @param manifest Validated manifest of `files`.
+ * @param options The install's options.
+ * @returns The plan.
+ */
+export async function planBundleWrite(
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  options: WriteBundleForInstallOptions = {}
+): Promise<BundleWritePlan> {
+  const installableFiles = getInstallableBundleFiles(files, manifest);
+  const items = writer instanceof FileTreeTargetWriter
+    ? manifestPlacementItems(manifest).filter((item) => isInstallableItem(item, installableFiles))
+    : [];
+  const plans: TargetWritePlan[] = [];
+  if (writer instanceof FileTreeTargetWriter && items.length > 0) {
+    const itemPlan = await writer.preflightManifestItems(target, installableFiles, items, options.conflictPolicy);
+    plans.push(itemPlan, await writer.preflight(
+      target,
+      remainingFiles(installableFiles, items, itemPlan),
+      options.conflictPolicy,
+      itemPlan.destinations ?? []
+    ));
+  } else if (writer.preflight !== undefined) {
+    plans.push(await writer.preflight(target, installableFiles, options.conflictPolicy));
+  }
+  const destinations = plans.every((plan) => plan.destinations !== undefined)
+    ? plans.flatMap((plan) => plan.destinations ?? [])
+    : undefined;
+  return {
+    ...(destinations === undefined || plans.length === 0 ? {} : { destinations }),
+    skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
+    conflicts: plans.flatMap((plan) => plan.conflicts ?? []),
+    overwritten: plans.flatMap((plan) => plan.overwritten ?? [])
+  };
+}
+
+/**
+ * The installable files no manifest item covers, without the files of a
+ * skipped item, which are never path-routed.
+ * @param installableFiles Installable bundle files.
+ * @param items Installable placement items.
+ * @param itemPlan The items' preflight plan.
+ * @returns The files for path-routed placement.
+ */
+function remainingFiles(
+  installableFiles: ExtractedFiles,
+  items: readonly ManifestPlacementItem[],
+  itemPlan: TargetWritePlan
+): ExtractedFiles {
+  const covered = new Set(itemPlan.writable);
+  const skippedFiles = new Set(itemPlan.skipped);
+  const skippedItems = items.filter((item) => skippedFiles.has(item.file));
+  const belongsToSkippedItem = (bundlePath: string): boolean => skippedItems.some((item) => {
+    if (bundlePath === item.file) {
+      return true;
+    }
+    if ((item.type ?? determineFileType(item.file, item.tags)) !== 'skill') {
+      return false;
+    }
+    const prefix = skillSourcePrefix(item.file);
+    return prefix !== null && bundlePath.startsWith(prefix);
+  });
+  return new Map([...installableFiles]
+    .filter(([bundlePath]) => !covered.has(bundlePath) && !belongsToSkippedItem(bundlePath)));
+}
+
+/**
  * Partial write through the writer's own `preflight`/`write`. The full
  * file map is passed on: writers skip what they cannot place, and a
  * repository-scope writer needs every file of a skill directory.
@@ -194,20 +289,7 @@ async function writeItemsSkipping(
     throw new TargetWriteConflictError(itemPlan.conflicts ?? []);
   }
   const covered = new Set(itemPlan.writable);
-  const skippedFiles = new Set(itemPlan.skipped);
-  const skippedItems = items.filter((item) => skippedFiles.has(item.file));
-  const belongsToSkippedItem = (bundlePath: string): boolean => skippedItems.some((item) => {
-    if (bundlePath === item.file) {
-      return true;
-    }
-    if ((item.type ?? determineFileType(item.file, item.tags)) !== 'skill') {
-      return false;
-    }
-    const prefix = skillSourcePrefix(item.file);
-    return prefix !== null && bundlePath.startsWith(prefix);
-  });
-  const rest: ExtractedFiles = new Map([...installableFiles]
-    .filter(([bundlePath]) => !covered.has(bundlePath) && !belongsToSkippedItem(bundlePath)));
+  const rest = remainingFiles(installableFiles, items, itemPlan);
   const restPlan = await writer.preflight(target, rest, conflictPolicy);
   if ((restPlan.conflicts?.length ?? 0) > 0) {
     throw new TargetWriteConflictError(restPlan.conflicts ?? []);
