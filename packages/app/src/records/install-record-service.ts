@@ -12,6 +12,7 @@ import {
 import * as path from 'node:path';
 import {
   compareCodeUnits,
+  type DeclinedFile,
   describeRecordError,
   FORBIDDEN_KEYS,
   type InstallRecord,
@@ -163,6 +164,12 @@ export interface RecordInstallInput {
    * its uninstall or update leaves the files to this bundle.
    */
   takeOverPaths?: readonly string[];
+  /**
+   * Files the bundle ships that the user chose not to install, keeping the
+   * file in place, as absolute paths with the bundle holding each one. Absent
+   * keeps the replaced entry's declined files that this install did not write.
+   */
+  declined?: readonly { path: string; heldBy?: string }[];
 }
 
 /** One sibling entry found by the shared-folder sync. */
@@ -243,6 +250,11 @@ export interface UninstallEntryResult {
   mcpServersRemoved: RecordedMcpServer[];
   /** MCP servers kept because their definition changed since the install. */
   mcpServersModified: RecordedMcpServer[];
+  /**
+   * Deleted files another entry had declined in favour of this bundle: that
+   * bundle ships them too, and installing it again restores them.
+   */
+  alsoShippedBy: { bundleId: string; tool: string; path: string }[];
   warnings: string[];
 }
 
@@ -430,6 +442,21 @@ const recordedMcpServerNames = async (store: RecordStore, location: RecordLocati
 };
 
 // One server per file and name, sorted, as prototype-free copies.
+/**
+ * Set an entry's declined files, one per path (the last one given wins), sorted;
+ * remove the field when there are none.
+ * @param entry - Tool entry to change.
+ * @param declined - Declined files.
+ */
+const setDeclined = (entry: ToolEntry, declined: readonly DeclinedFile[]): void => {
+  const byPath = new Map(declined.map((item) => [item.path, item]));
+  if (byPath.size === 0) {
+    delete entry.declined;
+    return;
+  }
+  entry.declined = [...byPath.values()].toSorted((left, right) => compareCodeUnits(left.path, right.path));
+};
+
 const uniqueMcpServers = (servers: readonly RecordedMcpServer[]): RecordedMcpServer[] => {
   const byKey = new Map<string, RecordedMcpServer>();
   for (const server of servers) {
@@ -826,10 +853,13 @@ export class InstallRecordService {
         if (key === bundleId || recordIdentityOf(key, entry.version) === identity) {
           continue;
         }
-        released.push(...entry.files
-          .filter((recorded) => paths.has(recorded.path))
-          .map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
+        const taken = entry.files.filter((recorded) => paths.has(recorded.path));
+        released.push(...taken.map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
         entry.files = entry.files.filter((recorded) => !paths.has(recorded.path));
+        setDeclined(entry, [
+          ...(entry.declined ?? []).filter((declined) => !paths.has(declined.path)),
+          ...taken.map((recorded) => ({ path: recorded.path, heldBy: bundleId }))
+        ]);
       }
     }
     return released;
@@ -1115,6 +1145,14 @@ export class InstallRecordService {
     if (mcpServers.length > 0) {
       entry.mcpServers = mcpServers;
     }
+    const declined = input.declined === undefined
+      ? previous.flatMap((prior) => prior.declined ?? [])
+      : await Promise.all(input.declined.map(async (item) => ({
+        path: await this.toRelative(location.root, item.path),
+        ...(item.heldBy === undefined ? {} : { heldBy: item.heldBy })
+      })));
+    const writtenPaths = new Set(files.map((file) => file.path));
+    setDeclined(entry, declined.filter((item) => !writtenPaths.has(item.path)));
     if (input.name !== undefined && input.name !== '') {
       target.record.bundles[bundleId].name = recordBundleNameOf(input.name, input.version);
     }
@@ -1213,6 +1251,7 @@ export class InstallRecordService {
           const entry = bundle !== undefined && Object.hasOwn(bundle.tools, item.tool) ? bundle.tools[item.tool] : undefined;
           if (entry !== undefined && !entry.files.some((file) => file.path === item.file.path)) {
             entry.files.push(item.file);
+            setDeclined(entry, (entry.declined ?? []).filter((declined) => declined.path !== item.file.path));
             changed = true;
           }
         }
@@ -1324,6 +1363,12 @@ export class InstallRecordService {
         modified.push(recordedPath);
       }
     }
+    const alsoShippedBy = await this.releaseDeclinedHeldBy(
+      change.location,
+      bundleId,
+      new Set(recorded.map((file) => file.path)),
+      new Set(removal.deleted)
+    );
     return {
       change,
       deleted: removal.deleted,
@@ -1331,8 +1376,60 @@ export class InstallRecordService {
       modified,
       mcpServersRemoved: removal.mcpServersRemoved,
       mcpServersModified: removal.mcpServersModified,
+      alsoShippedBy,
       warnings: [...change.warnings, ...removal.warnings]
     };
+  }
+
+  /**
+   * After a bundle's uninstall, update the files other entries declined in its
+   * favour: a deleted file is no longer declined, so that bundle installs it
+   * again; a file left in place is no longer held by the uninstalled bundle.
+   * @param location - A record file of the level.
+   * @param bundleId - The uninstalled bundle's key.
+   * @param paths - Root-relative files the uninstalled entry listed.
+   * @param deleted - Those of them that were deleted.
+   * @returns The deleted files another entry had declined, with that entry.
+   */
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to uninstallEntry, its only caller
+  private releaseDeclinedHeldBy(
+    location: RecordLocation,
+    bundleId: string,
+    paths: ReadonlySet<string>,
+    deleted: ReadonlySet<string>
+  ): Promise<UninstallEntryResult['alsoShippedBy']> {
+    return serializeByRoot(location.root, async () => {
+      const shippedBy: UninstallEntryResult['alsoShippedBy'] = [];
+      const other = otherRepositoryLocation(location);
+      for (const file of other === undefined ? [location] : [location, other]) {
+        const loaded = await this.store.load(file);
+        let changed = false;
+        for (const [key, bundle] of Object.entries(loaded.record.bundles)) {
+          for (const [tool, entry] of Object.entries(bundle.tools)) {
+            const held = (entry.declined ?? []).filter((item) => item.heldBy === bundleId && paths.has(item.path));
+            if (held.length === 0) {
+              continue;
+            }
+            changed = true;
+            shippedBy.push(...held.filter((item) => deleted.has(item.path)).map((item) => ({ bundleId: key, tool, path: item.path })));
+            setDeclined(entry, (entry.declined ?? []).flatMap((item): DeclinedFile[] => {
+              if (item.heldBy !== bundleId || !paths.has(item.path)) {
+                return [item];
+              }
+              if (deleted.has(item.path)) {
+                return [];
+              }
+              const { heldBy: _heldBy, ...kept } = item;
+              return [kept];
+            }));
+          }
+        }
+        if (changed && loaded.exists) {
+          await this.save(file, loaded.record);
+        }
+      }
+      return shippedBy.toSorted((left, right) => compareCodeUnits(left.bundleId, right.bundleId) || compareCodeUnits(left.path, right.path));
+    });
   }
 
   /**

@@ -361,6 +361,89 @@ describe('repository install record', () => {
     });
   });
 
+  describe('declined files (the user kept the file in place, #765)', () => {
+    const declinedOf = (location: RecordLocation, bundleId: string, tool = 'vscode'): unknown =>
+      read(location).bundles[bundleId].tools[tool].declined;
+    const filesIn = (location: RecordLocation, bundleId: string, tool: string): string[] =>
+      read(location).bundles[bundleId].tools[tool].files.map((file) => file.path);
+
+    it('records the files the user declined, relative to the root and sorted', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md'], {
+        declined: [
+          { path: path.join(root, '.github', 'prompts', 'z.prompt.md') },
+          { path: path.join(root, '.github', 'prompts', 'b.prompt.md'), heldBy: 'team-a' }
+        ]
+      });
+
+      expect(declinedOf(committed, BUNDLE)).toEqual([
+        { path: '.github/prompts/b.prompt.md', heldBy: 'team-a' },
+        { path: '.github/prompts/z.prompt.md' }
+      ]);
+    });
+
+    it('keeps the declined files a re-record does not mention, except those it now writes', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md'], {
+        declined: [{ path: path.join(root, '.github', 'prompts', 'b.prompt.md') }, { path: path.join(root, '.github', 'prompts', 'c.prompt.md') }]
+      });
+
+      await install('vscode', ['.github/prompts/a.prompt.md', '.github/prompts/c.prompt.md'], { version: '2.0.0' });
+
+      expect(declinedOf(committed, BUNDLE)).toEqual([{ path: '.github/prompts/b.prompt.md' }]);
+    });
+
+    it('clears the declined files when a re-record passes none', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md'], { declined: [{ path: path.join(root, '.github', 'prompts', 'b.prompt.md') }] });
+
+      await install('vscode', ['.github/prompts/a.prompt.md'], { declined: [] });
+
+      expect(declinedOf(committed, BUNDLE)).toBeUndefined();
+    });
+
+    it('marks a file taken with takeOverPaths as declined by its earlier owner, and restoreReleased undoes it', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md', '.github/agents/own.agent.md'], { bundleId: 'team-a' });
+
+      const change = await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      expect(declinedOf(committed, 'team-a')).toEqual([{ path: '.github/agents/shared.agent.md', heldBy: 'team-b' }]);
+      await service.recordUninstall({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+      await service.restoreReleased(change.released ?? []);
+      expect(declinedOf(committed, 'team-a')).toBeUndefined();
+      expect(filesIn(committed, 'team-a', 'vscode').toSorted()).toEqual(['.github/agents/own.agent.md', '.github/agents/shared.agent.md']);
+    });
+
+    it('uninstalling the bundle that took a file reports the earlier owner and clears its declined file (#767)', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a' });
+      await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      const result = await service.uninstallEntry({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+
+      expect(result.deleted).toEqual(['.github/agents/shared.agent.md']);
+      expect(result.alsoShippedBy).toEqual([{ bundleId: 'team-a', tool: 'vscode', path: '.github/agents/shared.agent.md' }]);
+      expect(declinedOf(committed, 'team-a')).toBeUndefined();
+    });
+
+    it('keeps the declined file, without heldBy, when uninstall keeps the file because it was edited', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a' });
+      await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+      fs.writeFileSync(path.join(root, '.github', 'agents', 'shared.agent.md'), 'edited by the user\n');
+
+      const result = await service.uninstallEntry({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+
+      expect(result.kept).toEqual(['.github/agents/shared.agent.md']);
+      expect(result.alsoShippedBy).toEqual([]);
+      expect(declinedOf(committed, 'team-a')).toEqual([{ path: '.github/agents/shared.agent.md' }]);
+    });
+  });
+
   it('keeps both entries when two installs at one root are recorded at the same time', async () => {
     await Promise.all([
       install('vscode', ['.github/prompts/a.prompt.md']),
