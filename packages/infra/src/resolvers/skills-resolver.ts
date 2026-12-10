@@ -130,7 +130,9 @@ export class SkillsBundleResolver implements BundleResolver {
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
-    const skillRoot = `${skillsPath}/${spec.bundleId}`;
+    const [owner, repo] = this.opts.repoSlug.split('/');
+    const skillId = skillIdOf(spec.bundleId, `skills-${owner}-${repo}-`);
+    const skillRoot = `${skillsPath}/${skillId}`;
     const entries: ZipEntry[] = [];
     let foundAny = false;
     const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -155,7 +157,7 @@ export class SkillsBundleResolver implements BundleResolver {
     if (!foundAny) {
       return null;
     }
-    return skillInstallable(spec, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
+    return skillInstallable(spec, skillId, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
   }
 }
 
@@ -186,7 +188,8 @@ export class LocalSkillsBundleResolver implements BundleResolver {
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
     const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
-    const skillRoot = path.join(root, skillsPath, spec.bundleId);
+    const skillId = skillIdOf(spec.bundleId, `local-skills-${path.basename(root)}-`);
+    const skillRoot = path.join(root, skillsPath, skillId);
     const entries: ZipEntry[] = [];
     const walk = async (abs: string, prefix: string): Promise<void> => {
       if (!(await this.opts.fs.exists(abs))) {
@@ -209,7 +212,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
       }
     };
     await walk(skillRoot, '');
-    return skillInstallable(spec, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
+    return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
 
@@ -304,10 +307,23 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
 // ---------------------------------------------------------------------------
 
 /**
+ * The skill folder a bundle id names: the id itself, or the id the skills
+ * source adapters list (`<prefix><skill>`), which hubs and profiles use.
+ * @param bundleId Requested bundle id.
+ * @param adapterPrefix The adapter's prefix for this source.
+ * @returns The skill id.
+ */
+const skillIdOf = (bundleId: string, adapterPrefix: string): string =>
+  bundleId.startsWith(adapterPrefix) && bundleId.length > adapterPrefix.length
+    ? bundleId.slice(adapterPrefix.length)
+    : bundleId;
+
+/**
  * Package one skill's files as the skills source adapters do: the files
  * under `skills/<id>/`, and a manifest listing the skill, so writers place
  * it like any bundled skill (#740).
- * @param spec Requested bundle; `bundleId` is the skill id.
+ * @param spec Requested bundle; its id becomes the manifest id.
+ * @param skillId Skill folder name.
  * @param files The skill folder's files, relative to the folder.
  * @param sourceType `skills` or `local-skills`.
  * @param sourceId Id of the source the skill came from.
@@ -315,6 +331,7 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
  */
 const skillInstallable = (
   spec: BundleSpec,
+  skillId: string,
   files: readonly ZipEntry[],
   sourceType: 'skills' | 'local-skills',
   sourceId: string
@@ -323,7 +340,6 @@ const skillInstallable = (
   if (skillMd === undefined) {
     return null;
   }
-  const skillId = spec.bundleId;
   const meta = parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
   const name = meta.name.length > 0 ? meta.name : skillId;
   const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined

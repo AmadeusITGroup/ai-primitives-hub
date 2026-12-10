@@ -160,6 +160,21 @@ describe('SkillsBundleResolver', () => {
     expect(manifest).toMatchObject({ name: 'my-skill', prompts: [{ id: 'my-skill', name: 'my-skill', file: 'skills/my-skill/SKILL.md', type: 'skill' }] });
   });
 
+  it('finds the skill by the bundle id the skills source adapter lists', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/contents/skills/my-skill', [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', type: 'file', download_url: 'https://raw/SKILL.md', url: 'https://api/skill' }
+      ])
+      .seedBytes('https://raw/SKILL.md', new TextEncoder().encode('# Skill'));
+
+    const { files, manifest } = await bundleOf(
+      await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'skills-owner-repo-my-skill' })
+    );
+
+    expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/my-skill/SKILL.md']);
+    expect(manifest).toMatchObject({ id: 'skills-owner-repo-my-skill', prompts: [{ id: 'my-skill', file: 'skills/my-skill/SKILL.md' }] });
+  });
+
   it('calls the contents endpoint through the shared GitHubApi', async () => {
     const inner = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
@@ -212,6 +227,15 @@ describe('LocalSkillsBundleResolver', () => {
       name: 'My Skill',
       prompts: [{ id: 'my-skill', name: 'My Skill', description: 'Local skill', file: 'skills/my-skill/SKILL.md', type: 'skill' }]
     });
+  });
+
+  it('finds the skill by the bundle id the local skills source adapter lists', async () => {
+    const { files, manifest } = await bundleOf(
+      await new LocalSkillsBundleResolver({ rootPath: '/repo', fs: makeFs() }).resolve({ bundleId: 'local-skills-repo-my-skill' })
+    );
+
+    expect(files.has('skills/my-skill/SKILL.md')).toBe(true);
+    expect(manifest).toMatchObject({ id: 'local-skills-repo-my-skill', prompts: [{ id: 'my-skill', file: 'skills/my-skill/SKILL.md' }] });
   });
 
   it('returns null for a folder without SKILL.md', async () => {
