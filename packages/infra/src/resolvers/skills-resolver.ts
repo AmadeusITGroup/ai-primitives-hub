@@ -206,8 +206,8 @@ export class LocalSkillsBundleResolver implements BundleResolver {
           // Successful readDir → directory.
           await walk(child, `${localPath}/`);
         } catch {
-          const text = await this.opts.fs.readFile(child);
-          entries.push({ path: localPath, bytes: Buffer.from(text, 'utf8') });
+          // Bytes, not text: a support file may be binary (issue #357).
+          entries.push({ path: localPath, bytes: await this.opts.fs.readFileBytes(child) });
         }
       }
     };

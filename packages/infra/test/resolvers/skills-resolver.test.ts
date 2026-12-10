@@ -238,6 +238,16 @@ describe('LocalSkillsBundleResolver', () => {
     expect(manifest).toMatchObject({ id: 'local-skills-repo-my-skill', prompts: [{ id: 'my-skill', file: 'skills/my-skill/SKILL.md' }] });
   });
 
+  it('keeps the bytes of a binary support file', async () => {
+    const fs = makeFs();
+    const png = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0x00, 0xC3]);
+    fs.seed('/repo/skills/my-skill/assets/logo.png', png);
+
+    const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'my-skill' }));
+
+    expect([...(files.get('skills/my-skill/assets/logo.png') ?? [])]).toEqual([...png]);
+  });
+
   it('returns null for a folder without SKILL.md', async () => {
     const fs = new InMemoryFileSystem();
     fs.seed('/repo/skills/my-skill/notes.md', 'notes');
