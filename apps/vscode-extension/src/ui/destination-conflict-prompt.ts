@@ -83,6 +83,8 @@ export async function chooseDestinationConflicts(
     conflicts.map((conflict) => ({ label: shown(conflict), description: conflictReasonText(conflict), conflict })),
     {
       canPickMany: true,
+      // Looking elsewhere, for example at the file, must not cancel the install.
+      ignoreFocusOut: true,
       title: `Files to replace with the version from "${bundleName}"`,
       placeHolder: 'Select the files to replace; the others are kept as they are'
     }

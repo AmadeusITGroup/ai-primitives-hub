@@ -47,11 +47,12 @@ suite('chooseDestinationConflicts', () => {
 
   test('Choose… replaces the picked files and keeps the others', async () => {
     sandbox.stub(vscode.window, 'showWarningMessage').resolves('Choose…' as any);
-    sandbox.stub(vscode.window, 'showQuickPick').callsFake((items: any) => Promise.resolve([items[1]]) as any);
+    const pick = sandbox.stub(vscode.window, 'showQuickPick').callsFake((items: any) => Promise.resolve([items[1]]) as any);
 
     const choice = await chooseDestinationConflicts('Team B', conflicts, root);
 
     assert.deepStrictEqual(choice, { replace: [conflicts[1]], keep: [conflicts[0]] });
+    assert.strictEqual((pick.firstCall.args[1] as vscode.QuickPickOptions).ignoreFocusOut, true, 'switching away does not cancel');
   });
 
   test('closing the pick list cancels', async () => {
