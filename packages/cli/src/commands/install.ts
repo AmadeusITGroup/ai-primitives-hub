@@ -16,6 +16,9 @@
  * (built from `http`+`tokens` via `GitHubApiClient`) instead of separate
  * `http`/`tokens` fields.
  */
+import {
+  createHash,
+} from 'node:crypto';
 import * as path from 'node:path';
 import {
   checksumFiles,
@@ -2262,6 +2265,14 @@ export async function fetchFilesForSource(
       if (skill?.inlineBytes === undefined) {
         if (verbose) {
           ctx.stdout.write(`[verbose] No skill ${bundleId} in ${repoSlug}\n`);
+        }
+        return null;
+      }
+      // A lockfile entry locks the skill's packed bytes, as for a release archive.
+      const sha256 = createHash('sha256').update(skill.inlineBytes).digest('hex');
+      if (entry.checksum !== undefined && sha256 !== entry.checksum) {
+        if (verbose) {
+          ctx.stdout.write(`[verbose] SHA256 mismatch: expected ${entry.checksum}, got ${sha256}\n`);
         }
         return null;
       }

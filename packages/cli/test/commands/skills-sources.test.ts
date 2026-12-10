@@ -4,6 +4,9 @@
  * and `profile install` and record replay install from both source types.
  */
 import {
+  createHash,
+} from 'node:crypto';
+import {
   mkdir,
   mkdtemp,
   readFile,
@@ -18,6 +21,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   NodeFileSystem,
+  SkillsBundleResolver,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -30,6 +34,8 @@ import {
   HubAddCommand,
 } from '../../src/commands/hub';
 import {
+  fetchFilesForSource,
+  githubApiFor,
   InstallCommand,
 } from '../../src/commands/install';
 import {
@@ -188,5 +194,27 @@ profiles:
     expect(replay.exitCode, replay.stdout).toBe(0);
     expect(await readFile(local, 'utf8')).toBe(SKILL_MD);
     expect(await readFile(remote, 'utf8')).toBe(REMOTE_SKILL_MD);
+  });
+});
+
+describe('fetchFilesForSource for a skills source', () => {
+  const tokens = { getToken: () => Promise.resolve(undefined) };
+  const source = { type: 'skills', url: 'https://github.com/owner/repo', branch: 'dev' };
+  const bundleId = 'skills-owner-repo-remote-skill';
+  const entry = (checksum?: string) => ({
+    version: '0.0.0', sourceId: 'remote-skills', sourceType: 'skills', installedAt: '', files: [], ...(checksum === undefined ? {} : { checksum })
+  });
+  const fetch = (checksum?: string): ReturnType<typeof fetchFilesForSource> => fetchFilesForSource(
+    source, bundleId, entry(checksum), http, tokens, createTestContext({ cwd: os.tmpdir(), fs: new NodeFileSystem(), env: {} }), false
+  );
+
+  it('checks the archive checksum a lockfile entry recorded, and still replays an entry without one', async () => {
+    const skill = await new SkillsBundleResolver({ repoSlug: 'owner/repo', ref: 'dev', githubApi: githubApiFor(http, tokens) })
+      .resolve({ bundleId, bundleVersion: '0.0.0' });
+    const locked = createHash('sha256').update(skill?.inlineBytes ?? new Uint8Array()).digest('hex');
+
+    expect((await fetch())?.has('skills/remote-skill/SKILL.md')).toBe(true);
+    expect((await fetch(locked))?.has('skills/remote-skill/SKILL.md')).toBe(true);
+    expect(await fetch('0'.repeat(64))).toBeNull();
   });
 });
