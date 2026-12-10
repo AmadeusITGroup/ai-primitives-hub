@@ -1449,6 +1449,26 @@ interface ProfileInstallRunResult {
   warnings: string[];
 }
 
+/**
+ * Whether the bundle's entry for the tool lists exactly the files a write wrote,
+ * so an unchanged bundle need not be recorded again. A same-version run can
+ * write more, for example once `--skip-unsupported` no longer skips an item.
+ * @param record - The target's prepared install record.
+ * @param bundleId - Bundle written.
+ * @param tool - The target's type.
+ * @param written - Absolute paths the write wrote.
+ */
+async function recordsWrittenFiles(record: PreparedRepositoryRecord, bundleId: string, tool: string, written: readonly string[]): Promise<boolean> {
+  const entry = (await record.service.listToolEntries(record.locations))
+    .find((located) => located.bundleId === bundleId && located.tool === tool);
+  if (entry === undefined) {
+    // Recorded under another key of its identity: keep the entry as it is.
+    return true;
+  }
+  const recorded = new Set(entry.entry.files.map((file) => path.resolve(entry.location.root, ...file.path.split('/'))));
+  return written.length === recorded.size && written.every((file) => recorded.has(path.resolve(file)));
+}
+
 /** How a bundle's install changed a target: new to it, another version, or the same. */
 type InstallStatus = 'new' | 'updated' | 'unchanged';
 
@@ -1734,7 +1754,8 @@ async function runProfileInstall(
         }
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
-      } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0)) {
+      } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0
+        || !(await recordsWrittenFiles(record, bundleRef.id, target.type, outcome.written)))) {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
         // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {

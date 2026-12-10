@@ -12,6 +12,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -20,6 +21,10 @@ import * as path from 'node:path';
 import {
   NodeFileSystem,
 } from '@ai-primitives-hub/infra';
+import {
+  dump,
+  load,
+} from 'js-yaml';
 import {
   afterEach,
   beforeEach,
@@ -204,5 +209,35 @@ profiles:
     expect(error).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
     expect(error.hint).not.toContain('--skip-unsupported');
     expect(await kiroFiles()).toEqual([]);
+  });
+
+  it('records the files a same-version run adds once the target holds more of the bundle', async () => {
+    await rm(path.join(workspace, 'bundle'), { recursive: true });
+    await useHub({
+      'deployment-manifest.yml': `${MANIFEST}  - id: style\n    name: Style\n    file: instructions/style.instructions.md\n    type: instructions\n`,
+      'prompts/hello.prompt.md': '# Hello\n',
+      'instructions/style.instructions.md': '# Style\n'
+    });
+    const configFile = path.join(repoRoot, 'ai-primitives-hub.yml');
+    const withKinds = async (allowedKinds: string[] | undefined): Promise<void> => {
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { name: string; allowedKinds?: string[] }[] };
+      for (const target of config.targets) {
+        if (allowedKinds === undefined) {
+          delete target.allowedKinds;
+        } else {
+          target.allowedKinds = allowedKinds;
+        }
+      }
+      await writeFile(configFile, dump(config));
+    };
+    await withKinds(['prompt']);
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+    expect(await recordedFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
+
+    await withKinds(undefined);
+    const again = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
+
+    expect(again.exitCode, again.stdout).toBe(0);
+    expect((await recordedFiles()).toSorted()).toEqual(['.kiro/steering/hello.prompt.md', '.kiro/steering/style.instructions.md']);
   });
 });
