@@ -130,7 +130,7 @@ describe('doctor/status/init/update commands', () => {
       const result = await run(['doctor', '-o', 'json']);
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ checks: { name: string; status: string; detail?: string }[]; summary: { ok: number; warn: number; fail: number } }>(result.stdout);
-      expect(envelope.data.checks.length).toBe(11);
+      expect(envelope.data.checks.length).toBe(12);
       expect(envelope.data.summary.fail).toBe(0);
       expect(envelope.data.checks).toContainEqual(expect.objectContaining({
         name: 'github-cli',

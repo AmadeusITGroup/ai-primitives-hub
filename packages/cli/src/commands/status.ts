@@ -93,7 +93,8 @@ export class StatusCommand extends Command {
         - Configured targets
         - Active hub and available hubs
         - Primitive index size
-        - Installed bundles from lockfile
+        - Installed bundles from lockfile, with any installed file that is
+          missing or edited since the install
 
       Options:
         -o, --output <format>  Output format (text, json, yaml, ndjson)
@@ -152,12 +153,14 @@ async function runStatus(ctx: Context, fmt: OutputFormat, verbose: boolean): Pro
       ...record
     };
 
+    const warnings = changedFileWarnings(data.entries);
     formatOutput({
       ctx,
       command: 'status',
       output: fmt,
-      status: 'ok',
+      status: warnings.length === 0 ? 'ok' : 'warning',
       data,
+      ...(warnings.length === 0 ? {} : { warnings }),
       textRenderer: (d) => renderStatusText(d, verbose)
     });
     return 0;
@@ -180,10 +183,10 @@ async function runStatus(ctx: Context, fmt: OutputFormat, verbose: boolean): Pro
  * @param ctx CLI context.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
-async function readRecordStatus(ctx: Context): Promise<Pick<StatusData, 'level' | 'records' | 'entries'>> {
+export async function readRecordStatus(ctx: Context): Promise<Pick<StatusData, 'level' | 'records' | 'entries'>> {
   const prepared = await prepareRecordSelection(ctx, { command: 'status' });
   const { selection, service, fs } = prepared;
-  const entries = await service.listEntries(selection.locations);
+  const entries = await service.listEntries(selection.locations, { checkFiles: true });
   const old = await oldFileOnlyBundles(ctx, prepared);
   if (old !== undefined) {
     for (const bundleId of old.bundleIds) {
@@ -262,6 +265,21 @@ function renderIndexLine(index: StatusData['index']): string {
   return `index       ${index.primitives} primitives  [${index.path}]\n`;
 }
 
+/**
+ * One warning per record entry with installed files that are missing or edited.
+ * @param entries Status rows.
+ * @returns The warnings.
+ */
+const changedFileWarnings = (entries: readonly StatusRow[]): string[] => entries
+  .filter((row) => (row.changedFiles?.length ?? 0) > 0)
+  .map((row) => {
+    const count = row.changedFiles?.length ?? 0;
+    return `${row.bundleId} (${row.tool}): ${count} installed file${count === 1 ? ' is' : 's are'} missing or edited`;
+  });
+
+/** How a changed file is named in text output. */
+export const CHANGED_FILE_LABEL = { missing: 'missing', modified: 'edited' } as const;
+
 function renderEntryLines(d: StatusData, verbose: boolean): string[] {
   if (d.entries.length === 0) {
     return ['lockfile    (none)\n'];
@@ -272,6 +290,9 @@ function renderEntryLines(d: StatusData, verbose: boolean): string[] {
     const flag = row.needsReinstall ? '  needs reinstall' : '';
     const hub = row.hubId === undefined ? '' : `  hub ${row.hubId}`;
     lines.push(`              ${row.bundleId}@${row.version} (${row.tool})${hub}${flag}${verbose ? `  [${row.record}]` : ''}\n`);
+    for (const file of row.changedFiles ?? []) {
+      lines.push(`                ${CHANGED_FILE_LABEL[file.state]}: ${file.path}\n`);
+    }
   }
   return lines;
 }
