@@ -323,6 +323,40 @@ describe('LocalSkillsBundleResolver', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('skips a link that loops back into the skill folder', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'local-skill-loop-')));
+    try {
+      const skill = path.join(tmp, 'repo', 'skills', 'my-skill');
+      nodeFs.mkdirSync(skill, { recursive: true });
+      nodeFs.writeFileSync(path.join(skill, 'SKILL.md'), '# Skill');
+      nodeFs.symlinkSync(skill, path.join(skill, 'again'));
+
+      const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: path.join(tmp, 'repo'), fs: new NodeFileSystem() }).resolve({ bundleId: 'my-skill' }));
+
+      expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/my-skill/SKILL.md']);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('passes over a skill-name folder whose SKILL.md links outside it', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'local-skill-candidate-')));
+    try {
+      const skills = path.join(tmp, 'repo', 'skills');
+      nodeFs.mkdirSync(path.join(skills, 'example'), { recursive: true });
+      nodeFs.mkdirSync(path.join(skills, 'local-skills-repo-example'), { recursive: true });
+      nodeFs.writeFileSync(path.join(tmp, 'outside.md'), '# Outside');
+      nodeFs.symlinkSync(path.join(tmp, 'outside.md'), path.join(skills, 'example', 'SKILL.md'));
+      nodeFs.writeFileSync(path.join(skills, 'local-skills-repo-example', 'SKILL.md'), '# Skill');
+
+      const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: path.join(tmp, 'repo'), fs: new NodeFileSystem() }).resolve({ bundleId: 'local-skills-repo-example' }));
+
+      expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/local-skills-repo-example/SKILL.md']);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('returns null for a folder without SKILL.md', async () => {
     const fs = new InMemoryFileSystem();
     fs.seed('/repo/skills/my-skill/notes.md', 'notes');

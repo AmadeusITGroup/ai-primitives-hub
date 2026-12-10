@@ -197,16 +197,18 @@ export class LocalSkillsBundleResolver implements BundleResolver {
     const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const candidates = skillIdCandidates(spec.bundleId, `local-skills-${path.basename(root)}-`);
-    // A candidate is a skill only with a SKILL.md at its root.
+    // A candidate is a skill only when the files it packs have a SKILL.md at the root.
     let skillId = spec.bundleId;
+    let entries: ZipEntry[] = [];
     for (const candidate of candidates) {
-      if (await this.opts.fs.exists(path.join(root, skillsPath, candidate, 'SKILL.md'))) {
+      const skillRoot = path.join(root, skillsPath, candidate);
+      const files = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
+      if (files.some((file) => file.path === 'SKILL.md')) {
         skillId = candidate;
+        entries = files;
         break;
       }
     }
-    const skillRoot = path.join(root, skillsPath, skillId);
-    const entries = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
     return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
@@ -406,7 +408,14 @@ const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> 
     const real = await fs.realpath(abs);
     return real === realRoot || real.startsWith(`${realRoot}${path.sep}`);
   };
+  // Folders already walked, by real path: a link back to one of them is a loop.
+  const walked = new Set<string>();
   const walk = async (abs: string, prefix: string): Promise<void> => {
+    const real = fs.realpath === undefined ? abs : await fs.realpath(abs);
+    if (walked.has(real)) {
+      return;
+    }
+    walked.add(real);
     for (const name of await fs.readDir(abs)) {
       const child = path.join(abs, name);
       if (!(await isInside(child))) {
