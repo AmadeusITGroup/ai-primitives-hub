@@ -334,7 +334,7 @@ items:
   - { path: plugins/bar/plugin.json, kind: plugin, id: bar }
 `, { 'plugins/bar/plugin.json': '{"name":"bar"}\n', 'plugins/bar/skills/s/SKILL.md': '# S\n' });
 
-    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'] });
+    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'], destinations: [] });
     const result = await writer.write(files);
     expect(result).toEqual({
       written: [],
