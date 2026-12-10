@@ -155,32 +155,7 @@ export class SkillsBundleResolver implements BundleResolver {
     if (!foundAny) {
       return null;
     }
-    // Derive id/version/name from SKILL.md frontmatter when present.
-    const skillMd = entries.find((e) => /(^|\/)SKILL\.md$/i.test(e.path));
-    const meta = skillMd === undefined
-      ? { name: spec.bundleId, description: '' }
-      : parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
-    const manifestVersion = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-      ? '0.0.0'
-      : spec.bundleVersion;
-    const manifest = `id: ${spec.bundleId}\n`
-      + `version: ${manifestVersion}\n`
-      + `name: ${quote(meta.name)}\n`
-      + (meta.description.length > 0 ? `description: ${quote(meta.description)}\n` : '');
-    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
-    const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`);
-    return {
-      ref: {
-        sourceId,
-        sourceType: 'skills',
-        bundleId: spec.bundleId,
-        bundleVersion: manifestVersion,
-        installed: false
-      },
-      downloadUrl: '',
-      inlineBytes: zipBytes
-    };
+    return skillInstallable(spec, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
   }
 }
 
@@ -234,34 +209,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
       }
     };
     await walk(skillRoot, '');
-    if (entries.length === 0) {
-      return null;
-    }
-    const skillMd = entries.find((e) => /(^|\/)SKILL\.md$/i.test(e.path));
-    const meta = skillMd === undefined
-      ? { name: spec.bundleId, description: '' }
-      : parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
-    const manifestVersion = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-      ? '0.0.0'
-      : spec.bundleVersion;
-    const manifest = `id: ${spec.bundleId}\n`
-      + `version: ${manifestVersion}\n`
-      + `name: ${quote(meta.name)}\n`
-      + (meta.description.length > 0 ? `description: ${quote(meta.description)}\n` : '');
-    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
-    const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`);
-    return {
-      ref: {
-        sourceId,
-        sourceType: 'local-skills',
-        bundleId: spec.bundleId,
-        bundleVersion: manifestVersion,
-        installed: false
-      },
-      downloadUrl: '',
-      inlineBytes: zipBytes
-    };
+    return skillInstallable(spec, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
 
@@ -356,6 +304,51 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
 // ---------------------------------------------------------------------------
 
 /**
+ * Package one skill's files as the skills source adapters do: the files
+ * under `skills/<id>/`, and a manifest listing the skill, so writers place
+ * it like any bundled skill (#740).
+ * @param spec Requested bundle; `bundleId` is the skill id.
+ * @param files The skill folder's files, relative to the folder.
+ * @param sourceType `skills` or `local-skills`.
+ * @param sourceId Id of the source the skill came from.
+ * @returns Installable, or null when the folder has no `SKILL.md`, so it is not a skill.
+ */
+const skillInstallable = (
+  spec: BundleSpec,
+  files: readonly ZipEntry[],
+  sourceType: 'skills' | 'local-skills',
+  sourceId: string
+): Installable | null => {
+  const skillMd = files.find((entry) => entry.path === 'SKILL.md');
+  if (skillMd === undefined) {
+    return null;
+  }
+  const skillId = spec.bundleId;
+  const meta = parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
+  const name = meta.name.length > 0 ? meta.name : skillId;
+  const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
+    ? '0.0.0'
+    : spec.bundleVersion;
+  const description = meta.description.length > 0 ? { description: meta.description } : {};
+  const manifest = {
+    id: spec.bundleId,
+    version,
+    name,
+    ...description,
+    prompts: [{ id: skillId, name, ...description, file: `skills/${skillId}/SKILL.md`, type: 'skill' }]
+  };
+  const entries: ZipEntry[] = [
+    ...files.map((entry) => ({ path: `skills/${skillId}/${entry.path}`, bytes: entry.bytes })),
+    { path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') }
+  ];
+  return {
+    ref: { sourceId, sourceType, bundleId: spec.bundleId, bundleVersion: version, installed: false },
+    downloadUrl: '',
+    inlineBytes: buildZip(entries)
+  };
+};
+
+/**
  * Extract `name` + `description` from a SKILL.md YAML frontmatter block.
  * @param md
  */
@@ -377,13 +370,3 @@ const parseSkillFrontmatter = (md: string): { name: string; description: string 
 
 // Source ids stay built from the root as configured, so they do not change with path decoding.
 const stripFileScheme = (p: string): string => p.replace(/^file:\/\//, '');
-
-const quote = (s: string): string => {
-  if (s.length === 0) {
-    return '""';
-  }
-  if (/^[\w. -]+$/.test(s)) {
-    return s;
-  }
-  return `'${s.replaceAll("'", "''")}'`;
-};

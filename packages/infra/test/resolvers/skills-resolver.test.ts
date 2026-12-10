@@ -10,6 +10,11 @@ import * as path from 'node:path';
 import {
   pathToFileURL,
 } from 'node:url';
+import type {
+  Bundle,
+  Installable,
+  RegistrySource,
+} from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
   describe,
@@ -19,6 +24,9 @@ import {
 import {
   LocalAwesomeCopilotAdapter,
 } from '../../src/adapters/local-awesome-copilot-adapter';
+import {
+  SkillsAdapter,
+} from '../../src/adapters/skills-adapter';
 import {
   ZipBundleExtractor,
 } from '../../src/extractors/zip-bundle-extractor';
@@ -31,11 +39,22 @@ import {
   FakeGitHubApi,
 } from '../helpers/fake-github-api';
 import {
+  FixedClock,
+} from '../helpers/fixed-clock';
+import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 import {
   RecordingGitHubApi,
 } from '../helpers/recording-github-api';
+
+const bundleOf = async (installable: Installable | null): Promise<{ files: Map<string, Uint8Array>; manifest: Record<string, unknown> }> => {
+  const files = await new ZipBundleExtractor().extract(installable?.inlineBytes ?? new Uint8Array());
+  return {
+    files,
+    manifest: yaml.load(new TextDecoder().decode(files.get('deployment-manifest.yml'))) as Record<string, unknown>
+  };
+};
 
 describe('SkillsBundleResolver', () => {
   const CONTENTS_PATH = '/repos/anthropics/skills/contents/skills/my-skill';
@@ -66,19 +85,21 @@ describe('SkillsBundleResolver', () => {
   it('recurses into subdirectories', async () => {
     const githubApi = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', type: 'file', download_url: 'https://raw/SKILL.md', url: 'https://api/skill' },
         { name: 'sub', path: 'skills/my-skill/sub', type: 'dir', url: 'https://api/sub' }
       ])
       .seedJson('/repos/anthropics/skills/contents/skills/my-skill/sub', [
         { name: 'file.md', path: 'skills/my-skill/sub/file.md', type: 'file', download_url: 'https://raw/file.md', url: 'https://api/file' }
       ])
+      .seedBytes('https://raw/SKILL.md', new TextEncoder().encode('# Skill'))
       .seedBytes('https://raw/file.md', new TextEncoder().encode('content'));
     const resolver = new SkillsBundleResolver({ repoSlug: 'anthropics/skills', githubApi });
 
-    const result = await resolver.resolve({ bundleId: 'my-skill' });
-    expect(result).not.toBeNull();
+    const { files } = await bundleOf(await resolver.resolve({ bundleId: 'my-skill' }));
+    expect(new TextDecoder().decode(files.get('skills/my-skill/sub/file.md'))).toBe('content');
   });
 
-  it('defaults name/description when SKILL.md is absent', async () => {
+  it('returns null for a folder without SKILL.md, which is not a skill', async () => {
     const githubApi = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
         { name: 'notes.md', path: 'skills/my-skill/notes.md', type: 'file', download_url: 'https://raw/notes.md', url: 'https://api/notes' }
@@ -86,9 +107,57 @@ describe('SkillsBundleResolver', () => {
       .seedBytes('https://raw/notes.md', new TextEncoder().encode('content'));
     const resolver = new SkillsBundleResolver({ repoSlug: 'anthropics/skills', githubApi });
 
-    const result = await resolver.resolve({ bundleId: 'my-skill' });
-    expect(result).not.toBeNull();
-    expect(result?.ref.bundleVersion).toBe('0.0.0');
+    expect(await resolver.resolve({ bundleId: 'my-skill' })).toBeNull();
+  });
+
+  it('places the skill under skills/<id>/ and lists it in the manifest, as the source adapter does (#740)', async () => {
+    const raw = 'https://raw.githubusercontent.com/owner/repo/main';
+    const skillMd = '---\nname: My Skill\ndescription: Does things\n---\n# My Skill';
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/contents/skills/my-skill', [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', type: 'file', download_url: `${raw}/skills/my-skill/SKILL.md`, url: 'https://api/skill' },
+        { name: 'assets', path: 'skills/my-skill/assets', type: 'dir', url: 'https://api/assets' }
+      ])
+      .seedJson('/repos/owner/repo/contents/skills/my-skill/assets', [
+        { name: 'diagram.png', path: 'skills/my-skill/assets/diagram.png', type: 'file', download_url: `${raw}/skills/my-skill/assets/diagram.png`, url: 'https://api/png' }
+      ])
+      .seedText(`${raw}/skills/my-skill/SKILL.md`, skillMd)
+      .seedBytes(`${raw}/skills/my-skill/SKILL.md`, new TextEncoder().encode(skillMd))
+      .seedBytes(`${raw}/skills/my-skill/assets/diagram.png`, new Uint8Array([1, 2, 3]));
+
+    const { files, manifest } = await bundleOf(await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'my-skill' }));
+
+    expect([...files.keys()].toSorted()).toEqual([
+      'deployment-manifest.yml',
+      'skills/my-skill/SKILL.md',
+      'skills/my-skill/assets/diagram.png'
+    ]);
+    expect(manifest).toMatchObject({
+      id: 'my-skill',
+      name: 'My Skill',
+      prompts: [{ id: 'my-skill', name: 'My Skill', description: 'Does things', file: 'skills/my-skill/SKILL.md', type: 'skill' }]
+    });
+
+    const source: RegistrySource = { id: 'src', name: 'Skills', type: 'skills', url: 'https://github.com/owner/repo', enabled: true, priority: 0 };
+    const adapterFiles = await new ZipBundleExtractor().extract(
+      await new SkillsAdapter(source, githubApi, new FixedClock(0)).downloadBundle({ id: 'skills-owner-repo-my-skill' } as Bundle)
+    );
+    const adapterManifest = yaml.load(new TextDecoder().decode(adapterFiles.get('deployment-manifest.yml'))) as { prompts: Record<string, unknown>[] };
+    expect([...files.keys()].toSorted()).toEqual([...adapterFiles.keys()].toSorted());
+    const { tags: _tags, ...adapterPrompt } = adapterManifest.prompts[0];
+    expect((manifest.prompts as unknown[])[0]).toEqual(adapterPrompt);
+  });
+
+  it('names the bundle after the skill id when SKILL.md has no name', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedJson(CONTENTS_PATH, [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', type: 'file', download_url: 'https://raw/SKILL.md', url: 'https://api/skill' }
+      ])
+      .seedBytes('https://raw/SKILL.md', new TextEncoder().encode('# No frontmatter'));
+
+    const { manifest } = await bundleOf(await new SkillsBundleResolver({ repoSlug: 'anthropics/skills', githubApi }).resolve({ bundleId: 'my-skill' }));
+
+    expect(manifest).toMatchObject({ name: 'my-skill', prompts: [{ id: 'my-skill', name: 'my-skill', file: 'skills/my-skill/SKILL.md', type: 'skill' }] });
   });
 
   it('calls the contents endpoint through the shared GitHubApi', async () => {
@@ -128,6 +197,27 @@ describe('LocalSkillsBundleResolver', () => {
     expect(result).not.toBeNull();
     expect(result?.ref.sourceType).toBe('local-skills');
     expect(result?.ref.bundleVersion).toBe('2.0.0');
+  });
+
+  it('places the skill under skills/<id>/ and lists it in the manifest (#740)', async () => {
+    const { files, manifest } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: '/repo', fs: makeFs() }).resolve({ bundleId: 'my-skill' }));
+
+    expect([...files.keys()].toSorted()).toEqual([
+      'deployment-manifest.yml',
+      'skills/my-skill/SKILL.md',
+      'skills/my-skill/sub/extra.md'
+    ]);
+    expect(manifest).toMatchObject({
+      id: 'my-skill',
+      name: 'My Skill',
+      prompts: [{ id: 'my-skill', name: 'My Skill', description: 'Local skill', file: 'skills/my-skill/SKILL.md', type: 'skill' }]
+    });
+  });
+
+  it('returns null for a folder without SKILL.md', async () => {
+    const fs = new InMemoryFileSystem();
+    fs.seed('/repo/skills/my-skill/notes.md', 'notes');
+    expect(await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'my-skill' })).toBeNull();
   });
 
   it('strips a file:// prefix from rootPath', async () => {
