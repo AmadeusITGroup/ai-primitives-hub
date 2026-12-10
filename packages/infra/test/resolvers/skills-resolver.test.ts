@@ -6,6 +6,8 @@
  * this port) — written fresh against the three resolvers' actual
  * behavior.
  */
+import * as nodeFs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   pathToFileURL,
@@ -30,6 +32,9 @@ import {
 import {
   ZipBundleExtractor,
 } from '../../src/extractors/zip-bundle-extractor';
+import {
+  NodeFileSystem,
+} from '../../src/fs/node-filesystem';
 import {
   LocalAwesomeCopilotBundleResolver,
   LocalSkillsBundleResolver,
@@ -189,6 +194,24 @@ describe('SkillsBundleResolver', () => {
     expect(files.has('skills/skills-owner-repo-example/SKILL.md')).toBe(true);
   });
 
+  it('falls back to the folder named like the id when the skill-name folder is not a skill', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/contents/skills/example', [
+        { name: 'notes.md', path: 'skills/example/notes.md', type: 'file', download_url: 'https://raw/notes.md', url: 'https://api/notes' }
+      ])
+      .seedJson('/repos/owner/repo/contents/skills/skills-owner-repo-example', [
+        { name: 'SKILL.md', path: 'skills/skills-owner-repo-example/SKILL.md', type: 'file', download_url: 'https://raw/SKILL.md', url: 'https://api/skill' }
+      ])
+      .seedBytes('https://raw/notes.md', new TextEncoder().encode('notes'))
+      .seedBytes('https://raw/SKILL.md', new TextEncoder().encode('# Skill'));
+
+    const { files } = await bundleOf(
+      await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'skills-owner-repo-example' })
+    );
+
+    expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/skills-owner-repo-example/SKILL.md']);
+  });
+
   it('calls the contents endpoint through the shared GitHubApi', async () => {
     const inner = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
@@ -271,6 +294,33 @@ describe('LocalSkillsBundleResolver', () => {
     );
 
     expect(files.has('skills/local-skills-repo-example/SKILL.md')).toBe(true);
+  });
+
+  it('falls back to the folder named like the id when the skill-name folder is not a skill (local)', async () => {
+    const fs = new InMemoryFileSystem();
+    fs.seed('/repo/skills/example/notes.md', 'notes');
+    fs.seed('/repo/skills/local-skills-repo-example/SKILL.md', '# Skill');
+
+    const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'local-skills-repo-example' }));
+
+    expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/local-skills-repo-example/SKILL.md']);
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow a link inside a local skill to files outside it', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'local-skill-link-')));
+    try {
+      nodeFs.mkdirSync(path.join(tmp, 'repo', 'skills', 'my-skill'), { recursive: true });
+      nodeFs.mkdirSync(path.join(tmp, 'private'), { recursive: true });
+      nodeFs.writeFileSync(path.join(tmp, 'private', 'secret.txt'), 'secret');
+      nodeFs.writeFileSync(path.join(tmp, 'repo', 'skills', 'my-skill', 'SKILL.md'), '# Skill');
+      nodeFs.symlinkSync(path.join(tmp, 'private'), path.join(tmp, 'repo', 'skills', 'my-skill', 'linked'));
+
+      const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: path.join(tmp, 'repo'), fs: new NodeFileSystem() }).resolve({ bundleId: 'my-skill' }));
+
+      expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/my-skill/SKILL.md']);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('returns null for a folder without SKILL.md', async () => {
@@ -401,6 +451,27 @@ describe('LocalAwesomeCopilotBundleResolver', () => {
       await adapter.downloadBundle({ downloadUrl: 'file:///repo/collections/test.collection.yml' } as never)
     );
     expect([...files.keys()].toSorted()).toEqual([...adapterFiles.keys()].toSorted());
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow a link inside a skill folder to files outside it', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skill-link-')));
+    try {
+      const repo = path.join(tmp, 'repo');
+      nodeFs.mkdirSync(path.join(repo, 'collections'), { recursive: true });
+      nodeFs.mkdirSync(path.join(repo, 'skills', 'my-skill', 'scripts'), { recursive: true });
+      nodeFs.mkdirSync(path.join(tmp, 'private'), { recursive: true });
+      nodeFs.writeFileSync(path.join(tmp, 'private', 'secret.txt'), 'secret');
+      nodeFs.writeFileSync(path.join(repo, 'collections', 'test.collection.yml'), 'id: test\nname: Test\nitems:\n  - path: skills/my-skill/SKILL.md\n    kind: skill');
+      nodeFs.writeFileSync(path.join(repo, 'skills', 'my-skill', 'SKILL.md'), '# Skill');
+      nodeFs.writeFileSync(path.join(repo, 'skills', 'my-skill', 'scripts', 'run.sh'), 'echo run');
+      nodeFs.symlinkSync(path.join(tmp, 'private'), path.join(repo, 'skills', 'my-skill', 'linked'));
+
+      const { files } = await bundleOf(await new LocalAwesomeCopilotBundleResolver({ rootPath: repo, fs: new NodeFileSystem() }).resolve({ bundleId: 'test' }));
+
+      expect([...files.keys()].toSorted()).toEqual(['deployment-manifest.yml', 'skills/my-skill/SKILL.md', 'skills/my-skill/scripts/run.sh']);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('rejects two items that would share one bundle path', async () => {

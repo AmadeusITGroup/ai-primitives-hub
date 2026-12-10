@@ -151,15 +151,18 @@ export class SkillsBundleResolver implements BundleResolver {
         }
       }
     };
-    let skillId = spec.bundleId;
+    // A candidate is a skill only with a SKILL.md at its root.
+    let skillId: string | undefined;
     for (const candidate of skillIdCandidates(spec.bundleId, `skills-${owner}-${repo}-`)) {
-      skillId = candidate;
+      entries.length = 0;
+      foundAny = false;
       await walk(`${skillsPath}/${candidate}`, '');
-      if (foundAny) {
+      if (entries.some((entry) => entry.path === 'SKILL.md')) {
+        skillId = candidate;
         break;
       }
     }
-    if (!foundAny) {
+    if (!foundAny || skillId === undefined) {
       return null;
     }
     return skillInstallable(spec, skillId, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
@@ -194,36 +197,16 @@ export class LocalSkillsBundleResolver implements BundleResolver {
     const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const candidates = skillIdCandidates(spec.bundleId, `local-skills-${path.basename(root)}-`);
+    // A candidate is a skill only with a SKILL.md at its root.
     let skillId = spec.bundleId;
     for (const candidate of candidates) {
-      if (await this.opts.fs.exists(path.join(root, skillsPath, candidate))) {
+      if (await this.opts.fs.exists(path.join(root, skillsPath, candidate, 'SKILL.md'))) {
         skillId = candidate;
         break;
       }
     }
     const skillRoot = path.join(root, skillsPath, skillId);
-    const entries: ZipEntry[] = [];
-    const walk = async (abs: string, prefix: string): Promise<void> => {
-      if (!(await this.opts.fs.exists(abs))) {
-        return;
-      }
-      const items = await this.opts.fs.readDir(abs);
-      for (const name of items) {
-        const child = path.join(abs, name);
-        const localPath = `${prefix}${name}`;
-        // Heuristic: if readDir returns a name without an extension,
-        // try as a directory first by attempting to read it.
-        try {
-          await this.opts.fs.readDir(child);
-          // Successful readDir → directory.
-          await walk(child, `${localPath}/`);
-        } catch {
-          // Bytes, not text: a support file may be binary (issue #357).
-          entries.push({ path: localPath, bytes: await this.opts.fs.readFileBytes(child) });
-        }
-      }
-    };
-    await walk(skillRoot, '');
+    const entries = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
     return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
@@ -407,15 +390,28 @@ const parseSkillFrontmatter = (md: string): { name: string; description: string 
 };
 
 /**
- * Every file below a folder, relative to it with `/`, read as bytes.
+ * Every file below a folder, relative to it with `/`, read as bytes. An entry
+ * whose real path is outside the folder, such as a link to another folder, is
+ * left out, so a skill cannot pull files from elsewhere on the machine.
  * @param fs Filesystem port.
  * @param dir Absolute folder.
  */
 const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> => {
   const files: ZipEntry[] = [];
+  const realRoot = fs.realpath === undefined ? undefined : await fs.realpath(dir);
+  const isInside = async (abs: string): Promise<boolean> => {
+    if (realRoot === undefined || fs.realpath === undefined) {
+      return true;
+    }
+    const real = await fs.realpath(abs);
+    return real === realRoot || real.startsWith(`${realRoot}${path.sep}`);
+  };
   const walk = async (abs: string, prefix: string): Promise<void> => {
     for (const name of await fs.readDir(abs)) {
       const child = path.join(abs, name);
+      if (!(await isInside(child))) {
+        continue;
+      }
       if ((await fs.stat(child)).isDirectory) {
         await walk(child, `${prefix}${name}/`);
       } else {
