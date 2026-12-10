@@ -40,6 +40,8 @@ import {
 } from '@ai-primitives-hub/core';
 import type {
   CopilotFileType,
+  InstallDestinationConflict,
+  InstallDestinationOwner,
   Target,
   TargetType,
 } from '@ai-primitives-hub/core';
@@ -64,6 +66,7 @@ import {
   type PathExistsResult,
 } from '../utils/symlink-utils';
 import {
+  DestinationChoices,
   IScopeService,
   SyncBundleOptions,
 } from './scope-service';
@@ -360,6 +363,34 @@ export class UserScopeService implements IScopeService {
   }
 
   /**
+   * The Copilot file a manifest entry syncs to; `undefined`, with a warning,
+   * when its file is missing, outside the bundle, or has an invalid id.
+   * @param bundleId - Bundle being synced.
+   * @param bundlePath - Extracted bundle folder.
+   * @param promptDef - Manifest entry.
+   */
+  private async copilotFileOf(bundleId: string, bundlePath: string, promptDef: any): Promise<CopilotFile | undefined> {
+    const sourcePath = await resolveExistingPathInside(bundlePath, promptDef.file);
+    if (!sourcePath || !(await fs.promises.stat(sourcePath)).isFile()) {
+      this.logger.warn(`Prompt file not found or outside bundle: ${promptDef.file}`);
+      return undefined;
+    }
+    let copilotFile: CopilotFile;
+    try {
+      copilotFile = this.determineCopilotFileType(promptDef, sourcePath, bundleId);
+    } catch (error) {
+      this.logger.warn(`Skipping prompt with invalid target ID: ${promptDef.id} (${error})`);
+      return undefined;
+    }
+    const sourceContent = await readFile(sourcePath, 'utf8');
+    const transformedContent = this.transformContent(promptDef.file, sourceContent);
+    if (transformedContent !== sourceContent) {
+      copilotFile.transformedContent = transformedContent;
+    }
+    return copilotFile;
+  }
+
+  /**
    * Sync a skill from a bundle
    * Skills are directories containing SKILL.md and optional subdirectories
    * @param bundleId
@@ -438,16 +469,26 @@ export class UserScopeService implements IScopeService {
    * returns false for broken symlinks.
    * @param file
    * @param owned - Paths the replaced record entry owns; an existing regular file there is rewritten.
+   * @param destinations
    * @returns Whether the target was written (symlink or copy).
    */
-  private async createCopilotFile(file: CopilotFile, owned?: ReadonlySet<string>): Promise<boolean> {
+  private async createCopilotFile(file: CopilotFile, owned?: ReadonlySet<string>, destinations?: DestinationChoices): Promise<boolean> {
     try {
+      const target = path.resolve(file.targetPath);
+      if (destinations?.declinedPaths.some((declined) => path.resolve(declined) === target) === true) {
+        this.logger.debug(`Kept ${file.targetPath} in place, as the user chose`);
+        return false;
+      }
+      const forced = destinations?.forcePaths.some((forcePath) => path.resolve(forcePath) === target) === true;
       // Check if target already exists using lstat() to detect broken symlinks
       // fs.existsSync() returns false for broken symlinks, but lstat() can still read them
       const existingEntry = await checkPathExists(file.targetPath);
 
       if (existingEntry.exists) {
-        if (existingEntry.isSymbolicLink) {
+        if (forced) {
+          await unlink(file.targetPath);
+          this.logger.debug(`Replaced ${file.targetPath}, as the user chose`);
+        } else if (existingEntry.isSymbolicLink) {
           // Always remove existing symlink and recreate - simpler and more robust
           await unlink(file.targetPath);
           this.logger.debug(`Removed existing symlink: ${file.targetPath}`);
@@ -683,6 +724,53 @@ export class UserScopeService implements IScopeService {
    * @param options - `owned`: paths the replaced user record entry wrote; `commitMode` is ignored for user scope.
    * @returns Absolute paths written; after a logged failure, those written so far.
    */
+  /**
+   * The files already in the way of a bundle's prompt files, before anything
+   * is written: a regular file no bundle recorded, or any file another bundle
+   * recorded. Files the replaced entry owns, and destinations already
+   * decided, are left out. Skills keep their own overwrite prompt.
+   * @param bundleId - Bundle being installed.
+   * @param bundlePath - Extracted bundle folder.
+   * @param owners - Files other bundles recorded at the user level.
+   * @param choices - Destinations already decided, and the replaced entry's files.
+   * @param choices.forcePaths - To replace.
+   * @param choices.declinedPaths - To leave as they are.
+   * @param choices.owned - The replaced entry's unchanged files.
+   * @returns The conflicts, one per destination.
+   */
+  public async planConflicts(
+    bundleId: string,
+    bundlePath: string,
+    owners: readonly InstallDestinationOwner[],
+    choices: { forcePaths: readonly string[]; declinedPaths: readonly string[]; owned?: ReadonlySet<string> }
+  ): Promise<InstallDestinationConflict[]> {
+    const manifestPath = await resolveExistingPathInside(bundlePath, 'deployment-manifest.yml');
+    if (!manifestPath) {
+      return [];
+    }
+    const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
+    const decided = new Set([...choices.forcePaths, ...choices.declinedPaths, ...(choices.owned ?? [])].map((decidedPath) => path.resolve(decidedPath)));
+    const conflicts = new Map<string, InstallDestinationConflict>();
+    for (const promptDef of manifest.prompts ?? []) {
+      if (promptDef.type === 'skill') {
+        continue;
+      }
+      const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
+      const target = copilotFile === undefined ? undefined : path.resolve(copilotFile.targetPath);
+      if (target === undefined || decided.has(target) || conflicts.has(target)) {
+        continue;
+      }
+      const existing = await checkPathExists(target);
+      const owner = owners.find((candidate) => path.resolve(candidate.path) === target);
+      if (owner !== undefined && existing.exists) {
+        conflicts.set(target, { path: target, reason: 'owned-by-another-bundle', ownerBundleId: owner.bundleId });
+      } else if (existing.exists && !existing.isSymbolicLink) {
+        conflicts.set(target, { path: target, reason: 'unrecorded-file' });
+      }
+    }
+    return [...conflicts.values()];
+  }
+
   public async syncBundle(bundleId: string, bundlePath: string, options?: SyncBundleOptions): Promise<string[]> {
     const written: string[] = [];
     try {
@@ -717,28 +805,13 @@ export class UserScopeService implements IScopeService {
           continue;
         }
 
-        const sourcePath = await resolveExistingPathInside(bundlePath, promptDef.file);
-        if (!sourcePath || !(await fs.promises.stat(sourcePath)).isFile()) {
-          this.logger.warn(`Prompt file not found or outside bundle: ${promptDef.file}`);
+        const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
+        if (copilotFile === undefined) {
           continue;
-        }
-
-        // Detect file type and create appropriate filename
-        let copilotFile: CopilotFile;
-        try {
-          copilotFile = this.determineCopilotFileType(promptDef, sourcePath, bundleId);
-        } catch (error) {
-          this.logger.warn(`Skipping prompt with invalid target ID: ${promptDef.id} (${error})`);
-          continue;
-        }
-        const sourceContent = await readFile(sourcePath, 'utf8');
-        const transformedContent = this.transformContent(promptDef.file, sourceContent);
-        if (transformedContent !== sourceContent) {
-          copilotFile.transformedContent = transformedContent;
         }
 
         // Create symlink or copy
-        if (await this.createCopilotFile(copilotFile, options?.owned)) {
+        if (await this.createCopilotFile(copilotFile, options?.owned, options?.destinations)) {
           written.push(copilotFile.targetPath);
         }
       }
