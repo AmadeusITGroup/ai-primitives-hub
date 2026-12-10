@@ -20,19 +20,25 @@ import {
   promisify,
 } from 'node:util';
 import {
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   FileTreeTargetWriter,
   findModifiedFiles,
   KIND_TO_ROUTE_KEY,
-  resolveLayout,
-} from '@ai-primitives-hub/app';
-import type {
   ManifestPlacementItem,
+  recordIdentityOf,
+  resolveLayout,
   WriterFs,
 } from '@ai-primitives-hub/app';
 import {
+  type ExtractedFiles,
+  type InstallDestinationConflict,
+  type InstallDestinationWritePolicy,
   isRecordError,
   type Target,
   type TargetType,
+  type TargetWriteSnapshot,
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
@@ -66,6 +72,7 @@ import {
   ExtensionRecordAdapter,
 } from './extension-record-adapter';
 import {
+  DestinationChoices,
   IScopeService,
   SyncBundleOptions,
 } from './scope-service';
@@ -129,6 +136,14 @@ interface InstallationTracker {
   relativePaths: string[];
   absolutePaths: string[];
   skillDirs: string[];
+  /** Earlier bytes of files the install replaced, restored on rollback. */
+  snapshots: TargetWriteSnapshot[];
+}
+
+/** One manifest item with the bundle files it places. */
+interface ItemPlacement {
+  item: ManifestPlacementItem;
+  files: ExtractedFiles;
 }
 
 /**
@@ -212,22 +227,25 @@ export class RepositoryScopeService implements IScopeService {
    * @param bundlePath - Path to bundle directory
    * @param manifest - Deployment manifest
    * @param commitMode - Whether to track in git or exclude
+   * @param choices
    * @returns Absolute paths of the files written
    */
   private async installFiles(
     bundlePath: string,
     manifest: DeploymentManifest,
-    commitMode: RepositoryCommitMode
+    commitMode: RepositoryCommitMode,
+    choices?: DestinationChoices
   ): Promise<string[]> {
     const tracker: InstallationTracker = {
       relativePaths: [],
       absolutePaths: [],
-      skillDirs: []
+      skillDirs: [],
+      snapshots: []
     };
 
     try {
       // Copy all bundle files to target directories
-      await this.copyBundleFiles(bundlePath, manifest, tracker);
+      await this.copyBundleFiles(bundlePath, manifest, tracker, choices);
 
       // Handle git exclude for local-only mode
       if (commitMode === 'local-only' && tracker.relativePaths.length > 0) {
@@ -242,132 +260,135 @@ export class RepositoryScopeService implements IScopeService {
   }
 
   /**
-   * Copy all files from a bundle to their target host-appropriate directories.
-   *
-   * Placement/naming is delegated to the shared
-   * `FileTreeTargetWriter.writeManifestItems()`,
-   * called once per manifest item so this service's own
-   * per-item rollback tracking (see `InstallationTracker`) is preserved
-   * exactly as before.
+   * Copy all files from a bundle to their target host-appropriate directories,
+   * through the shared `FileTreeTargetWriter.writeManifestItems()`, one
+   * manifest item at a time so a failure rolls back what was written.
    * @param bundlePath
    * @param manifest
    * @param tracker
+   * @param choices - What the user chose for files in the way; without it, files are written as before.
    */
   private async copyBundleFiles(
     bundlePath: string,
     manifest: DeploymentManifest,
-    tracker: InstallationTracker
+    tracker: InstallationTracker,
+    choices?: DestinationChoices
   ): Promise<void> {
     const target: Target = this.getTarget();
     const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
+    const policy = choices === undefined ? undefined : await this.writePolicy(choices.bundleId, choices.version, choices.forcePaths);
+    const declined = new Set((choices?.declinedPaths ?? []).map((declinedPath) => path.resolve(declinedPath)));
 
     for (const promptDef of manifest.prompts || []) {
-      const promptId = normalizePromptId(promptDef.id);
-
-      await (promptDef.type === 'skill'
-        ? this.installSkillAndTrack(writer, target, bundlePath, promptDef.file, promptId, tracker)
-        : this.installFileAndTrack(writer, target, bundlePath, promptDef, promptId, tracker));
-    }
-  }
-
-  /**
-   * Install a skill directory and track for potential rollback
-   * @param writer - Shared writer that places the skill's files.
-   * @param target - Target describing this workspace's repository scope.
-   * @param bundlePath
-   * @param skillFile
-   * @param skillId
-   * @param tracker
-   */
-  private async installSkillAndTrack(
-    writer: FileTreeTargetWriter,
-    target: Target,
-    bundlePath: string,
-    skillFile: string,
-    skillId: string,
-    tracker: InstallationTracker
-  ): Promise<void> {
-    const sourceSkillName = getSkillName(skillFile);
-    if (!sourceSkillName) {
-      this.logger.warn(`[RepositoryScopeService] Invalid skill path format: ${skillFile}`);
-      return;
-    }
-
-    const sourceDir = await resolveExistingPathInside(bundlePath, path.dirname(skillFile), true);
-    if (!sourceDir || !fs.existsSync(sourceDir)) {
-      this.logger.warn(`[RepositoryScopeService] Skill directory is missing or outside the bundle: ${skillFile}`);
-      return;
-    }
-    if (!fs.statSync(sourceDir).isDirectory()) {
-      this.logger.warn(`[RepositoryScopeService] Skill path is not a directory: ${sourceDir}`);
-      return;
-    }
-
-    const files = await this.readDirectoryIntoMap(sourceDir, path.dirname(skillFile));
-    const item: ManifestPlacementItem = { id: skillId, file: skillFile, type: 'skill' };
-    const result = await writer.writeManifestItems(target, files, [item]);
-
-    if (result.written.length > 0) {
-      const skillDir = path.join(
-        this.workspaceRoot,
-        this.getTargetDirectory('skill'),
-        skillId
-      );
-      tracker.skillDirs.push(skillDir);
+      const placement = await this.placementOf(bundlePath, promptDef);
+      if (placement === undefined) {
+        continue;
+      }
+      const files = await this.withoutDeclined(writer, target, placement, declined);
+      if (files.size === 0) {
+        this.logger.debug(`[RepositoryScopeService] Kept ${placement.item.file} in place, as the user chose`);
+        continue;
+      }
+      const result = await writer.writeManifestItems(target, files, [placement.item], policy);
+      tracker.snapshots.push(...(result.rollbackSnapshots ?? []));
+      if (result.written.length === 0) {
+        this.logger.warn(`[RepositoryScopeService] Failed to place ${placement.item.file}`);
+        continue;
+      }
+      if (placement.item.type === 'skill') {
+        tracker.skillDirs.push(path.join(this.workspaceRoot, this.getTargetDirectory('skill'), placement.item.id));
+      }
       tracker.relativePaths.push(...result.written.map((p) => this.getRelativePath(p)));
       tracker.absolutePaths.push(...result.written);
+      this.logger.debug(`[RepositoryScopeService] Installed ${placement.item.file}: ${result.written.length} files`);
     }
-
-    this.logger.debug(`[RepositoryScopeService] Installed skill ${skillId}: ${result.written.length} files`);
   }
 
   /**
-   * Install a single file and track for potential rollback
-   * @param writer - Shared writer that places the file.
-   * @param target - Target describing this workspace's repository scope.
-   * @param bundlePath
-   * @param promptDef
+   * The ownership policy of a write at this level: the files the install
+   * record lists, and the destinations the user chose to replace.
+   * @param bundleId - Bundle being installed.
+   * @param version - Its version.
+   * @param forcePaths - Absolute destinations to replace.
+   */
+  private async writePolicy(bundleId: string, version: string, forcePaths: readonly string[]): Promise<InstallDestinationWritePolicy> {
+    return {
+      bundleId,
+      bundleIdentity: recordIdentityOf(bundleId, version),
+      owners: destinationOwnersOf(await this.records.listAllEntries(this.workspaceRoot)),
+      forcePaths: forcePaths.map((forcePath) => path.resolve(forcePath))
+    };
+  }
+
+  /**
+   * The item's files without those that would land on a declined destination.
+   * @param writer - Writer that places the item.
+   * @param target - This workspace's repository target.
+   * @param placement - The item and its files.
+   * @param declined - Absolute declined destinations.
+   */
+  private async withoutDeclined(
+    writer: FileTreeTargetWriter,
+    target: Target,
+    placement: ItemPlacement,
+    declined: ReadonlySet<string>
+  ): Promise<ExtractedFiles> {
+    if (declined.size === 0) {
+      return placement.files;
+    }
+    const plan = await writer.preflightManifestItems(target, placement.files, [placement.item]);
+    const destinations = plan.destinations ?? [];
+    const leftOut = new Set(plan.writable.filter((_bundlePath, index) => declined.has(path.resolve(destinations[index] ?? ''))));
+    return new Map([...placement.files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
+  }
+
+  /**
+   * The placement item of a manifest entry and the bundle files it places;
+   * `undefined`, with a warning, for an entry whose files are missing or outside the bundle.
+   * @param bundlePath - Extracted bundle folder.
+   * @param promptDef - Manifest entry.
    * @param promptDef.id
    * @param promptDef.file
    * @param promptDef.type
    * @param promptDef.tags
-   * @param promptId
-   * @param tracker
    */
-  private async installFileAndTrack(
-    writer: FileTreeTargetWriter,
-    target: Target,
+  private async placementOf(
     bundlePath: string,
-    promptDef: { id: string; file: string; type?: string; tags?: string[] },
-    promptId: string,
-    tracker: InstallationTracker
-  ): Promise<void> {
-    this.logger.debug(`[RepositoryScopeService] installFileAndTrack: bundlePath=${bundlePath}, file=${promptDef.file}, promptId=${promptId}`);
+    promptDef: { id: string; file: string; type?: string; tags?: string[] }
+  ): Promise<ItemPlacement | undefined> {
+    const promptId = normalizePromptId(promptDef.id);
+    if (promptDef.type === 'skill') {
+      const skillFile = promptDef.file;
+      if (!getSkillName(skillFile)) {
+        this.logger.warn(`[RepositoryScopeService] Invalid skill path format: ${skillFile}`);
+        return undefined;
+      }
+      const sourceDir = await resolveExistingPathInside(bundlePath, path.dirname(skillFile), true);
+      if (!sourceDir || !fs.existsSync(sourceDir)) {
+        this.logger.warn(`[RepositoryScopeService] Skill directory is missing or outside the bundle: ${skillFile}`);
+        return undefined;
+      }
+      if (!fs.statSync(sourceDir).isDirectory()) {
+        this.logger.warn(`[RepositoryScopeService] Skill path is not a directory: ${sourceDir}`);
+        return undefined;
+      }
+      return {
+        item: { id: promptId, file: skillFile, type: 'skill' },
+        files: await this.readDirectoryIntoMap(sourceDir, path.dirname(skillFile))
+      };
+    }
     const sourcePath = await resolveExistingPathInside(bundlePath, promptDef.file);
     if (!sourcePath || !fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
       this.logger.warn(`[RepositoryScopeService] Source file is missing or outside the bundle: ${promptDef.file}`);
-      return;
+      return undefined;
     }
-    this.logger.debug(`[RepositoryScopeService] Source path: ${sourcePath}`);
-
     const fileType = promptDef.type as CopilotFileType || determineFileType(promptDef.file, promptDef.tags);
-    const files = new Map<string, Uint8Array>([[promptDef.file, await readFile(sourcePath)]]);
     // An id built from a file name keeps its type marker (`x.agent`); drop it so the name is not `x-agent.agent.md`.
     const itemId = normalizePromptId(stripTypeSuffix(String(promptDef.id), fileType));
-    const item: ManifestPlacementItem = { id: itemId, file: promptDef.file, type: fileType, tags: promptDef.tags };
-    const result = await writer.writeManifestItems(target, files, [item]);
-
-    if (result.written.length === 0) {
-      this.logger.warn(`[RepositoryScopeService] Failed to place file: ${sourcePath}`);
-      return;
-    }
-
-    const targetPath = result.written[0];
-    this.logger.info(`[RepositoryScopeService] File type: ${fileType}, Target path: ${targetPath}`);
-    this.logger.info(`[RepositoryScopeService] ✅ Copied: ${sourcePath} → ${targetPath}`);
-
-    tracker.absolutePaths.push(targetPath);
-    tracker.relativePaths.push(this.getRelativePath(targetPath));
+    return {
+      item: { id: itemId, file: promptDef.file, type: fileType, tags: promptDef.tags },
+      files: new Map<string, Uint8Array>([[promptDef.file, await readFile(sourcePath)]])
+    };
   }
 
   /**
@@ -412,6 +433,20 @@ export class RepositoryScopeService implements IScopeService {
         }
       } catch {
         this.logger.warn(`[RepositoryScopeService] Failed to rollback file: ${absolutePath}`);
+      }
+    }
+
+    // Put back the files the user chose to replace.
+    for (const snapshot of tracker.snapshots) {
+      if (snapshot.bytes === null) {
+        continue;
+      }
+      try {
+        await fs.promises.mkdir(path.dirname(snapshot.path), { recursive: true });
+        await fs.promises.writeFile(snapshot.path, snapshot.bytes);
+        this.logger.debug(`[RepositoryScopeService] Restored: ${snapshot.path}`);
+      } catch {
+        this.logger.warn(`[RepositoryScopeService] Failed to restore file: ${snapshot.path}`);
       }
     }
   }
@@ -780,6 +815,60 @@ export class RepositoryScopeService implements IScopeService {
   }
 
   /**
+   * The destinations the bundle's record entry for the host tool declined.
+   * @param bundleId - Bundle being installed.
+   * @param version - Its version.
+   * @returns Absolute paths, each with the bundle holding it when there is one.
+   */
+  public async declinedFor(bundleId: string, version: string): Promise<DeclinedDestination[]> {
+    return declinedDestinationsOf(await this.records.listAllEntries(this.workspaceRoot), bundleId, version, this.records.hostTool);
+  }
+
+  /**
+   * The files already in the way of a bundle, before anything is written: a
+   * file the install record does not list, one another bundle owns, or one
+   * of this bundle edited since its install. Destinations in `forcePaths` or
+   * `declinedPaths` are left out.
+   * @param bundleId - Bundle being installed.
+   * @param version - Its version.
+   * @param bundlePath - Extracted bundle folder.
+   * @param choices - Destinations already decided.
+   * @param choices.forcePaths - To replace.
+   * @param choices.declinedPaths - To leave as they are.
+   * @returns The conflicts, one per destination.
+   */
+  public async planConflicts(
+    bundleId: string,
+    version: string,
+    bundlePath: string,
+    choices: { forcePaths: readonly string[]; declinedPaths: readonly string[] }
+  ): Promise<InstallDestinationConflict[]> {
+    const manifestPath = path.join(bundlePath, 'deployment-manifest.yml');
+    if (!fs.existsSync(manifestPath)) {
+      return [];
+    }
+    const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
+    const target = this.getTarget();
+    const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
+    const policy = await this.writePolicy(bundleId, version, choices.forcePaths);
+    const declined = new Set(choices.declinedPaths.map((declinedPath) => path.resolve(declinedPath)));
+    const conflicts = new Map<string, InstallDestinationConflict>();
+    for (const promptDef of manifest.prompts || []) {
+      const placement = await this.placementOf(bundlePath, promptDef);
+      if (placement === undefined) {
+        continue;
+      }
+      const plan = await writer.preflightManifestItems(target, placement.files, [placement.item], policy);
+      for (const conflict of plan.conflicts ?? []) {
+        if (!declined.has(path.resolve(conflict.path)) && !conflicts.has(conflict.path)) {
+          conflicts.set(conflict.path, conflict);
+        }
+      }
+    }
+    return [...conflicts.values()];
+  }
+
+  /**
    * Sync a bundle's files to the appropriate .github/ directories.
    * Implements IScopeService.syncBundle
    * @param bundleId - The unique identifier of the bundle
@@ -828,7 +917,7 @@ export class RepositoryScopeService implements IScopeService {
       }
 
       // Install files (handles empty prompts array gracefully)
-      const installedPaths = await this.installFiles(bundlePath, manifest, commitMode);
+      const installedPaths = await this.installFiles(bundlePath, manifest, commitMode, options?.destinations);
 
       this.logger.info(`[RepositoryScopeService] ✅ Synced ${installedPaths.length} files for bundle: ${bundleId}`);
       return installedPaths;

@@ -25,6 +25,21 @@ export interface SyncBundleOptions {
    * unchanged since; they are rewritten instead of skipped as unmanaged files.
    */
   owned?: ReadonlySet<string>;
+  /**
+   * Repository scope: what the user chose for files already in the way.
+   * Without it, files are written over whatever is there, as before.
+   */
+  destinations?: DestinationChoices;
+}
+
+/** The user's choice for the files an install found in the way. */
+export interface DestinationChoices {
+  bundleId: string;
+  version: string;
+  /** Absolute destinations to replace. */
+  forcePaths: readonly string[];
+  /** Absolute destinations to leave as they are: the bundle files that land there are not written. */
+  declinedPaths: readonly string[];
 }
 
 /**
