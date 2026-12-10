@@ -84,6 +84,7 @@ import {
   type RepositoryCommitMode,
   RepositoryScopeWriter,
   RepositoryScopeWriterAdapter,
+  SkillsBundleResolver,
   SourceDispatcher,
   StaticTokenProvider,
   ZipBundleExtractor,
@@ -2147,16 +2148,16 @@ export async function fetchFilesForSource(
     const files = await readLocalBundle(src.url, ctx.fs);
     return new Map(files);
   }
-  if (src.type === 'local-awesome-copilot') {
+  if (src.type === 'local-awesome-copilot' || src.type === 'local-skills') {
     const resolver = new SourceDispatcher({ fs: ctx.fs }).resolverFor({
-      id: entry.sourceId, name: entry.sourceId, type: 'local-awesome-copilot', url: src.url,
+      id: entry.sourceId, name: entry.sourceId, type: src.type, url: src.url,
       enabled: true, priority: 0,
       config: { collectionsPath: src.collectionsPath }
     });
     const installable = await resolver?.resolve({ bundleId, bundleVersion: entry.version });
     if (installable?.inlineBytes === undefined) {
       if (verbose) {
-        ctx.stdout.write(`[verbose] No collection ${bundleId} in ${src.url}\n`);
+        ctx.stdout.write(`[verbose] No ${src.type === 'local-skills' ? 'skill' : 'collection'} ${bundleId} in ${src.url}\n`);
       }
       return null;
     }
@@ -2232,7 +2233,7 @@ export async function fetchFilesForSource(
       githubApi = githubApiFor(http, tokens);
     }
     if (verbose) {
-      ctx.stdout.write(`[verbose] Resolving ${bundleId}@${entry.version} from ${repoSlug} (${isAwesomeCopilot ? 'awesome-copilot' : 'github'})\n`);
+      ctx.stdout.write(`[verbose] Resolving ${bundleId}@${entry.version} from ${repoSlug} (${sourceConfig.type})\n`);
     }
 
     if (isAwesomeCopilot) {
@@ -2253,6 +2254,18 @@ export async function fetchFilesForSource(
       }
       const acFiles = await new ZipBundleExtractor().extract(acInstallable.inlineBytes);
       return new Map(acFiles);
+    }
+
+    if (src.type === 'skills') {
+      const skill = await new SkillsBundleResolver({ repoSlug, ref: src.branch, githubApi })
+        .resolve({ bundleId, bundleVersion: entry.version });
+      if (skill?.inlineBytes === undefined) {
+        if (verbose) {
+          ctx.stdout.write(`[verbose] No skill ${bundleId} in ${repoSlug}\n`);
+        }
+        return null;
+      }
+      return new Map(await new ZipBundleExtractor().extract(skill.inlineBytes));
     }
 
     // Use GitHub resolver for regular github sources
@@ -2284,7 +2297,7 @@ export async function fetchFilesForSource(
   throw new RegistryError({
     code: 'CONFIG.UNSUPPORTED_SOURCE_TYPE',
     message: `bundles from "${src.type}" sources cannot be installed by profile install, profile activate or record replay`,
-    hint: 'Supported source types: local, local-awesome-copilot, github, awesome-copilot, artifactory.',
+    hint: 'Supported source types: local, local-awesome-copilot, local-skills, github, awesome-copilot, skills, artifactory.',
     context: { sourceType: src.type, sourceUrl: src.url, bundleId }
   });
 }

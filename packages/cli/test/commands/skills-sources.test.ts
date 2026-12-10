@@ -1,6 +1,7 @@
 /**
- * Installing skills from `local-skills` sources: `install <skill> --source`
- * places the skill like a bundled one (#740).
+ * Installing skills from `skills` and `local-skills` sources:
+ * `install <skill> --source` places the skill like a bundled one (#740),
+ * and `profile install` and record replay install from both source types.
  */
 import {
   mkdir,
@@ -11,6 +12,10 @@ import {
 } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  HttpClient,
+  HttpResponse,
+} from '@ai-primitives-hub/core';
 import {
   NodeFileSystem,
 } from '@ai-primitives-hub/infra';
@@ -28,6 +33,9 @@ import {
   InstallCommand,
 } from '../../src/commands/install';
 import {
+  ProfileInstallCommand,
+} from '../../src/commands/profile';
+import {
   TargetAddCommand,
 } from '../../src/commands/target-add';
 import {
@@ -40,8 +48,29 @@ import {
 } from '../helpers/install-record-fixtures';
 
 const SKILL_MD = '---\nname: My Skill\ndescription: Does things\n---\n# My Skill\n';
+const REMOTE_SKILL_MD = '---\nname: Remote Skill\ndescription: From GitHub\n---\n# Remote Skill\n';
+const RAW = 'https://raw.githubusercontent.com/owner/repo/dev/skills/remote-skill/SKILL.md';
 
-describe('install from a local-skills source', () => {
+const response = (url: string, statusCode: number, body: string): HttpResponse => ({
+  statusCode, body: new TextEncoder().encode(body), finalUrl: url, headers: {}
+});
+
+/** GitHub serving `skills/remote-skill/SKILL.md` on branch `dev` of `owner/repo`. */
+const http: HttpClient = {
+  fetch: (request) => {
+    if (request.url === 'https://api.github.com/repos/owner/repo/contents/skills/remote-skill?ref=dev') {
+      return Promise.resolve(response(request.url, 200, JSON.stringify([
+        { name: 'SKILL.md', path: 'skills/remote-skill/SKILL.md', type: 'file', download_url: RAW, url: 'https://api/skill' }
+      ])));
+    }
+    if (request.url === RAW) {
+      return Promise.resolve(response(request.url, 200, REMOTE_SKILL_MD));
+    }
+    return Promise.resolve(response(request.url, 404, 'Not Found'));
+  }
+};
+
+describe('install from skills and local-skills sources', () => {
   let workspace: string;
   let repoRoot: string;
   let skillsRepo: string;
@@ -59,8 +88,9 @@ describe('install from a local-skills source', () => {
     });
     const exitCode = await runCli(argv, {
       ctx,
+      http,
       tokens: { getToken: () => Promise.resolve(undefined) },
-      commandClasses: [TargetAddCommand, HubAddCommand, InstallCommand],
+      commandClasses: [TargetAddCommand, HubAddCommand, InstallCommand, ProfileInstallCommand],
       commands: [],
       name: 'test',
       version: 'test'
@@ -91,7 +121,27 @@ sources:
     url: ${skillsRepo}
     enabled: true
     priority: 0
-profiles: []
+  - id: remote-skills
+    name: Remote Skills
+    type: skills
+    url: https://github.com/owner/repo
+    enabled: true
+    priority: 0
+    config:
+      branch: dev
+profiles:
+  - id: skills-profile
+    name: Skills
+    description: Skills from both source types
+    bundles:
+      - id: local-skills-skills-repo-my-skill
+        version: latest
+        source: skills-src
+        required: true
+      - id: skills-owner-repo-remote-skill
+        version: latest
+        source: remote-skills
+        required: true
 `);
     expect((await run(['hub', 'add', '--type', 'local', '--location', hubConfigFile, '--id', 'skills-hub', '-o', 'json'])).exitCode).toBe(0);
   });
@@ -117,5 +167,26 @@ profiles: []
       `${folder}/skills/my-skill/SKILL.md`,
       `${folder}/skills/my-skill/scripts/run.sh`
     ]);
+  });
+
+  it('profile install and record replay install from skills and local-skills sources', async () => {
+    expect((await run(['target', 'add', 'ws', '--type', 'vscode', '--scope', 'repository', '--workspace-root', repoRoot, '-o', 'json'])).exitCode).toBe(0);
+    const local = path.join(repoRoot, '.github', 'skills', 'my-skill', 'SKILL.md');
+    const remote = path.join(repoRoot, '.github', 'skills', 'remote-skill', 'SKILL.md');
+
+    const result = await run(['profile', 'install', 'skills-profile', '--target', 'ws', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(await readFile(local, 'utf8')).toBe(SKILL_MD);
+    expect(await readFile(remote, 'utf8')).toBe(REMOTE_SKILL_MD);
+    const record = await readRecord<{ bundles: Record<string, unknown> }>(repoRoot);
+    expect(Object.keys(record.bundles).toSorted()).toEqual(['local-skills-skills-repo-my-skill', 'skills-owner-repo-remote-skill']);
+
+    await rm(path.join(repoRoot, '.github'), { recursive: true });
+    const replay = await run(['install', '-o', 'json']);
+
+    expect(replay.exitCode, replay.stdout).toBe(0);
+    expect(await readFile(local, 'utf8')).toBe(SKILL_MD);
+    expect(await readFile(remote, 'utf8')).toBe(REMOTE_SKILL_MD);
   });
 });

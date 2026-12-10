@@ -135,11 +135,11 @@ profiles:
   });
 
   it('names a source type it cannot install from', async () => {
-    await useHub('local-skills');
+    await useHub('local-apm');
 
     const result = await run(['profile', 'install', 'demo-profile', '--target', 'ws', '-o', 'json']);
 
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain('bundles from \\"local-skills\\" sources cannot be installed by profile install');
+    expect(result.stdout).toContain('bundles from \\"local-apm\\" sources cannot be installed by profile install');
   });
 });
