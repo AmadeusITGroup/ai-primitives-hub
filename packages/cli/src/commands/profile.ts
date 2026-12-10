@@ -91,6 +91,8 @@ import {
   type Context,
   createHttpClientAndTokens,
   createHubManager,
+  declinedDestinations,
+  declinedWarnings,
   DESTINATION_CONFLICT_HINT,
   destinationConflictsOf,
   failWith,
@@ -483,6 +485,8 @@ type ActivateBundleOutcome =
     mcp: BundleMcpServers;
     /** Conflicting files the write replaced (`--force`). */
     overwritten?: InstallDestinationConflict[];
+    /** Destinations left in place because the user declined them. */
+    declined: string[];
     /** Items the target cannot hold, left out (`--skip-unsupported`). */
     skipped: SkippedBundleContent[];
   }
@@ -579,12 +583,14 @@ async function activateBundleForTarget(
       : takingOverOwnedFiles(await installDestinationWritePolicy(
         record.service, record.locations, bundleRef.id, manifest.version, force
       ));
-    const { installableFiles: targetFiles, result, skipped } = await writeBundleForInstall(
+    // Files the user kept in place are left alone, unless --force replaces them.
+    const declinedFiles = force ? [] : await declinedDestinations(record, bundleRef.id, manifest.version, target.type);
+    const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      { skipUnsupported: options.skipUnsupported === true, conflictPolicy }
+      { skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -607,6 +613,7 @@ async function activateBundleForTarget(
       bundle: { name: manifest.id, files },
       mcp,
       ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
+      declined,
       skipped
     };
   } catch (err) {
@@ -1217,6 +1224,7 @@ async function installProfileBundles(
         continue;
       }
       written.push(...outcome.written);
+      report.warnings.push(...declinedWarnings(outcome.declined));
       const skipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       report.skipped.push(...skipped);
       report.warnings.push(...skippedWarnings(skipped));
@@ -1737,6 +1745,7 @@ async function runProfileInstall(
         failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
+      warnings.push(...declinedWarnings(outcome.declined));
       const bundleSkipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       skipped.push(...bundleSkipped);
       warnings.push(...skippedWarnings(bundleSkipped));
