@@ -1450,34 +1450,37 @@ interface ProfileInstallRunResult {
 }
 
 /**
- * Whether a run that left a bundle at the same version wrote files its entry
- * does not list yet, without dropping any it lists, as when a later
- * `--skip-unsupported` run writes an item the target now allows. Only then is
- * the bundle recorded again: a smaller file set would make the record delete
- * the files left out, edited ones included.
+ * For a run that left a bundle at the same version: whether it wrote files
+ * its entry does not list yet, as when a later `--skip-unsupported` run
+ * writes an item the target now allows, and which listed files it left
+ * unwritten. Only a run that adds files is recorded again, and the files it
+ * left out stay recorded as they were, so the record deletes none of them.
  * @param record - The target's prepared install record.
  * @param bundleId - Bundle written.
  * @param version - Its version.
  * @param tool - The target's type.
  * @param written - Absolute paths the write wrote.
  */
-async function addsRecordedFiles(
+async function addedRecordedFiles(
   record: PreparedRepositoryRecord,
   bundleId: string,
   version: string,
   tool: string,
   written: readonly string[]
-): Promise<boolean> {
+): Promise<{ adds: boolean; keep: string[] }> {
   const identity = recordIdentityOf(bundleId, version);
   const entries = (await record.service.listToolEntries(record.locations)).filter((located) => located.tool === tool
     && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity));
   if (entries.length === 0) {
-    return false;
+    return { adds: false, keep: [] };
   }
   const recorded = new Set(entries.flatMap(({ location, entry }) =>
     entry.files.map((file) => path.resolve(location.root, ...file.path.split('/')))));
   const wrote = new Set(written.map((file) => path.resolve(file)));
-  return [...recorded].every((file) => wrote.has(file)) && [...wrote].some((file) => !recorded.has(file));
+  return {
+    adds: [...wrote].some((file) => !recorded.has(file)),
+    keep: [...recorded].filter((file) => !wrote.has(file))
+  };
 }
 
 /** How a bundle's install changed a target: new to it, another version, or the same. */
@@ -1757,6 +1760,8 @@ async function runProfileInstall(
         const sameSource = before.sourceId === undefined || before.sourceId === outcome.entry.sourceId;
         status = before.version === outcome.entry.version && sameSource ? 'unchanged' : 'updated';
       }
+      // Files an unchanged bundle's entry lists that this run did not write; they stay recorded.
+      let unchangedFiles: { adds: boolean; keep: string[] } | undefined;
       if (lock !== undefined) {
         // Like `install`, drop files a replaced version no longer ships.
         const previousFiles = lockfilesBefore.get(lockPath)?.bundles[bundleRef.id]?.files;
@@ -1766,7 +1771,7 @@ async function runProfileInstall(
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0
-        || await addsRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written))) {
+        || (unchangedFiles = await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).adds)) {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
         // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
@@ -1782,7 +1787,10 @@ async function runProfileInstall(
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
           mcp: outcome.mcp,
-          overwritten: outcome.overwritten
+          overwritten: outcome.overwritten,
+          ...(status === 'unchanged'
+            ? { keepFiles: (unchangedFiles ?? await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).keep }
+            : {})
         });
         if (!records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });

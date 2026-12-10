@@ -263,6 +263,8 @@ export interface RepositoryInstallToRecord {
   mcp?: BundleMcpServers;
   /** Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this bundle. */
   overwritten?: readonly InstallDestinationConflict[];
+  /** Files the replaced entry lists that this install left in place unwritten; they stay recorded as they were. */
+  keepFiles?: readonly string[];
 }
 
 /**
@@ -719,7 +721,8 @@ export const recordRepositoryInstall = async (
       workspaceRoot: prepared.workspaceRoot,
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
-      takeOverPaths: takenOverPaths(install.overwritten)
+      takeOverPaths: takenOverPaths(install.overwritten),
+      ...(install.keepFiles === undefined ? {} : { keepFiles: install.keepFiles })
     });
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {

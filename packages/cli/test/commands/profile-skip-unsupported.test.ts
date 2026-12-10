@@ -266,4 +266,37 @@ profiles:
       expect((await recordedFiles()).toSorted()).toEqual(['.kiro/steering/hello.prompt.md', '.kiro/steering/style.instructions.md']);
     }
   });
+
+  it('records files a same-version run adds while it skips others, keeping the skipped ones recorded', async () => {
+    await rm(path.join(workspace, 'bundle'), { recursive: true });
+    await useHub({
+      'deployment-manifest.yml': `${MANIFEST}  - id: style\n    name: Style\n    file: instructions/style.instructions.md\n    type: instructions\n`
+        + '  - id: helper\n    name: Helper\n    file: agents/helper.agent.md\n    type: agent\n',
+      'prompts/hello.prompt.md': '# Hello\n',
+      'instructions/style.instructions.md': '# Style\n',
+      'agents/helper.agent.md': '# Helper\n'
+    });
+    const configFile = path.join(repoRoot, 'ai-primitives-hub.yml');
+    const withKinds = async (allowedKinds: string[]): Promise<void> => {
+      const config = load(await readFile(configFile, 'utf8')) as { targets: { allowedKinds?: string[] }[] };
+      for (const target of config.targets) {
+        target.allowedKinds = allowedKinds;
+      }
+      await writeFile(configFile, dump(config));
+    };
+    await withKinds(['prompt', 'instructions']);
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+
+    await withKinds(['prompt', 'agent']);
+    const again = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
+
+    expect(again.exitCode, again.stdout).toBe(0);
+    const recorded = await recordedFiles();
+    expect(recorded).toContain('.kiro/steering/hello.prompt.md');
+    expect(recorded.some((file) => file.startsWith('.kiro/agents/'))).toBe(true);
+    if (command === 'install') {
+      expect(recorded).toContain('.kiro/steering/style.instructions.md');
+      expect(await readFile(path.join(repoRoot, '.kiro', 'steering', 'style.instructions.md'), 'utf8')).toBe('# Style\n');
+    }
+  });
 });
