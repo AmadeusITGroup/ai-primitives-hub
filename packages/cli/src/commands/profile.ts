@@ -425,6 +425,12 @@ export class ProfileCurrentCommand extends BaseProfileCommand {
   }
 }
 
+/** How profile commands write each bundle, from their flags. */
+export interface ProfileWriteOptions {
+  /** Replace conflicting files, even ones another bundle owns (`--force`). */
+  force?: boolean;
+}
+
 /**
  * Result of activating a single profile bundle against a single target.
  */
@@ -483,7 +489,7 @@ function destinationConflictsOf(err: unknown): InstallDestinationConflict[] | un
  * @param ctx CLI context.
  * @param sourceAwareDependencyCache
  * @param record - The target's prepared install record; its MCP servers are checked before any file is written.
- * @param force
+ * @param options - How to write the bundle.
  * @returns The written files and lockfile entries on success, or a failure reason.
  */
 async function activateBundleForTarget(
@@ -496,8 +502,9 @@ async function activateBundleForTarget(
   ctx: Context,
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache,
   record?: PreparedRepositoryRecord,
-  force = false
+  options: ProfileWriteOptions = {}
 ): Promise<ActivateBundleOutcome> {
+  const force = options.force === true;
   const src = sources[bundleRef.source];
   if (!src) {
     return { ok: false, reason: `source "${bundleRef.source}" not found in hub` };
@@ -719,7 +726,7 @@ export interface ProfileActivationResult {
  * @param hubId Hub the profile belongs to.
  * @param profile Profile to activate.
  * @param targets Targets to activate the profile on.
- * @param force
+ * @param options How to write each bundle.
  * @returns The new activation state plus per-target written files and per-bundle failures.
  */
 export async function runProfileActivation(
@@ -728,7 +735,7 @@ export async function runProfileActivation(
   hubId: string,
   profile: HubProfile,
   targets: Target[],
-  force = false
+  options: ProfileWriteOptions = {}
 ): Promise<ProfileActivationResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
   // Before the prior profile is cleaned up, so a refused activation changes nothing.
@@ -750,7 +757,7 @@ export async function runProfileActivation(
     lifecycle,
     profile,
     targets: effectiveTargets,
-    force,
+    options,
     sources: Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]))
   });
   const result = await activateProfile({ ...lifecycle, profileSync: sync }, hubId, profile.id, { installBundles: true });
@@ -1011,7 +1018,7 @@ interface TargetProfileSyncOptions {
   lifecycle: ProfileLifecycleStores;
   profile: HubProfile;
   targets: Target[];
-  force: boolean;
+  options: ProfileWriteOptions;
   sources: Record<string, RegistrySource>;
 }
 
@@ -1160,7 +1167,7 @@ async function installProfileBundles(
         ctx,
         sourceAwareDependencyCache,
         record,
-        opts.force
+        opts.options
       );
       if (!outcome.ok) {
         report.failures.push(failureOf(bundleRef.id, target.name, outcome));
@@ -1332,7 +1339,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
 
     let activation: ProfileActivationResult;
     try {
-      activation = await runProfileActivation(ctx, built, hubId, profile, targets, this.force);
+      activation = await runProfileActivation(ctx, built, hubId, profile, targets, { force: this.force });
     } catch (err) {
       if (err instanceof RegistryError) {
         return failWith(ctx, fmt, 'profile', err);
@@ -1391,7 +1398,7 @@ type InstallStatus = 'new' | 'updated' | 'unchanged';
  * @param hubId Hub the profile belongs to.
  * @param profile Profile whose bundles to install.
  * @param targets Targets to install onto.
- * @param force
+ * @param options How to write each bundle.
  * @returns The batch outcome plus per-target failures and the record files written.
  * @throws {RegistryError} A `RECORD.*` error naming the file, or `USAGE.INVALID_FLAG` for two same-tool targets; nothing was written.
  */
@@ -1401,7 +1408,7 @@ async function runProfileInstall(
   hubId: string,
   profile: HubProfile,
   targets: Target[],
-  force = false
+  options: ProfileWriteOptions = {}
 ): Promise<ProfileInstallRunResult> {
   const effectiveTargets = targets.map((target) => resolveEffectiveTarget(ctx, target));
   const sources: Record<string, RegistrySource> = Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]));
@@ -1633,7 +1640,7 @@ async function runProfileInstall(
     const superseded: { previous: LockfileBundleEntry['files']; next: LockfileBundleEntry['files'] }[] = [];
     for (const bundleRef of bundleRefs) {
       const outcome = await activateBundleForTarget(
-        bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record, force
+        bundleRef, sources, target, writer, built.http, built.tokens, ctx, sourceAwareDependencyCache, record, options
       );
       if (!outcome.ok) {
         failures.push(failureOf(bundleRef.id, target.name, outcome));
@@ -1793,7 +1800,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
 
     let run: ProfileInstallRunResult;
     try {
-      run = await runProfileInstall(ctx, built, hubId, profile, targets, this.force);
+      run = await runProfileInstall(ctx, built, hubId, profile, targets, { force: this.force });
     } catch (err) {
       return failWith(ctx, fmt, 'profile', err instanceof RegistryError
         ? err
