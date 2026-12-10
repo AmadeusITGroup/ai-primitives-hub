@@ -377,6 +377,32 @@ describe('LocalAwesomeCopilotBundleResolver', () => {
     expect(manifest).toEqual(yaml.load(new TextDecoder().decode(adapterFiles.get('deployment-manifest.yml'))));
   });
 
+  it('packs the whole folder of a listed skill, binary files included, as the source adapter does', async () => {
+    const fs = makeFs();
+    const png = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00]);
+    fs.seed('/repo/collections/test.collection.yml', 'id: test\nname: Test\nitems:\n  - path: skills/my-skill/SKILL.md\n    kind: skill');
+    fs.seed('/repo/skills/my-skill/SKILL.md', '# Skill');
+    fs.seed('/repo/skills/my-skill/scripts/run.sh', 'echo run');
+    fs.seed('/repo/skills/my-skill/assets/logo.png', png);
+
+    const { files } = await bundleOf(await new LocalAwesomeCopilotBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'test' }));
+
+    expect([...files.keys()].toSorted()).toEqual([
+      'deployment-manifest.yml',
+      'skills/my-skill/SKILL.md',
+      'skills/my-skill/assets/logo.png',
+      'skills/my-skill/scripts/run.sh'
+    ]);
+    expect([...(files.get('skills/my-skill/assets/logo.png') ?? [])]).toEqual([...png]);
+    const adapter = new LocalAwesomeCopilotAdapter({
+      id: 'test-source', name: 'Test', type: 'local-awesome-copilot', url: '/repo', enabled: true, priority: 0
+    }, fs);
+    const adapterFiles = await new ZipBundleExtractor().extract(
+      await adapter.downloadBundle({ downloadUrl: 'file:///repo/collections/test.collection.yml' } as never)
+    );
+    expect([...files.keys()].toSorted()).toEqual([...adapterFiles.keys()].toSorted());
+  });
+
   it('rejects two items that would share one bundle path', async () => {
     const fs = makeFs();
     fs.seed('/repo/collections/test.collection.yml', 'id: test\nname: Test\nitems:\n  - path: prompts/review.md\n    kind: prompt\n  - path: instructions/review.md\n    kind: instruction');

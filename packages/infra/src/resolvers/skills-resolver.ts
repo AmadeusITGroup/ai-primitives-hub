@@ -273,8 +273,16 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
       if (!(await this.opts.fs.exists(itemAbs))) {
         continue;
       }
-      const text = await this.opts.fs.readFile(itemAbs);
-      entries.push({ path: awesomeCopilotArchivePath(item), bytes: Buffer.from(text, 'utf8') });
+      if (item.kind === 'skill') {
+        // The whole skill folder, as `LocalAwesomeCopilotAdapter` packs it.
+        const skillDir = path.posix.dirname(item.path);
+        for (const file of await listFilesBytes(this.opts.fs, path.join(root, skillDir))) {
+          entries.push({ path: `${skillDir}/${file.path}`, bytes: file.bytes });
+        }
+      } else {
+        // Bytes, not text: a file may be binary (issue #357).
+        entries.push({ path: awesomeCopilotArchivePath(item), bytes: await this.opts.fs.readFileBytes(itemAbs) });
+      }
       fetched.push(item);
     }
     if (entries.length === 0) {
@@ -396,6 +404,27 @@ const parseSkillFrontmatter = (md: string): { name: string; description: string 
   } catch {
     return { name: '', description: '' };
   }
+};
+
+/**
+ * Every file below a folder, relative to it with `/`, read as bytes.
+ * @param fs Filesystem port.
+ * @param dir Absolute folder.
+ */
+const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> => {
+  const files: ZipEntry[] = [];
+  const walk = async (abs: string, prefix: string): Promise<void> => {
+    for (const name of await fs.readDir(abs)) {
+      const child = path.join(abs, name);
+      if ((await fs.stat(child)).isDirectory) {
+        await walk(child, `${prefix}${name}/`);
+      } else {
+        files.push({ path: `${prefix}${name}`, bytes: await fs.readFileBytes(child) });
+      }
+    }
+  };
+  await walk(dir, '');
+  return files;
 };
 
 // Source ids stay built from the root as configured, so they do not change with path decoding.
