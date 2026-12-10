@@ -118,6 +118,42 @@ describe('updateRegistryBundle', () => {
       .rejects.toThrow("Bundle 'missing-bundle' is not installed");
   });
 
+  it('does not guess which scope to update when the bundle is installed at multiple scopes', async () => {
+    let updateCalled = false;
+    const installed = [
+      makeInstalled({ scope: 'user' }),
+      makeInstalled({ scope: 'repository' })
+    ];
+    const ports = makePorts({
+      listInstalledBundles: async () => installed,
+      updateInstalledBundle: async () => {
+        updateCalled = true;
+        return makeInstalled({ version: '2.0.0' });
+      }
+    });
+
+    await expect(updateRegistryBundle('owner-repo-v1.0.0', undefined, ports))
+      .rejects.toThrow(/multiple installations.*scope/i);
+    expect(updateCalled).toBe(false);
+  });
+
+  it('updates the installation in the requested scope when the bundle exists at multiple scopes', async () => {
+    const user = makeInstalled({ scope: 'user' });
+    const repository = makeInstalled({ scope: 'repository' });
+    let updatedInstallation: InstalledBundle | undefined;
+    const ports = makePorts({
+      listInstalledBundles: async () => [user, repository],
+      updateInstalledBundle: async (current) => {
+        updatedInstallation = current;
+        return { ...current, version: '2.0.0' };
+      }
+    });
+
+    await updateRegistryBundle('owner-repo-v1.0.0', undefined, ports, undefined, 'repository');
+
+    expect(updatedInstallation).toBe(repository);
+  });
+
   it('invokes checkLocalModifications with the bundle id and current installation before resolving the new bundle', async () => {
     const current = makeInstalled({ bundleId: 'owner-repo-v1.0.0' });
     let receivedArgs: [string, InstalledBundle] | undefined;

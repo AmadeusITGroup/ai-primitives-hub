@@ -14,6 +14,9 @@
  */
 
 import type {
+  InstallationScope,
+} from '../install/types';
+import type {
   SourceType,
 } from '../source/types';
 import {
@@ -74,6 +77,7 @@ export interface BundleUpdate {
   bundleId: string;
   currentVersion: string;
   latestVersion: string;
+  scope?: InstallationScope;
   changelog?: string;
 }
 

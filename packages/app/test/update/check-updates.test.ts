@@ -138,7 +138,13 @@ describe('UpdateCheckerCore.checkForUpdates', () => {
   });
 
   it('enriches a raw BundleUpdate with bundle metadata and the auto-update preference', async () => {
-    const update: BundleUpdate = { bundleId: 'bundle-1', currentVersion: '1.0.0', latestVersion: '2.0.0', changelog: 'notes' };
+    const update: BundleUpdate = {
+      bundleId: 'bundle-1',
+      currentVersion: '1.0.0',
+      latestVersion: '2.0.0',
+      scope: 'repository',
+      changelog: 'notes'
+    };
     const registry = makeRegistry({
       checkUpdates: async () => [update],
       getBundleDetails: async (id) => makeBundle({ id, lastUpdated: '2024-06-01T00:00:00.000Z', downloadUrl: 'https://x/y.zip' })
@@ -155,6 +161,7 @@ describe('UpdateCheckerCore.checkForUpdates', () => {
       bundleId: 'bundle-1',
       currentVersion: '1.0.0',
       latestVersion: '2.0.0',
+      scope: 'repository',
       releaseNotes: 'notes',
       releaseDate: '2024-06-01T00:00:00.000Z',
       downloadUrl: 'https://x/y.zip',

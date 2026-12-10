@@ -307,6 +307,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
   private async findInstalledBundleByMarketplaceId(bundleId: string): Promise<{
     bundle: Bundle;
     installed: InstalledBundle | undefined;
+    matchingInstalled: InstalledBundle[];
     source: RegistrySource | undefined;
   }> {
     const [installedBundles, sources, bundles] = await Promise.all([
@@ -321,11 +322,41 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
     }
 
     const source = sources.find((s) => s.id === bundle.sourceId);
-    const installed = installedBundles.find((ib) =>
+    const matchingInstalled = installedBundles.filter((ib) =>
       this.matchesBundleIdentity(ib.bundleId, bundle.id, source?.type || 'local')
     );
+    const installed = matchingInstalled[0];
 
-    return { bundle, installed, source };
+    return { bundle, installed, matchingInstalled, source };
+  }
+
+  private async selectMarketplaceInstallation(
+    bundleId: string,
+    action: 'update' | 'uninstall' | 'install this version'
+  ): Promise<{
+    bundle: Bundle;
+    installed: InstalledBundle | undefined;
+    matchingInstalled: InstalledBundle[];
+    source: RegistrySource | undefined;
+  } | null> {
+    const result = await this.findInstalledBundleByMarketplaceId(bundleId);
+    if (result.matchingInstalled.length <= 1) {
+      return result;
+    }
+
+    const selected = await vscode.window.showQuickPick(
+      result.matchingInstalled.map((installation) => ({
+        label: `${installation.scope} · v${installation.version}`,
+        description: installation.installPath,
+        installation
+      })),
+      {
+        title: `Select installation to ${action}`,
+        placeHolder: 'Choose which scope to change'
+      }
+    );
+
+    return selected ? { ...result, installed: selected.installation } : null;
   }
 
   /**
@@ -1124,14 +1155,18 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
       this.logger.info(`Uninstalling bundle from marketplace: ${bundleId}`);
 
       // Find the actual installed bundle using identity matching
-      const { installed } = await this.findInstalledBundleByMarketplaceId(bundleId);
+      const selection = await this.selectMarketplaceInstallation(bundleId, 'uninstall');
+      if (!selection) {
+        return;
+      }
+      const { installed } = selection;
 
       if (!installed) {
         throw new Error(`Bundle '${bundleId}' is not installed`);
       }
 
       // Use the stored bundle ID from the installation record
-      await this.registryManager.uninstallBundle(installed.bundleId, installed.scope || 'user');
+      await this.registryManager.uninstallBundle(installed.bundleId, installed.scope);
 
       vscode.window.showInformationMessage(`✅ Bundle uninstalled successfully!`);
     } catch (error) {
@@ -1159,7 +1194,11 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
       this.logger.info(`Updating bundle from marketplace: ${bundleId}`);
 
       // Get current installation info to preserve scope
-      const { installed } = await this.findInstalledBundleByMarketplaceId(bundleId);
+      const selection = await this.selectMarketplaceInstallation(bundleId, 'update');
+      if (!selection) {
+        return;
+      }
+      const { installed } = selection;
 
       if (!installed) {
         // Bundle not installed, just install it
@@ -1175,7 +1214,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
         cancellable: false
       }, async (progress) => {
         progress.report({ message: 'Updating bundle...' });
-        await this.registryManager.updateBundle(installed.bundleId);
+        await this.registryManager.updateBundle(installed.bundleId, undefined, installed.scope);
       });
 
       vscode.window.showInformationMessage(`✅ Bundle updated successfully!`);
@@ -1197,8 +1236,14 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
     try {
       this.logger.info(`Installing specific version of bundle: ${bundleId} v${version}`);
 
-      // Show scope selection dialog
-      const scopeResult = await this.promptForScope();
+      const selection = await this.selectMarketplaceInstallation(bundleId, 'install this version');
+      if (!selection) {
+        return;
+      }
+
+      const scopeResult = selection.installed
+        ? { scope: selection.installed.scope, commitMode: selection.installed.commitMode }
+        : await this.promptForScope();
 
       if (!scopeResult) {
         // User cancelled the dialog
