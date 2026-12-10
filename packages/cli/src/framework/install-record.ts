@@ -263,7 +263,49 @@ export interface RepositoryInstallToRecord {
   mcp?: BundleMcpServers;
   /** Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this bundle. */
   overwritten?: readonly InstallDestinationConflict[];
+  /** Files the bundle ships that it left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
+  declined?: readonly DeclinedDestination[];
 }
+
+/** A destination a bundle's record entry declined, as an absolute path. */
+export interface DeclinedDestination {
+  path: string;
+  heldBy?: string;
+}
+
+/**
+ * The destinations the bundle's entries for the tool declined at this level,
+ * under its key or another key of the same identity, as absolute paths.
+ * @param prepared - The level's record files; none without a record.
+ * @param bundleId - Bundle being installed.
+ * @param version - Its version.
+ * @param tool - The target's type.
+ */
+export const declinedDestinations = async (
+  prepared: Pick<PreparedRepositoryRecord, 'service' | 'locations'> | undefined,
+  bundleId: string,
+  version: string,
+  tool: string
+): Promise<DeclinedDestination[]> => {
+  if (prepared === undefined) {
+    return [];
+  }
+  const identity = recordIdentityOf(bundleId, version);
+  return (await prepared.service.listToolEntries(prepared.locations))
+    .filter((located) => located.tool === tool
+      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity))
+    .flatMap(({ location, entry }) => (entry.declined ?? []).map((item) => ({
+      path: path.resolve(location.root, ...item.path.split('/')),
+      ...(item.heldBy === undefined ? {} : { heldBy: item.heldBy })
+    })));
+};
+
+/**
+ * One warning per destination an install left in place because the user declined it.
+ * @param declined - Absolute destinations.
+ */
+export const declinedWarnings = (declined: readonly string[]): string[] =>
+  declined.map((destination) => `kept ${destination} in place, as chosen earlier; --force replaces it`);
 
 /**
  * Paths another bundle recorded that an install replaced, so the record moves them to the installed bundle.
@@ -719,7 +761,8 @@ export const recordRepositoryInstall = async (
       workspaceRoot: prepared.workspaceRoot,
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
-      takeOverPaths: takenOverPaths(install.overwritten)
+      takeOverPaths: takenOverPaths(install.overwritten),
+      ...(install.declined === undefined ? {} : { declined: install.declined })
     });
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {

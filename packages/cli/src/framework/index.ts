@@ -109,6 +109,7 @@ export type {
   BundleMcpServers,
   InstalledBundleContent,
   RepositoryInstallToRecord,
+  DeclinedDestination,
 } from './install-record';
 export {
   CLI_RECORD_GENERATED_BY,
@@ -123,6 +124,8 @@ export {
   overwrittenOutputWarnings,
   takingOverOwnedFiles,
   DESTINATION_CONFLICT_HINT,
+  declinedDestinations,
+  declinedWarnings,
   destinationConflictHint,
   unrecordedDestinationWritePolicy,
   bundleMcpOf,

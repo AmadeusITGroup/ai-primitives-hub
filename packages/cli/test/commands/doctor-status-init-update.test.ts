@@ -687,6 +687,27 @@ profiles: []
       expect(await readFile(promptFile('hello.prompt.md'), 'utf8')).toBe('# Hello 2.0.0\n');
     });
 
+    it('leaves a file the entry declined in place, and keeps the choice (#765)', async () => {
+      await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
+      const file = path.join(workspace, 'ai-primitives-hub.lock.json');
+      const record = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: { files: unknown[]; declined?: unknown[] } } }> };
+      for (const bundle of Object.values(record.bundles)) {
+        bundle.tools.vscode.files = [];
+        bundle.tools.vscode.declined = [{ path: '.github/prompts/hello.prompt.md' }];
+      }
+      await writeFile(file, JSON.stringify(record, null, 2));
+      await writeFile(promptFile('hello.prompt.md'), '# Mine\n');
+
+      const result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(parseJson<UpdateData>(result.stdout).warnings).toContain(`kept ${promptFile('hello.prompt.md')} in place, as chosen earlier; --force replaces it`);
+      expect(await readFile(promptFile('hello.prompt.md'), 'utf8')).toBe('# Mine\n');
+      expect(await versions()).toEqual({ vscode: '2.0.0' });
+      const updated = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: { declined?: unknown[] } } }> };
+      expect(Object.values(updated.bundles)[0].tools.vscode.declined).toEqual([{ path: '.github/prompts/hello.prompt.md' }]);
+    });
+
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('restores updated files when record persistence fails', async () => {
       await installAt100([['repo-vscode', 'vscode']], GITHUB_SOURCE);
       await chmod(workspace, 0o555);
