@@ -267,22 +267,27 @@ export class BundleInstaller {
    * @param repoService - Repository scope service of the workspace.
    * @param installDir - Extracted bundle folder.
    * @param prepared - The prepared repository install.
+   * @param previousBundleId - The id of the entry an update replaces, when it differs.
    * @throws {Error} When the user cancels.
    */
   private async chooseRepositoryDestinations(
     bundle: Bundle,
     repoService: RepositoryScopeService,
     installDir: string,
-    prepared: PreparedRepositoryInstall
+    prepared: PreparedRepositoryInstall,
+    previousBundleId?: string
   ): Promise<RepositoryDestinations> {
     const root = prepared.location.root;
+    const replaces = previousBundleId === undefined || previousBundleId === bundle.id ? [] : [previousBundleId];
     const earlier = await repoService.declinedFor(bundle.id, bundle.version);
     const forcePaths = [...prepared.modified].map((file) => path.resolve(root, ...file.split('/')));
     const conflicts = await repoService.planConflicts(bundle.id, bundle.version, installDir, {
       forcePaths,
-      declinedPaths: earlier.map((item) => item.path)
+      declinedPaths: earlier.map((item) => item.path),
+      replaces
     });
-    return this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+    const destinations = await this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+    return { ...destinations, choices: { ...destinations.choices, replaces } };
   }
 
   /**
@@ -1494,7 +1499,7 @@ export class BundleInstaller {
         if (repository) {
           // Step 11: record the written files in the shared install record.
           const repoService = this.getRepositoryScopeService();
-          const destinations = await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository);
+          const destinations = await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
           await this.removingUnrecordedMcpServersOnFailure(repository.location, installedMcp, async () => {
             const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
             await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);

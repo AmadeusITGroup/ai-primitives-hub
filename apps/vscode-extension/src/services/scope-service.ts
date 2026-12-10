@@ -40,6 +40,8 @@ export interface DestinationChoices {
   forcePaths: readonly string[];
   /** Absolute destinations to leave as they are: the bundle files that land there are not written. */
   declinedPaths: readonly string[];
+  /** Ids of the entries this install replaces, such as the old id of an update; their files are not another bundle's. */
+  replaces?: readonly string[];
 }
 
 /**

@@ -276,7 +276,7 @@ export class RepositoryScopeService implements IScopeService {
   ): Promise<void> {
     const target: Target = this.getTarget();
     const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
-    const policy = choices === undefined ? undefined : await this.writePolicy(choices.bundleId, choices.version, choices.forcePaths);
+    const policy = choices === undefined ? undefined : await this.writePolicy(choices.bundleId, choices.version, choices.forcePaths, choices.replaces);
     const declined = new Set((choices?.declinedPaths ?? []).map((declinedPath) => path.resolve(declinedPath)));
 
     for (const promptDef of manifest.prompts || []) {
@@ -310,12 +310,21 @@ export class RepositoryScopeService implements IScopeService {
    * @param bundleId - Bundle being installed.
    * @param version - Its version.
    * @param forcePaths - Absolute destinations to replace.
+   * @param replaces - Ids of the entries the install replaces; their files are handed over, not another bundle's.
    */
-  private async writePolicy(bundleId: string, version: string, forcePaths: readonly string[]): Promise<InstallDestinationWritePolicy> {
+  private async writePolicy(
+    bundleId: string,
+    version: string,
+    forcePaths: readonly string[],
+    replaces: readonly string[] = []
+  ): Promise<InstallDestinationWritePolicy> {
+    const owners = destinationOwnersOf(await this.records.listAllEntries(this.workspaceRoot));
     return {
       bundleId,
       bundleIdentity: recordIdentityOf(bundleId, version),
-      owners: destinationOwnersOf(await this.records.listAllEntries(this.workspaceRoot)),
+      owners: owners.filter((owner) => !replaces.includes(owner.bundleId)),
+      // The replaced entry hands its files over: unchanged ones are free to replace.
+      releasedOwners: owners.filter((owner) => replaces.includes(owner.bundleId)),
       forcePaths: forcePaths.map((forcePath) => path.resolve(forcePath))
     };
   }
@@ -835,13 +844,14 @@ export class RepositoryScopeService implements IScopeService {
    * @param choices - Destinations already decided.
    * @param choices.forcePaths - To replace.
    * @param choices.declinedPaths - To leave as they are.
+   * @param choices.replaces - Ids of the entries the install replaces.
    * @returns The conflicts, one per destination.
    */
   public async planConflicts(
     bundleId: string,
     version: string,
     bundlePath: string,
-    choices: { forcePaths: readonly string[]; declinedPaths: readonly string[] }
+    choices: { forcePaths: readonly string[]; declinedPaths: readonly string[]; replaces?: readonly string[] }
   ): Promise<InstallDestinationConflict[]> {
     const manifestPath = path.join(bundlePath, 'deployment-manifest.yml');
     if (!fs.existsSync(manifestPath)) {
@@ -850,7 +860,7 @@ export class RepositoryScopeService implements IScopeService {
     const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
     const target = this.getTarget();
     const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
-    const policy = await this.writePolicy(bundleId, version, choices.forcePaths);
+    const policy = await this.writePolicy(bundleId, version, choices.forcePaths, choices.replaces);
     const declined = new Set(choices.declinedPaths.map((declinedPath) => path.resolve(declinedPath)));
     const conflicts = new Map<string, InstallDestinationConflict>();
     for (const promptDef of manifest.prompts || []) {
