@@ -171,6 +171,12 @@ async function applyVersionOverride(
       version: specificVersion.version,
       downloadUrl: specificVersion.downloadUrl,
       manifestUrl: specificVersion.manifestUrl,
+      ...(source.type === 'artifactory'
+        ? {
+          canonicalSource: specificVersion.canonicalSource,
+          repository: specificVersion.repository
+        }
+        : {}),
       lastUpdated: specificVersion.publishedAt
     };
   }

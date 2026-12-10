@@ -39,6 +39,8 @@ export interface Bundle {
   dependencies: BundleDependency[];
   homepage?: string;
   repository?: string;
+  /** Canonical upstream source from the catalog, when supplied. */
+  canonicalSource?: string;
   license: string;
   manifestUrl: string;
   downloadUrl: string;

@@ -22,6 +22,7 @@ import type {
 } from '../../src/registry';
 import {
   resolveInstallationBundle,
+  VersionConsolidator,
 } from '../../src/registry';
 
 function makeBundle(overrides: Partial<Bundle> = {}): Bundle {
@@ -78,6 +79,21 @@ function makePorts(overrides: Partial<ResolveInstallationBundlePorts> = {}): Res
 }
 
 describe('resolveInstallationBundle', () => {
+  it('uses the selected Artifactory version provenance instead of the latest version provenance', async () => {
+    const consolidator = new VersionConsolidator();
+    consolidator.setSourceTypeResolver(() => 'artifactory');
+    const older = makeBundle({ id: 'owner-repo-collection', version: '1.0.0', canonicalSource: 'https://github.com/owner/repo' });
+    const latest = makeBundle({ id: older.id, version: '2.0.0', canonicalSource: 'https://github.com/other/repo' });
+    consolidator.consolidateBundles([older, latest]);
+    const ports = makePorts({
+      getBundleDetails: () => Promise.resolve(latest),
+      listSources: () => Promise.resolve([makeSource({ type: 'artifactory' })]),
+      getBundleVersion: (identity, version) => consolidator.getBundleVersion(identity, version)
+    });
+    const result = await resolveInstallationBundle(older.id, { scope: 'user', version: '1.0.0' }, ports);
+    expect(result.canonicalSource).toBe(older.canonicalSource);
+  });
+
   it('resolves a plain bundle ID with no version directly via getBundleDetails', async () => {
     const bundle = makeBundle({ id: 'bundle-1' });
     const ports = makePorts({

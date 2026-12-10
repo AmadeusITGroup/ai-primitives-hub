@@ -275,6 +275,18 @@ describe('Artifactory downloader', () => {
 });
 
 describe('Artifactory source adapter and resolver', () => {
+  it('preserves canonical provenance separately from the display repository', async () => {
+    const data = index();
+    data.bundles[0].canonicalSource = 'https://github.com/owner/source-repo';
+    data.bundles[0].repository = 'https://github.com/owner/display-repo';
+    const http = new FakeHttpClient([makeResponse(200, new TextEncoder().encode(JSON.stringify(data)))]);
+    const adapter = new ArtifactorySourceAdapter(source, new ArtifactoryHttpClient(http, new FakeCredentials(), source.url));
+    expect((await adapter.fetchBundles())[0]).toMatchObject({
+      canonicalSource: 'https://github.com/owner/source-repo',
+      repository: 'https://github.com/owner/display-repo'
+    });
+  });
+
   it.each(['adapter', 'resolver'] as const)('revalidates a retained %s and preserves only validated snapshots and ETags', async (kind) => {
     const updated = index();
     updated.bundles[0].version = '2.0.0';
