@@ -5,6 +5,7 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as process from 'node:process';
 import AdmZip from 'adm-zip';
 import * as sinon from 'sinon';
 import {
@@ -72,6 +73,8 @@ suite('BundleInstaller', () => {
   });
 
   suite('installFromBuffer (unified architecture)', () => {
+    let originalHome: string | undefined;
+
     const artifactoryZip = (id: string, version = '1.0.1', content = '# Replicated prompt\n', promptId = 'replicated-prompt'): Buffer => {
       const zip = new AdmZip();
       const prompts = [{ id: promptId, name: 'Replicated prompt', file: 'prompts/replicated.prompt.md', type: 'prompt' }];
@@ -81,7 +84,16 @@ suite('BundleInstaller', () => {
     };
 
     setup(() => {
-      sinon.stub(process.env, 'HOME').value(path.join(tempDir, 'home'));
+      originalHome = process.env.HOME;
+      process.env.HOME = path.join(tempDir, 'home');
+    });
+
+    teardown(() => {
+      if (originalHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = originalHome;
+      }
     });
 
     test('installs a replicated bundle using its catalog provenance', async () => {
