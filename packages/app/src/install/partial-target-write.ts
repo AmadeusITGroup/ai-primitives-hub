@@ -124,7 +124,6 @@ export async function writeBundleForInstall(
 
   const skipped = [...new Set(skippedPaths)].toSorted();
   const skippedSet = new Set(skipped);
-  const reason = `target "${target.name}" (${target.type}) cannot install this content`;
   return {
     installableFiles,
     result: {
@@ -133,9 +132,20 @@ export async function writeBundleForInstall(
       writtenBundlePaths: result.writtenBundlePaths
         ?? [...installableFiles.keys()].filter((bundlePath) => !skippedSet.has(bundlePath))
     },
-    skipped: skipped.map((bundlePath) => ({ path: bundlePath, code: 'BUNDLE.UNSUPPORTED_CONTENT', reason }))
+    skipped: unsupportedContent(target, skipped)
   };
 }
+
+/**
+ * The skipped-content entries for bundle paths a target cannot hold.
+ * @param target Target configuration.
+ * @param paths Bundle paths.
+ * @returns One entry per path, with the target in the reason.
+ */
+export const unsupportedContent = (target: Target, paths: readonly string[]): SkippedBundleContent[] => {
+  const reason = `target "${target.name}" (${target.type}) cannot install this content`;
+  return paths.map((bundlePath) => ({ path: bundlePath, code: 'BUNDLE.UNSUPPORTED_CONTENT', reason }));
+};
 
 /**
  * What {@link planBundleWrite} found: where the bundle would be written,
