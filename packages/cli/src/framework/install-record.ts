@@ -10,6 +10,9 @@ import * as path from 'node:path';
 import {
   assertUserFolderInsideHome,
   createInstallRecordServices,
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   findLockfile,
   type InstallRecordService,
   type InstallRecordServices,
@@ -195,17 +198,7 @@ export const takingOverOwnedFiles = (policy: InstallDestinationWritePolicy): Ins
 export const installDestinationOwners = async (
   service: PreparedRepositoryRecord['service'],
   locations: readonly RecordLocation[]
-): Promise<InstallDestinationOwner[]> => {
-  const entries = await service.listToolEntries(locations);
-  return entries.flatMap(({ location, bundleId: ownerBundleId, entry }) =>
-    entry.files.map((file) => ({
-      path: path.resolve(location.root, ...file.path.split('/')),
-      bundleId: ownerBundleId,
-      identity: recordIdentityOf(ownerBundleId, entry.version),
-      checksum: file.checksum
-    }))
-  );
-};
+): Promise<InstallDestinationOwner[]> => destinationOwnersOf(await service.listToolEntries(locations));
 
 /**
  * Policy for a write with no prepared install record; existing paths are unrecorded.
@@ -267,12 +260,6 @@ export interface RepositoryInstallToRecord {
   declined?: readonly DeclinedDestination[];
 }
 
-/** A destination a bundle's record entry declined, as an absolute path. */
-export interface DeclinedDestination {
-  path: string;
-  heldBy?: string;
-}
-
 /**
  * The destinations the bundle's entries for the tool declined at this level,
  * under its key or another key of the same identity, as absolute paths.
@@ -286,19 +273,9 @@ export const declinedDestinations = async (
   bundleId: string,
   version: string,
   tool: string
-): Promise<DeclinedDestination[]> => {
-  if (prepared === undefined) {
-    return [];
-  }
-  const identity = recordIdentityOf(bundleId, version);
-  return (await prepared.service.listToolEntries(prepared.locations))
-    .filter((located) => located.tool === tool
-      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity))
-    .flatMap(({ location, entry }) => (entry.declined ?? []).map((item) => ({
-      path: path.resolve(location.root, ...item.path.split('/')),
-      ...(item.heldBy === undefined ? {} : { heldBy: item.heldBy })
-    })));
-};
+): Promise<DeclinedDestination[]> => (prepared === undefined
+  ? []
+  : declinedDestinationsOf(await prepared.service.listToolEntries(prepared.locations), bundleId, version, tool));
 
 /**
  * One warning per destination an install left in place because the user declined it.

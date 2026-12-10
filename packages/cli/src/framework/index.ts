@@ -109,7 +109,6 @@ export type {
   BundleMcpServers,
   InstalledBundleContent,
   RepositoryInstallToRecord,
-  DeclinedDestination,
 } from './install-record';
 export {
   CLI_RECORD_GENERATED_BY,
