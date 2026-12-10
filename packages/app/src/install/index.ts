@@ -30,6 +30,7 @@ export {
   manifestPlacementItems,
   mergeRollbackSnapshots,
   removeSupersededFiles,
+  TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
   writeTargetSafely,
@@ -42,6 +43,7 @@ export type {
 
 export {
   planBundleWrite,
+  unsupportedContent,
   writeBundleForInstall,
 } from './partial-target-write';
 
