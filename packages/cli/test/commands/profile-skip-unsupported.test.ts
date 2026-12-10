@@ -159,12 +159,14 @@ profiles:
     await rm(workspace, { recursive: true, force: true });
   });
 
-  it('fails the bundle and writes nothing without the flag', async () => {
+  it('fails the bundle, writes nothing and points to the flag without it', async () => {
     const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '-o', 'json']);
 
     expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).errors[0]).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
-    expect(result.stdout).toContain('hooks/pre-commit.hook.json');
+    const error = json(result.stdout).errors[0];
+    expect(error).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
+    expect(error.message).toContain('hooks/pre-commit.hook.json');
+    expect(error.hint).toContain('--skip-unsupported');
     expect(await kiroFiles()).toEqual([]);
   });
 
@@ -198,7 +200,9 @@ profiles:
     const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
 
     expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).errors[0]).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
+    const error = json(result.stdout).errors[0];
+    expect(error).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
+    expect(error.hint).not.toContain('--skip-unsupported');
     expect(await kiroFiles()).toEqual([]);
   });
 });

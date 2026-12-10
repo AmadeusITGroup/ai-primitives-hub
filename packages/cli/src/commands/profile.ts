@@ -484,7 +484,7 @@ type ActivateBundleOutcome =
     /** Items the target cannot hold, left out (`--skip-unsupported`). */
     skipped: SkippedBundleContent[];
   }
-  | { ok: false; reason: string; conflicts?: InstallDestinationConflict[] };
+  | { ok: false; reason: string; code?: string; conflicts?: InstallDestinationConflict[] };
 
 /**
  * One bundle that failed to install on one target.
@@ -494,6 +494,8 @@ interface ProfileBundleFailure {
   bundleId: string;
   target: string;
   reason: string;
+  /** Error code of the failure, when it has one (for example `BUNDLE.UNSUPPORTED_CONTENT`). */
+  code?: string;
   conflicts?: InstallDestinationConflict[];
 }
 
@@ -621,9 +623,11 @@ async function activateBundleForTarget(
     };
   } catch (err) {
     const conflicts = destinationConflictsOf(err);
+    const code = (err as { code?: unknown } | undefined)?.code;
     return {
       ok: false,
       reason: err instanceof Error ? err.message : String(err),
+      ...(typeof code === 'string' && /^[A-Z]+\.[A-Z0-9_]+$/.test(code) ? { code } : {}),
       ...(conflicts === undefined ? {} : { conflicts })
     };
   }
@@ -806,7 +810,7 @@ export async function runProfileActivation(
   if (sync.report.error !== undefined || !result.success) {
     const missing = result.missingRequiredBundles ?? [];
     const failure = sync.report.error ?? (missing.length > 0
-      ? requiredBundleMissingError('activate', hubId, profile.id, missing, sync.report.failures)
+      ? requiredBundleMissingError('activate', hubId, profile.id, missing, sync.report.failures, undefined, options)
       : new RegistryError({
         code: 'HUB.ACTIVATION_FAILED',
         message: `profile activate: ${result.error ?? 'activation failed'}`,
@@ -845,6 +849,7 @@ export async function runProfileActivation(
  * @param missing Ids of the required bundles that were not installed.
  * @param failures Per-bundle/per-target install failures, for the reasons.
  * @param detail Optional sentence appended to the message.
+ * @param options How the command wrote the bundles; without `skipUnsupported`, unsupported content points to it.
  * @returns The error.
  */
 function requiredBundleMissingError(
@@ -853,7 +858,8 @@ function requiredBundleMissingError(
   profileId: string,
   missing: string[],
   failures: TargetProfileSyncReport['failures'],
-  detail?: string
+  detail?: string,
+  options: ProfileWriteOptions = {}
 ): RegistryError {
   const relevant = failures.filter((f) => missing.includes(f.bundleId));
   const suffix = detail === undefined ? '' : `. ${detail}`;
@@ -883,13 +889,20 @@ function requiredBundleMissingError(
     });
   }
   const reasons = relevant.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`);
+  // A target that cannot hold some items only needs `--skip-unsupported`, unless the command already had it.
+  const onlyUnsupported = options.skipUnsupported !== true
+    && missing.every((id) => relevant.some((f) => f.bundleId === id))
+    && relevant.every((f) => f.code === 'BUNDLE.UNSUPPORTED_CONTENT');
   return new RegistryError({
     code: 'HUB.REQUIRED_BUNDLE_MISSING',
     message: `profile ${verb}: required bundles were not installed: ${missing.join(', ')}`
       + (reasons.length > 0 ? ` (${reasons.join('; ')})` : '')
       + suffix,
-    hint: 'Fix the install error of each required bundle (source configured, reachable, and authenticated), '
-      + 'then re-run the command. Bundles a profile can do without should be marked `required: false` in the hub.',
+    hint: onlyUnsupported
+      ? 'The targets named above have no place for some of these bundles\' items. Re-run with `--skip-unsupported` '
+      + 'to install the items each target supports; the skipped items are listed.'
+      : 'Fix the install error of each required bundle (source configured, reachable, and authenticated), '
+        + 'then re-run the command. Bundles a profile can do without should be marked `required: false` in the hub.',
     context
   });
 }
@@ -900,18 +913,20 @@ function requiredBundleMissingError(
  * @param target Target name.
  * @param outcome Failed install outcome.
  * @param outcome.reason
+ * @param outcome.code
  * @param outcome.conflicts
  * @returns The failure, with its destination conflicts when there are any.
  */
 function failureOf(
   bundleId: string,
   target: string,
-  outcome: { reason: string; conflicts?: InstallDestinationConflict[] }
+  outcome: { reason: string; code?: string; conflicts?: InstallDestinationConflict[] }
 ): ProfileBundleFailure {
   return {
     bundleId,
     target,
     reason: outcome.reason,
+    ...(outcome.code === undefined ? {} : { code: outcome.code }),
     ...(outcome.conflicts === undefined ? {} : { conflicts: outcome.conflicts })
   };
 }
@@ -1878,7 +1893,8 @@ export class ProfileInstallCommand extends BaseProfileCommand {
         'install', hubId, profile.id, result.missingRequiredBundles ?? [], failures,
         result.removalError === undefined
           ? 'Bundles this command added were removed again'
-          : `Removing the bundles this command added failed (${result.removalError}); remove those files manually`
+          : `Removing the bundles this command added failed (${result.removalError}); remove those files manually`,
+        { skipUnsupported: this.skipUnsupported }
       ));
     }
 
