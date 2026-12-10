@@ -7,6 +7,7 @@
  * rest is reported, so the caller can record only what was installed.
  * @module install/partial-target-write
  */
+import * as path from 'node:path';
 import type {
   ExtractedFiles,
   InstallDestinationConflict,
@@ -57,6 +58,8 @@ export interface SkippedBundleContent {
 export interface BundleInstallWrite extends BundleTargetWrite {
   /** Content left out of the install, sorted by path; empty unless `skipUnsupported` is set. */
   skipped: SkippedBundleContent[];
+  /** Destinations left out because they are in `declinedPaths`, sorted. */
+  declined: string[];
 }
 
 /**
@@ -70,6 +73,12 @@ export interface WriteBundleForInstallOptions {
   skipUnsupported?: boolean;
   /** Existing-file ownership policy, when the caller has install records. */
   conflictPolicy?: InstallDestinationWritePolicy;
+  /**
+   * Absolute destinations the user chose to keep as they are: the bundle
+   * files that would land there are not written, and a file in the way
+   * there is not a conflict.
+   */
+  declinedPaths?: readonly string[];
 }
 
 /** A writer result plus every bundle path skipped by preflight or write. */
@@ -107,6 +116,42 @@ export async function writeBundleForInstall(
   manifest: ValidatedManifest,
   options: WriteBundleForInstallOptions = {}
 ): Promise<BundleInstallWrite> {
+  if ((options.declinedPaths?.length ?? 0) === 0) {
+    return { ...(await writeKept(writer, target, files, manifest, options)), declined: [] };
+  }
+  const declinedSet = new Set(options.declinedPaths?.map((declinedPath) => path.resolve(declinedPath)));
+  const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
+  const destinations = plan.destinations ?? [];
+  const leftOut = new Set(plan.writable.filter((_bundlePath, index) => declinedSet.has(path.resolve(destinations[index] ?? ''))));
+  const declined = destinations.filter((destination) => declinedSet.has(path.resolve(destination))).toSorted();
+  const kept: ExtractedFiles = new Map([...files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
+  if (plan.writable.every((bundlePath) => leftOut.has(bundlePath))) {
+    return {
+      installableFiles: getInstallableBundleFiles(kept, manifest),
+      result: { written: [], skipped: [], writtenBundlePaths: [], installedPaths: {}, rollbackSnapshots: [] },
+      skipped: [],
+      declined
+    };
+  }
+  return { ...(await writeKept(writer, target, kept, manifest, options)), declined };
+}
+
+/**
+ * {@link writeBundleForInstall} once the declined files are left out.
+ * @param writer Target writer.
+ * @param target Target configuration.
+ * @param files Bundle files to write.
+ * @param manifest Validated manifest.
+ * @param options Install options.
+ * @returns The write, without `declined`.
+ */
+async function writeKept(
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  options: WriteBundleForInstallOptions
+): Promise<Omit<BundleInstallWrite, 'declined'>> {
   if (options.skipUnsupported !== true) {
     return {
       ...(await writeBundleSafely(writer, target, files, manifest, options.conflictPolicy)),
@@ -152,6 +197,8 @@ export const unsupportedContent = (target: Target, paths: readonly string[]): Sk
  * what the target cannot hold, and the existing files in the way.
  */
 export interface BundleWritePlan {
+  /** Bundle paths the write would place, in the order of `destinations`. */
+  writable: string[];
   /** Absolute paths the write would create or replace; absent when the writer does not report them. */
   destinations?: string[];
   /**
@@ -203,6 +250,7 @@ export async function planBundleWrite(
     ? plans.flatMap((plan) => plan.destinations ?? [])
     : undefined;
   return {
+    writable: plans.flatMap((plan) => plan.writable),
     ...(destinations === undefined || plans.length === 0 ? {} : { destinations }),
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),

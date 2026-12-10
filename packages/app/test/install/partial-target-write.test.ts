@@ -148,7 +148,7 @@ describe('writeBundleForInstall (default, all-or-nothing)', () => {
       itemManifest()
     );
 
-    expect(outcome).toEqual({ ...reference, skipped: [] });
+    expect(outcome).toEqual({ ...reference, skipped: [], declined: [] });
   });
 });
 
@@ -355,5 +355,44 @@ describe('planBundleWrite', () => {
     expect(forced.conflicts).toEqual([]);
     expect(forced.overwritten).toEqual([{ path: destination, reason: 'unrecorded-file' }]);
     expect(await fs.readFile(destination)).toBe('# Mine');
+  });
+});
+
+describe('writeBundleForInstall (declinedPaths)', () => {
+  const rules = localPath(kiroDir, 'steering', 'rules.instructions.md');
+
+  it('leaves out a declined destination, writes the rest and ignores the file in the way there', async () => {
+    const fs = new ListingFileSystem();
+    await fs.writeFile(rules, '# Mine');
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      conflictPolicy: { bundleId: 'sample-items', owners: [] },
+      declinedPaths: [rules]
+    });
+
+    expect(outcome.declined).toEqual([rules]);
+    expect(outcome.result.written).not.toContain(rules);
+    expect(outcome.result.writtenBundlePaths).not.toContain('instructions/rules.instructions.md');
+    expect(fs.list(kiroDir)).toEqual(['skills/foo/SKILL.md', 'skills/foo/references/notes.md', 'steering/rules.instructions.md']);
+    expect(await fs.readFile(rules)).toBe('# Mine');
+  });
+
+  it('writes nothing, and does not fail, when every destination is declined', async () => {
+    const fs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest());
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      declinedPaths: plan.destinations ?? []
+    });
+
+    expect(outcome.result.written).toEqual([]);
+    expect(outcome.declined.toSorted()).toEqual((plan.destinations ?? []).toSorted());
+    expect(fs.list(kiroDir)).toEqual([]);
+  });
+
+  it('plans the writable bundle path of each destination', async () => {
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), itemBundle(), itemManifest());
+
+    expect(plan.writable[plan.destinations?.indexOf(rules) ?? -1]).toBe('instructions/rules.instructions.md');
   });
 });
