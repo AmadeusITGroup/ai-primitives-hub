@@ -523,4 +523,81 @@ mcpServers:
       assert.deepStrictEqual(writtenServerNames(), ['ai-primitives-hub:mirror-org:mirror:sample-mcp:gateway']);
     });
   });
+
+  suite('files in the way (#764, #765)', () => {
+    const promptBundle: Bundle = { ...testBundle, id: 'test-owner-test-repo-sample-prompts-1.0.0', version: '1.0.0' };
+    const options: InstallOptions = { scope: 'repository', commitMode: 'commit' };
+    const prompt = (): string => path.join(tempDir, '.github', 'prompts', 'hello.prompt.md');
+    const bundleZip = (): Buffer => {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zip = new AdmZip();
+      zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: 1.0.0
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+  - id: hello
+    name: Hello
+    file: prompts/hello.prompt.md
+    type: prompt
+`));
+      zip.addFile('prompts/hello.prompt.md', Buffer.from('# From bundle\n'));
+      return zip.toBuffer();
+    };
+    const recordedEntry = (): { files: { path: string }[]; declined?: { path: string }[] } => {
+      const record = JSON.parse(fs.readFileSync(path.join(tempDir, 'ai-primitives-hub.lock.json'), 'utf8')) as {
+        bundles: Record<string, { tools: Record<string, { files: { path: string }[]; declined?: { path: string }[] }> }>;
+      };
+      return Object.values(record.bundles)[0].tools.vscode;
+    };
+
+    setup(() => {
+      fs.mkdirSync(path.dirname(prompt()), { recursive: true });
+      fs.writeFileSync(prompt(), '# Mine\n');
+    });
+
+    test('asks, and keeps the file when the user keeps it, recording the choice', async () => {
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.ok(ask.calledOnce, 'the user is asked once');
+      assert.ok(String(ask.firstCall.args[0]).includes('already in place'));
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.deepStrictEqual(recordedEntry().declined, [{ path: '.github/prompts/hello.prompt.md' }]);
+      assert.deepStrictEqual(recordedEntry().files, []);
+    });
+
+    test('replaces the file when the user replaces it', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# From bundle\n');
+      assert.deepStrictEqual(recordedEntry().files.map((file) => file.path), ['.github/prompts/hello.prompt.md']);
+      assert.strictEqual(recordedEntry().declined, undefined);
+    });
+
+    test('writes nothing when the user cancels', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
+
+      await assert.rejects(installer.installFromBuffer(promptBundle, bundleZip(), options, 'github'), /Installation cancelled/);
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.strictEqual(fs.existsSync(path.join(tempDir, 'ai-primitives-hub.lock.json')), false);
+    });
+
+    test('does not ask again for a file the bundle declined earlier', async () => {
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.ok(ask.calledOnce, 'the second install does not ask');
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+    });
+  });
 });
