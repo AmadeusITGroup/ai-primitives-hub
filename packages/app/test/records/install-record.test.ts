@@ -1341,6 +1341,29 @@ describe('repository install record', () => {
       ]);
     });
 
+    it('with checkFiles, lists the recorded files that are missing or edited on each row', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md', '.github/prompts/b.prompt.md', '.github/prompts/c.prompt.md']);
+      fs.rmSync(path.join(root, '.github/prompts/a.prompt.md'));
+      fs.writeFileSync(path.join(root, '.github/prompts/b.prompt.md'), 'edited by the user\n');
+
+      const [checked] = await service.listEntries([committed], { checkFiles: true });
+      const [plain] = await service.listEntries([committed]);
+
+      expect(checked.changedFiles).toEqual([
+        { path: '.github/prompts/a.prompt.md', state: 'missing' },
+        { path: '.github/prompts/b.prompt.md', state: 'modified' }
+      ]);
+      expect(plain).not.toHaveProperty('changedFiles');
+    });
+
+    it('with checkFiles, leaves out the field for a row whose files are all unchanged', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md']);
+
+      expect(await service.listEntries([committed], { checkFiles: true })).toEqual([
+        { bundleId: BUNDLE, tool: 'vscode', level: 'repository', version: '1.0.0', record: committed.path, needsReinstall: false }
+      ]);
+    });
+
     it('re-recording vscode at a new version moves copilot-cli\'s version and shared list and keeps its own files', async () => {
       await install('copilot-cli', ['.github/prompts/a.prompt.md', '.github/agents/own.agent.md']);
       await install('vscode', ['.github/prompts/a.prompt.md']);
