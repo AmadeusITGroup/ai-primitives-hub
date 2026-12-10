@@ -131,8 +131,6 @@ export class SkillsBundleResolver implements BundleResolver {
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const [owner, repo] = this.opts.repoSlug.split('/');
-    const skillId = skillIdOf(spec.bundleId, `skills-${owner}-${repo}-`);
-    const skillRoot = `${skillsPath}/${skillId}`;
     const entries: ZipEntry[] = [];
     let foundAny = false;
     const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -153,7 +151,14 @@ export class SkillsBundleResolver implements BundleResolver {
         }
       }
     };
-    await walk(skillRoot, '');
+    let skillId = spec.bundleId;
+    for (const candidate of skillIdCandidates(spec.bundleId, `skills-${owner}-${repo}-`)) {
+      skillId = candidate;
+      await walk(`${skillsPath}/${candidate}`, '');
+      if (foundAny) {
+        break;
+      }
+    }
     if (!foundAny) {
       return null;
     }
@@ -188,7 +193,14 @@ export class LocalSkillsBundleResolver implements BundleResolver {
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
     const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
-    const skillId = skillIdOf(spec.bundleId, `local-skills-${path.basename(root)}-`);
+    const candidates = skillIdCandidates(spec.bundleId, `local-skills-${path.basename(root)}-`);
+    let skillId = spec.bundleId;
+    for (const candidate of candidates) {
+      if (await this.opts.fs.exists(path.join(root, skillsPath, candidate))) {
+        skillId = candidate;
+        break;
+      }
+    }
     const skillRoot = path.join(root, skillsPath, skillId);
     const entries: ZipEntry[] = [];
     const walk = async (abs: string, prefix: string): Promise<void> => {
@@ -307,16 +319,18 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
 // ---------------------------------------------------------------------------
 
 /**
- * The skill folder a bundle id names: the id itself, or the id the skills
- * source adapters list (`<prefix><skill>`), which hubs and profiles use.
+ * The skill folders a bundle id may name, in the order to look for them: for
+ * an id the skills source adapters list (`<prefix><skill>`), which hubs and
+ * profiles use, the skill name first, then the id itself, which can also be a
+ * folder name.
  * @param bundleId Requested bundle id.
  * @param adapterPrefix The adapter's prefix for this source.
- * @returns The skill id.
+ * @returns One or two folder names.
  */
-const skillIdOf = (bundleId: string, adapterPrefix: string): string =>
+const skillIdCandidates = (bundleId: string, adapterPrefix: string): string[] =>
   bundleId.startsWith(adapterPrefix) && bundleId.length > adapterPrefix.length
-    ? bundleId.slice(adapterPrefix.length)
-    : bundleId;
+    ? [bundleId.slice(adapterPrefix.length), bundleId]
+    : [bundleId];
 
 /**
  * Package one skill's files as the skills source adapters do: the files

@@ -175,6 +175,20 @@ describe('SkillsBundleResolver', () => {
     expect(manifest).toMatchObject({ id: 'skills-owner-repo-my-skill', prompts: [{ id: 'my-skill', file: 'skills/my-skill/SKILL.md' }] });
   });
 
+  it('still finds a skill folder whose own name starts with the adapter prefix', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/contents/skills/skills-owner-repo-example', [
+        { name: 'SKILL.md', path: 'skills/skills-owner-repo-example/SKILL.md', type: 'file', download_url: 'https://raw/SKILL.md', url: 'https://api/skill' }
+      ])
+      .seedBytes('https://raw/SKILL.md', new TextEncoder().encode('# Skill'));
+
+    const { files } = await bundleOf(
+      await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'skills-owner-repo-example' })
+    );
+
+    expect(files.has('skills/skills-owner-repo-example/SKILL.md')).toBe(true);
+  });
+
   it('calls the contents endpoint through the shared GitHubApi', async () => {
     const inner = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
@@ -246,6 +260,17 @@ describe('LocalSkillsBundleResolver', () => {
     const { files } = await bundleOf(await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'my-skill' }));
 
     expect([...(files.get('skills/my-skill/assets/logo.png') ?? [])]).toEqual([...png]);
+  });
+
+  it('still finds a local skill folder whose own name starts with the adapter prefix', async () => {
+    const fs = new InMemoryFileSystem();
+    fs.seed('/repo/skills/local-skills-repo-example/SKILL.md', '# Skill');
+
+    const { files } = await bundleOf(
+      await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: 'local-skills-repo-example' })
+    );
+
+    expect(files.has('skills/local-skills-repo-example/SKILL.md')).toBe(true);
   });
 
   it('returns null for a folder without SKILL.md', async () => {
