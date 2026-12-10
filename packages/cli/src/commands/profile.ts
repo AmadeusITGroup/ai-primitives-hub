@@ -50,12 +50,13 @@ import {
   removeBundleEntry,
   removeSupersededFiles,
   resolveUserConfigPaths,
+  type SkippedBundleContent,
   type TargetWriter,
   toLockfileSourceEntry,
   toRecordSource,
   upsertBundleEntry,
   upsertSource,
-  writeBundleSafely,
+  writeBundleForInstall,
   writeLockfile,
 } from '@ai-primitives-hub/app';
 import {
@@ -429,7 +430,40 @@ export class ProfileCurrentCommand extends BaseProfileCommand {
 export interface ProfileWriteOptions {
   /** Replace conflicting files, even ones another bundle owns (`--force`). */
   force?: boolean;
+  /** Install the items a target supports and list the rest (`--skip-unsupported`). */
+  skipUnsupported?: boolean;
 }
+
+/** An item a profile command left out of one bundle on one target (`--skip-unsupported`). */
+export interface ProfileSkippedContent extends SkippedBundleContent {
+  bundleId: string;
+  target: string;
+}
+
+/**
+ * The skipped items of one bundle on one target, for the output.
+ * @param bundleId - Bundle the items belong to.
+ * @param target - Target name.
+ * @param skipped - Items the write left out.
+ */
+const profileSkipped = (bundleId: string, target: string, skipped: readonly SkippedBundleContent[] | undefined): ProfileSkippedContent[] =>
+  (skipped ?? []).map((item) => ({ bundleId, target, ...item }));
+
+/**
+ * One warning per skipped item.
+ * @param skipped - Skipped items.
+ */
+const skippedWarnings = (skipped: readonly ProfileSkippedContent[]): string[] =>
+  skipped.map((item) => `skipped ${item.path} from ${item.bundleId} (${item.target}): ${item.reason}`);
+
+/**
+ * The `Skipped:` block of the text output; empty when nothing was skipped.
+ * @param skipped - Skipped items.
+ */
+const renderProfileSkipped = (skipped: readonly ProfileSkippedContent[] | undefined): string =>
+  skipped === undefined || skipped.length === 0
+    ? ''
+    : `  Skipped:\n${skipped.map((item) => `    - ${item.bundleId} (${item.target}): ${item.path}: ${item.reason}\n`).join('')}`;
 
 /**
  * Result of activating a single profile bundle against a single target.
@@ -447,6 +481,8 @@ type ActivateBundleOutcome =
     mcp: BundleMcpServers;
     /** Conflicting files the write replaced (`--force`). */
     overwritten?: InstallDestinationConflict[];
+    /** Items the target cannot hold, left out (`--skip-unsupported`). */
+    skipped: SkippedBundleContent[];
   }
   | { ok: false; reason: string; conflicts?: InstallDestinationConflict[] };
 
@@ -553,12 +589,12 @@ async function activateBundleForTarget(
       : takingOverOwnedFiles(await installDestinationWritePolicy(
         record.service, record.locations, bundleRef.id, manifest.version, force
       ));
-    const { installableFiles: targetFiles, result } = await writeBundleSafely(
+    const { installableFiles: targetFiles, result, skipped } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      conflictPolicy
+      { skipUnsupported: options.skipUnsupported === true, conflictPolicy }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -580,7 +616,8 @@ async function activateBundleForTarget(
       ...(hub === undefined ? {} : { hub }),
       bundle: { name: manifest.id, files },
       mcp,
-      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten })
+      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
+      skipped
     };
   } catch (err) {
     const conflicts = destinationConflictsOf(err);
@@ -709,6 +746,8 @@ export interface ProfileActivationResult {
   records: ProfileRecordFile[];
   /** Migration reports of the levels migrated before the first write. */
   migrations: MigrationReport[];
+  /** Items left out with `--skip-unsupported`. */
+  skipped: ProfileSkippedContent[];
   warnings: string[];
 }
 
@@ -787,6 +826,7 @@ export async function runProfileActivation(
     state,
     written: sync.report.written,
     failures: sync.report.failures,
+    skipped: sync.report.skipped,
     records: [...prior.flatMap((removed) => removed.records), ...sync.report.records],
     migrations: [...prior.flatMap((removed) => removed.migrations), ...sync.report.migrations],
     warnings: [
@@ -1003,6 +1043,8 @@ interface TargetProfileSyncReport {
   written: Record<string, string[]>;
   rollbackSnapshots: TargetWriteSnapshot[];
   failures: ProfileBundleFailure[];
+  /** Items left out with `--skip-unsupported`. */
+  skipped: ProfileSkippedContent[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
@@ -1033,7 +1075,7 @@ function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
   const report: TargetProfileSyncReport = {
-    written: {}, rollbackSnapshots: [], failures: [], records: [], migrations: [], warnings: [], released: []
+    written: {}, rollbackSnapshots: [], failures: [], skipped: [], records: [], migrations: [], warnings: [], released: []
   };
   return {
     report,
@@ -1174,6 +1216,9 @@ async function installProfileBundles(
         continue;
       }
       written.push(...outcome.written);
+      const skipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
+      report.skipped.push(...skipped);
+      report.warnings.push(...skippedWarnings(skipped));
       report.rollbackSnapshots = mergeRollbackSnapshots(
         report.rollbackSnapshots,
         outcome.rollbackSnapshots
@@ -1292,6 +1337,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit activation
         --force                  Replace conflicting files, even ones another bundle owns
+        --skip-unsupported       Install the items each target supports and list the rest instead of failing the bundle
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1305,6 +1351,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
   public profileId = Option.String({ required: false });
   public targets = Option.String('--target');
   public force = Option.Boolean('--force', false);
+  public skipUnsupported = Option.Boolean('--skip-unsupported', false);
   public dryRun = Option.Boolean('--dry-run', false);
 
   public async execute() {
@@ -1339,20 +1386,25 @@ export class ProfileActivateCommand extends BaseProfileCommand {
 
     let activation: ProfileActivationResult;
     try {
-      activation = await runProfileActivation(ctx, built, hubId, profile, targets, { force: this.force });
+      activation = await runProfileActivation(ctx, built, hubId, profile, targets, { force: this.force, skipUnsupported: this.skipUnsupported });
     } catch (err) {
       if (err instanceof RegistryError) {
         return failWith(ctx, fmt, 'profile', err);
       }
       throw err;
     }
-    const { state, written, failures, records, migrations } = activation;
+    const { state, written, failures, skipped, records, migrations } = activation;
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...activation.warnings];
 
-    const status = failures.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.activate', output: fmt, status,
-      data: { hubId, profileId: profile.id, state, written, failures, records, ...(migrations.length > 0 ? { migrations } : {}) },
+      data: {
+        hubId, profileId: profile.id, state, written, failures,
+        ...(skipped.length > 0 ? { skipped } : {}),
+        records,
+        ...(migrations.length > 0 ? { migrations } : {})
+      },
       warnings: warnings.length > 0 ? warnings : undefined,
       textRenderer: (d) => `Activated profile "${d.profileId}" from hub "${d.hubId}":\n`
         + `  Bundles: ${[...new Set(d.state.syncedBundles)].join(', ')}\n`
@@ -1360,6 +1412,7 @@ export class ProfileActivateCommand extends BaseProfileCommand {
         + (d.failures.length > 0
           ? `  Failures:\n${d.failures.map((f) => `    - ${f.bundleId} (${f.target}): ${f.reason}\n`).join('')}`
           : '')
+        + renderProfileSkipped(d.skipped)
         + (d.migrations ?? []).map((migration) => renderMigration(migration)).join('')
         + renderProfileRecordLines(d.records)
     });
@@ -1376,6 +1429,8 @@ interface ProfileInstallRunResult {
   records: ProfileRecordFile[];
   /** Migration reports of the levels migrated before the first write. */
   migrations: MigrationReport[];
+  /** Items left out with `--skip-unsupported`. */
+  skipped: ProfileSkippedContent[];
   warnings: string[];
 }
 
@@ -1416,6 +1471,7 @@ async function runProfileInstall(
   const records: ProfileRecordFile[] = [];
   const migrations: MigrationReport[] = [];
   const warnings: string[] = [];
+  const skipped: ProfileSkippedContent[] = [];
   const sourceAwareDependencyCache = isGitHubAppAuthEnabled(ctx.env)
     ? createSourceAwareInstallDependencyCache(built.http, ctx)
     : undefined;
@@ -1646,6 +1702,9 @@ async function runProfileInstall(
         failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
+      const bundleSkipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
+      skipped.push(...bundleSkipped);
+      warnings.push(...skippedWarnings(bundleSkipped));
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
       let status: InstallStatus = 'new';
       if (before !== undefined) {
@@ -1728,7 +1787,7 @@ async function runProfileInstall(
     },
     removeBundles: removeAdded
   }, profile.bundles);
-  return { result, failures, records, migrations, warnings };
+  return { result, failures, records, migrations, skipped, warnings };
 }
 
 /**
@@ -1753,6 +1812,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
         --hub <hub-id>           Hub ID containing the profile
         --target <name>          Comma-separated target names to limit the install
         --force                  Replace conflicting files, even ones another bundle owns
+        --skip-unsupported       Install the items each target supports and list the rest instead of failing the bundle
         --dry-run                Preview changes without applying
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -1766,6 +1826,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
   public profileId = Option.String({ required: false });
   public targets = Option.String('--target');
   public force = Option.Boolean('--force', false);
+  public skipUnsupported = Option.Boolean('--skip-unsupported', false);
   public dryRun = Option.Boolean('--dry-run', false);
 
   public async execute() {
@@ -1800,7 +1861,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
 
     let run: ProfileInstallRunResult;
     try {
-      run = await runProfileInstall(ctx, built, hubId, profile, targets, { force: this.force });
+      run = await runProfileInstall(ctx, built, hubId, profile, targets, { force: this.force, skipUnsupported: this.skipUnsupported });
     } catch (err) {
       return failWith(ctx, fmt, 'profile', err instanceof RegistryError
         ? err
@@ -1811,7 +1872,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
           context: { hubId, profileId: profile.id }
         }));
     }
-    const { result, failures, records, migrations } = run;
+    const { result, failures, skipped, records, migrations } = run;
     if (!result.success) {
       return failWith(ctx, fmt, 'profile', requiredBundleMissingError(
         'install', hubId, profile.id, result.missingRequiredBundles ?? [], failures,
@@ -1822,7 +1883,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
     }
 
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...run.warnings];
-    const status = failures.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.install', output: fmt, status,
       data: {
@@ -1831,6 +1892,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
         installed: result.installed,
         alreadyInstalled: result.alreadyInstalled,
         failures,
+        ...(skipped.length > 0 ? { skipped } : {}),
         targets: targets.map((t) => t.name),
         records,
         ...(migrations.length > 0 ? { migrations } : {})
@@ -1845,6 +1907,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
         + (d.failures.length > 0
           ? `  Failures:\n${d.failures.map((f) => `    - ${f.bundleId} (${f.target}): ${f.reason}\n`).join('')}`
           : '')
+        + renderProfileSkipped(d.skipped)
         + (d.migrations ?? []).map((migration) => renderMigration(migration)).join('')
         + renderProfileRecordLines(d.records)
     });

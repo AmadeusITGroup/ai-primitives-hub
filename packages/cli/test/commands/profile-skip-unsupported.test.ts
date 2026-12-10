@@ -1,0 +1,204 @@
+/**
+ * `profile activate --skip-unsupported` and `profile install --skip-unsupported`:
+ * the opt-in partial install of `install --skip-unsupported`, for each bundle
+ * of a profile (#745).
+ *
+ * A `kiro` target has no route for hooks, so a bundle with a prompt and a
+ * hook cannot fully install there. Without the flag the bundle fails on that
+ * target; with it, the prompt installs, the hook is listed as skipped, and
+ * the record lists only the prompt.
+ */
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  NodeFileSystem,
+} from '@ai-primitives-hub/infra';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
+import {
+  HubAddCommand,
+} from '../../src/commands/hub';
+import {
+  InstallCommand,
+} from '../../src/commands/install';
+import {
+  ProfileActivateCommand,
+  ProfileInstallCommand,
+} from '../../src/commands/profile';
+import {
+  TargetAddCommand,
+} from '../../src/commands/target-add';
+import {
+  createTestContext,
+  runCli,
+} from '../../src/framework';
+import {
+  initGitRoot,
+  readRecord,
+} from '../helpers/install-record-fixtures';
+
+const MANIFEST = `id: sample-mixed
+version: 1.0.0
+name: Sample Mixed
+prompts:
+  - id: hello
+    name: Hello
+    file: prompts/hello.prompt.md
+    type: prompt
+`;
+const REASON = 'target "kiro-ws" (kiro) cannot install this content';
+const HOOK_SKIP = { bundleId: 'sample-mixed', target: 'kiro-ws', path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: REASON };
+
+interface ProfileOutput {
+  status: string;
+  data: { skipped?: unknown[] } | null;
+  warnings: string[];
+  errors: { code: string; message: string; hint?: string }[];
+}
+
+describe.each(['install', 'activate'] as const)('profile %s --skip-unsupported', (command) => {
+  let workspace: string;
+  let repoRoot: string;
+
+  const run = async (argv: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+    const ctx = createTestContext({
+      cwd: repoRoot,
+      fs: new NodeFileSystem(),
+      env: {
+        HOME: workspace,
+        USERPROFILE: workspace,
+        XDG_CONFIG_HOME: path.join(workspace, 'xdg-config'),
+        XDG_CACHE_HOME: path.join(workspace, 'xdg-cache')
+      }
+    });
+    const exitCode = await runCli(argv, {
+      ctx,
+      tokens: { getToken: () => Promise.resolve(undefined) },
+      commandClasses: [TargetAddCommand, HubAddCommand, InstallCommand, ProfileActivateCommand, ProfileInstallCommand],
+      commands: [],
+      name: 'test',
+      version: 'test'
+    });
+    return { exitCode, stdout: ctx.stdout.captured(), stderr: ctx.stderr.captured() };
+  };
+  const json = (stdout: string): ProfileOutput => JSON.parse(stdout) as ProfileOutput;
+  const kiroFiles = async (): Promise<string[]> => {
+    try {
+      return (await readdir(path.join(repoRoot, '.kiro'), { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.relative(repoRoot, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+        .toSorted();
+    } catch {
+      return [];
+    }
+  };
+  const recordedFiles = async (): Promise<string[]> => {
+    const record = await readRecord<{ bundles: Record<string, { tools: Record<string, { files: { path: string }[] }> }> }>(repoRoot);
+    return record.bundles['sample-mixed'].tools.kiro.files.map((file) => file.path);
+  };
+
+  const useHub = async (bundleFiles: Record<string, string>): Promise<void> => {
+    const bundleDir = path.join(workspace, 'bundle');
+    for (const [file, content] of Object.entries(bundleFiles)) {
+      await mkdir(path.dirname(path.join(bundleDir, file)), { recursive: true });
+      await writeFile(path.join(bundleDir, file), content);
+    }
+    const hubConfigFile = path.join(workspace, 'hub-config.yml');
+    await writeFile(hubConfigFile, `version: 1.0.0
+metadata:
+  name: Local Hub
+  description: Hub with a local bundle
+  maintainer: test
+  updatedAt: '2026-01-01T00:00:00Z'
+sources:
+  - id: local-src
+    name: Local Source
+    type: local
+    url: ${bundleDir}
+    enabled: true
+    priority: 0
+profiles:
+  - id: mixed-profile
+    name: Mixed
+    description: A bundle with a prompt and a hook
+    bundles:
+      - id: sample-mixed
+        version: latest
+        source: local-src
+        required: true
+`);
+    expect((await run(['hub', 'add', '--type', 'local', '--location', hubConfigFile, '--id', 'local-hub', '-o', 'json'])).exitCode).toBe(0);
+  };
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(path.join(os.tmpdir(), 'cli-profile-skip-unsupported-'));
+    repoRoot = path.join(workspace, 'repo');
+    await mkdir(repoRoot, { recursive: true });
+    await initGitRoot(repoRoot);
+    await useHub({
+      'deployment-manifest.yml': MANIFEST,
+      'prompts/hello.prompt.md': '# Hello\n',
+      'hooks/pre-commit.hook.json': '{"hooks":{}}\n'
+    });
+    expect((await run(['target', 'add', 'kiro-ws', '--type', 'kiro', '--scope', 'repository', '--workspace-root', repoRoot, '-o', 'json'])).exitCode).toBe(0);
+  });
+
+  afterEach(async () => {
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  it('fails the bundle and writes nothing without the flag', async () => {
+    const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    expect(json(result.stdout).errors[0]).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
+    expect(result.stdout).toContain('hooks/pre-commit.hook.json');
+    expect(await kiroFiles()).toEqual([]);
+  });
+
+  it('installs the supported items, lists the skipped ones in JSON and records only what it wrote', async () => {
+    const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    const output = json(result.stdout);
+    expect(output.status).toBe('warning');
+    expect(output.data?.skipped).toEqual([HOOK_SKIP]);
+    expect(output.warnings).toContain(`skipped hooks/pre-commit.hook.json from sample-mixed (kiro-ws): ${REASON}`);
+    expect(await kiroFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
+    expect(await recordedFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
+  });
+
+  it('lists the skipped items in text output and warns on stderr', async () => {
+    const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(result.stdout).toContain(`  Skipped:\n    - sample-mixed (kiro-ws): hooks/pre-commit.hook.json: ${REASON}\n`);
+    expect(result.stderr).toContain(`warning: skipped hooks/pre-commit.hook.json from sample-mixed (kiro-ws): ${REASON}\n`);
+  });
+
+  it('still fails a bundle the target supports none of', async () => {
+    await rm(path.join(workspace, 'bundle'), { recursive: true });
+    await useHub({
+      'deployment-manifest.yml': 'id: sample-mixed\nversion: 1.0.0\nname: Sample Mixed\n',
+      'hooks/pre-commit.hook.json': '{"hooks":{}}\n'
+    });
+
+    const result = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    expect(json(result.stdout).errors[0]).toMatchObject({ code: 'HUB.REQUIRED_BUNDLE_MISSING' });
+    expect(await kiroFiles()).toEqual([]);
+  });
+});
