@@ -387,6 +387,37 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(after.entries, []);
   });
 
+  test('a file in the way at user scope is shown to the user; a kept file stays as it is and is recorded as declined (#764, #765)', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    // The manager setup stubs warnings already: answer through that stub.
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    ask.resetHistory();
+    ask.resolves('Keep Existing' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.ok(ask.calledOnce, 'the user is asked once');
+    assert.strictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    assert.ok(fs.existsSync(userFile('.copilot/instructions/style.instructions.md')), 'the other file is installed');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
+  });
+
+  test('a file in the way at user scope is replaced when the user replaces it', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Replace All' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.notStrictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.ok(entry.files.some((file: { path: string }) => file.path === '.copilot/prompts/hello.prompt.md'));
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */

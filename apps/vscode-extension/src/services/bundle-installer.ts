@@ -19,6 +19,9 @@ import {
   promisify,
 } from 'node:util';
 import {
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   findModifiedFiles,
   InstallPipeline,
   InstallPipelineError,
@@ -37,6 +40,7 @@ import type {
   BundleSpec,
   ExtractedFiles,
   Installable,
+  InstallDestinationConflict,
   McpServersKey,
   RecordedMcpServer,
   RecordLocation,
@@ -278,6 +282,50 @@ export class BundleInstaller {
       forcePaths,
       declinedPaths: earlier.map((item) => item.path)
     });
+    return this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+  }
+
+  /**
+   * The user scope counterpart of {@link chooseRepositoryDestinations}, for the
+   * prompt files the user record and the Copilot folders hold.
+   * @param bundle - Bundle being installed.
+   * @param installDir - Extracted bundle folder.
+   * @param prepared - The prepared user install.
+   * @throws {Error} When the user cancels.
+   */
+  private async chooseUserDestinations(bundle: Bundle, installDir: string, prepared: PreparedUserInstall): Promise<RepositoryDestinations> {
+    const root = prepared.location.root;
+    const entries = await this.records.listUserEntries();
+    const replaced = new Set(prepared.replacedBundleIds);
+    const identity = recordIdentityOf(bundle.id, bundle.version);
+    const owners = destinationOwnersOf(entries).filter((owner) => owner.identity !== identity && !replaced.has(owner.bundleId));
+    const earlier = declinedDestinationsOf(entries, bundle.id, bundle.version, this.records.hostTool);
+    const forcePaths = [...prepared.modified].map((file) => path.resolve(root, ...file.split('/')));
+    const conflicts = await this.copilotSync.planConflicts(bundle.id, installDir, owners, {
+      forcePaths,
+      declinedPaths: earlier.map((item) => item.path),
+      owned: prepared.owned
+    });
+    return this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+  }
+
+  /**
+   * Ask the user about the files in the way, if any, and turn the answer into
+   * the write's choices and what the record keeps.
+   * @param bundle - Bundle being installed.
+   * @param conflicts - Files in the way.
+   * @param root - Folder the paths are shown relative to.
+   * @param forcePaths - Destinations already to replace.
+   * @param earlier - Destinations the bundle declined earlier.
+   * @throws {Error} When the user cancels.
+   */
+  private async askDestinations(
+    bundle: Bundle,
+    conflicts: readonly InstallDestinationConflict[],
+    root: string,
+    forcePaths: readonly string[],
+    earlier: readonly DeclinedDestination[]
+  ): Promise<RepositoryDestinations> {
     let choice: DestinationConflictChoice = { replace: [], keep: [] };
     if (conflicts.length > 0) {
       const answer = await chooseDestinationConflicts(bundle.name, conflicts, root);
@@ -639,15 +687,18 @@ export class BundleInstaller {
    * @param prepared - Result of {@link prepareUserInstall}.
    * @param written - Absolute paths the writer wrote.
    * @param content - The installed bundle's manifest id and files.
+   * @param destinations
    */
   private async recordUserInstall(
     bundle: Bundle,
     prepared: PreparedUserInstall,
     written: readonly string[],
-    content?: InstalledContent
+    content?: InstalledContent,
+    destinations?: RepositoryDestinations['record']
   ): Promise<void> {
     const root = prepared.location.root;
     const warnings = await this.records.serialize(prepared.location.path, () => this.recordHostInstall(bundle, {
+      ...destinations,
       content,
       location: prepared.location,
       source: prepared.source,
@@ -1450,9 +1501,12 @@ export class BundleInstaller {
           });
         } else if (user) {
           // The user record is the store of this install: RegistryStorage is not written.
+          const destinations = await this.chooseUserDestinations(bundle, installDir, user);
           await this.removingUnrecordedMcpServersOnFailure(user.location, installedMcp, async () => {
-            const written = await this.copilotSync.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, owned: user.owned });
-            await this.recordUserInstall(bundle, user, written, contentOf());
+            const written = await this.copilotSync.syncBundle(bundle.id, installDir, {
+              commitMode: options.commitMode, owned: user.owned, destinations: destinations.choices
+            });
+            await this.recordUserInstall(bundle, user, written, contentOf(), destinations.record);
           });
           installed.recordOrigin = 'install-record';
         } else {
