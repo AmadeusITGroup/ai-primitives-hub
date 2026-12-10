@@ -149,6 +149,13 @@
             "$ref": "#/definitions/file"
           }
         },
+        "declined": {
+          "type": "array",
+          "description": "Files the bundle ships that the user chose not to install, keeping the file in place, sorted by path",
+          "items": {
+            "$ref": "#/definitions/declinedFile"
+          }
+        },
         "integrity": {
           "type": "string",
           "description": "sha256: of the downloaded bundle content: each bundle path with its file's sha256, sorted",
@@ -172,6 +179,26 @@
           "items": {
             "$ref": "#/definitions/mcpServer"
           }
+        }
+      }
+    },
+    "declinedFile": {
+      "type": "object",
+      "description": "One file the bundle ships that the user chose not to install",
+      "required": [
+        "path"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path relative to the level root, as in files",
+          "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$)).+$"
+        },
+        "heldBy": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bundle whose file is in place; absent for a file no bundle installed, such as the user's own"
         }
       }
     },
