@@ -306,6 +306,20 @@ describe('AwesomeCopilotAdapter', () => {
       );
     });
 
+    it('refuses two items that would share a file in the bundle, naming both, before downloading them (#780)', async () => {
+      const api = new FakeGitHubApi().seedText(`${RAW_BASE}/dup.collection.yml`, collectionYaml({
+        id: 'dup',
+        items: [{ path: 'prompts/review.md', kind: 'prompt' }, { path: 'instructions/review.md', kind: 'instruction' }]
+      }));
+      const recordingApi = new RecordingGitHubApi(api);
+      const adapter = new AwesomeCopilotAdapter(makeSource(), recordingApi, new FixedClock(0));
+
+      await expect(adapter.downloadBundle({ downloadUrl: `${RAW_BASE}/dup.collection.yml` } as never)).rejects.toThrow(
+        'Collection items "prompts/review.md" and "instructions/review.md" would both be installed from "prompts/review.md".'
+      );
+      expect(recordingApi.calls.filter((call) => call.method === 'download')).toEqual([]);
+    });
+
     it('wraps a failure with a descriptive error', async () => {
       const adapter = new AwesomeCopilotAdapter(makeSource(), new FakeGitHubApi(), new FixedClock(0));
       await expect(adapter.downloadBundle({ downloadUrl: `${RAW_BASE}/missing.collection.yml` } as never)).rejects.toThrow(

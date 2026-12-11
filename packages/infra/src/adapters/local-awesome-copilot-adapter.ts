@@ -42,6 +42,7 @@ import {
 import archiver from 'archiver';
 import * as yaml from 'js-yaml';
 import {
+  assertDistinctArchivePaths,
   createAwesomeCopilotManifest,
 } from './awesome-copilot-manifest';
 import {
@@ -259,6 +260,7 @@ export class LocalAwesomeCopilotAdapter extends BaseSourceAdapter {
   }
 
   private async createBundleArchive(collection: CollectionManifest): Promise<Buffer> {
+    assertDistinctArchivePaths(collection.items);
     const archive = archiver('zip', { zlib: { level: 9 } });
     const chunks: Buffer[] = [];
     archive.on('data', (chunk: Buffer) => chunks.push(chunk));
