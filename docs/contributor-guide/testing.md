@@ -147,3 +147,4 @@ The [Full Test Plan](./testing/test-plan.md) holds all 19 plans for area-by-area
 - [Golden Path Test Cases](./testing/golden-path.md) — The three mandatory manual scenarios, and the release gate
 - [Full Test Plan](./testing/test-plan.md) — All 19 plans, for area-by-area manual coverage
 - [Testing SSH Remote](./testing/ssh-remote.md) — Testing in a VS Code remote SSH scenario
+- [Search Ranking Benchmark](./testing/search-ranking-benchmark.md) — Measure primitive search ranking against the gold set
