@@ -56,6 +56,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   IMPORTED_USER_LOCKFILE_FIELD,
+  isUpdateAvailable,
   validateManifest,
 } from '@ai-primitives-hub/core';
 import {
@@ -129,11 +130,16 @@ import {
 
 /**
  * Return true when `candidate` is a strictly higher semver than `installed`.
- * Strips leading `v` from either value before comparing.
+ * Strips leading `v` from either value before comparing. A content-hash
+ * version (`hash:<sha>`, as skills have) is newer whenever it differs, as in
+ * the extension.
  * @param candidate Resolved latest version.
  * @param installed Currently installed version.
  */
 export const isNewerVersion = (candidate: string, installed: string): boolean => {
+  if (candidate.startsWith('hash:') || installed.startsWith('hash:')) {
+    return isUpdateAvailable(installed, candidate);
+  }
   const parse = (v: string): number[] =>
     v.replace(/^v/, '').split('.').map((p) => Number.parseInt(p.split('-')[0], 10) || 0);
   const c = parse(candidate);
@@ -405,13 +411,18 @@ async function detectUpdateContext(opts: UpdateOptions, ctx: Context): Promise<v
   }
 }
 
-function isRemoteSource(type: string): boolean {
-  return type === 'github' || type === 'awesome-copilot' || type === 'skills' || type === 'artifactory';
+/**
+ * Source types `update` checks: remote ones, and local skills, which are
+ * versioned by their content as remote skills are.
+ * @param type Source type.
+ */
+function isUpdatableSource(type: string): boolean {
+  return type === 'github' || type === 'awesome-copilot' || type === 'skills' || type === 'local-skills' || type === 'artifactory';
 }
 
 const remoteBundleIds = (lock: Lockfile, bundleIds: readonly string[]): string[] => bundleIds.filter((bundleId) => {
   const src = lock.sources[lock.bundles[bundleId].sourceId];
-  return src !== undefined && isRemoteSource(src.type);
+  return src !== undefined && isUpdatableSource(src.type);
 });
 
 /**
@@ -1126,7 +1137,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
   const checked = items.length + skipped.length;
   const failures: string[] = [];
   const found: { item: RecordPlanItem; candidate: UpdateCandidate }[] = [];
-  for (const item of items.filter((planned) => isRemoteSource(planned.source.type))) {
+  for (const item of items.filter((planned) => isUpdatableSource(planned.source.type))) {
     const lookup = await findUpdateCandidates([item.bundleId], lookupLockfile(item), ctx, http, tokensForRecordSource(run.tokens, item.fromRecord), item.fromRecord);
     failures.push(...lookup.failures);
     found.push(...lookup.candidates.map((candidate) => ({ item, candidate })));
