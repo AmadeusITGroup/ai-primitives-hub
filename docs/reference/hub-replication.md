@@ -128,12 +128,17 @@ unset ARTIFACTORY_PUBLISHER_TOKEN
 
 Do not place credentials in command arguments, URLs, cache keys, generated YAML/JSON, logs, or lockfiles.
 
-CLI installation, profile activation and lockfile replay bind the archive's
+CLI and VS Code installation bind the archive's
 deployment identity and version to the resolved index entry, not just its ZIP
 checksum. Repository-qualified IDs use the index's GitHub `canonicalSource`
 (or `repository` when the canonical source is absent); the repository namespace
 is never guessed from hyphenated IDs. Versionless qualified IDs without that
 metadata fail identity validation rather than accepting an unrelated package.
+For compatibility, legacy version-suffixed IDs still use suffix matching and
+do not independently verify their repository prefix.
+This validates consistency with catalog metadata, not independent proof of
+GitHub origin. Refresh an existing VS Code source to obtain the provenance
+metadata before retrying an install.
 Persisted sources retain the index filename, authentication mode and credential
 reference so a fresh CLI invocation can replay them without GitHub credentials.
 

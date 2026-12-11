@@ -78,6 +78,7 @@ export interface Bundle {
   dependencies: BundleDependency[];
   homepage?: string;
   repository?: string;
+  canonicalSource?: string;
   license: string;
   manifestUrl: string;
   downloadUrl: string;

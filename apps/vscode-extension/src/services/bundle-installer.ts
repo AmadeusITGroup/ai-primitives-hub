@@ -47,6 +47,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   isRecordError,
+  parseGitHubOwnerRepo,
   relativeInside,
   resolveMcpServerKey,
 } from '@ai-primitives-hub/core';
@@ -1149,6 +1150,9 @@ export class BundleInstaller {
       commitMode: options.commitMode
     };
 
+    const provenance = sourceType === 'artifactory'
+      ? parseGitHubOwnerRepo(bundle.canonicalSource ?? bundle.repository ?? '')
+      : null;
     const resolver: BundleResolver = {
       resolve: (): Promise<Installable> => Promise.resolve({
         ref: {
@@ -1159,7 +1163,8 @@ export class BundleInstaller {
           installed: false
         },
         downloadUrl: '',
-        inlineBytes: bundleBuffer
+        inlineBytes: bundleBuffer,
+        ...(provenance === null ? {} : { sourceRepoSlug: `${provenance.owner}/${provenance.repo}` })
       })
     };
 

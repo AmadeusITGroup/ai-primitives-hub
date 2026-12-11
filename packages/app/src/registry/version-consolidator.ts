@@ -35,6 +35,8 @@ export interface BundleVersion {
   publishedAt: string;
   downloadUrl: string;
   manifestUrl: string;
+  canonicalSource?: string;
+  repository?: string;
   releaseNotes?: string;
 }
 
@@ -212,6 +214,8 @@ export class VersionConsolidator {
       publishedAt: bundle.lastUpdated,
       downloadUrl: bundle.downloadUrl,
       manifestUrl: bundle.manifestUrl,
+      canonicalSource: bundle.canonicalSource,
+      repository: bundle.repository,
       releaseNotes: undefined
     };
   }
