@@ -128,6 +128,28 @@ author: Test
     expect(missingDiag?.range?.startLine).toBeGreaterThan(0);
   });
 
+  it('shows a file two bundles of a profile both install on each of those bundles (#760)', async () => {
+    const fs = new InMemoryFileSystem();
+    for (const id of ['team-a', 'team-b']) {
+      fs.seed(`/registry/${id}/deployment-manifest.yml`, `id: ${id}\nname: ${id}\nversion: 1.0.0\ndescription: Bundle\nauthor: Test\n`
+      + 'prompts:\n  - id: review\n    name: Review\n    file: prompts/review.prompt.md\n    type: prompt\n');
+      fs.seed(`/registry/${id}/prompts/review.prompt.md`, `# ${id}`);
+    }
+    const yaml = SAMPLE_YAML.replace('      - id: existing-bundle\n', '      - id: team-a\n')
+      + '      - id: team-b\n        version: latest\n        source: local-source\n        required: true\n';
+    fs.seed('/workspace/hub-config.yml', yaml);
+
+    const deep = await new HubConfigEditorService().validateDeep(fs, '/workspace/hub-config.yml', yaml, {
+      sourceAdapterDeps: { fs, clock, httpClient: noopHttp, processRunner: noopProcess, fallbackTokenProviders: [] }
+    });
+
+    const shared = deep.diagnostics.filter((d) => d.code === 'HUB_PROFILE_SHARED_FILE');
+    expect(deep.valid).toBe(true);
+    expect(shared.map((d) => d.jsonPath)).toEqual([['profiles', 0, 'bundles', 0, 'id'], ['profiles', 0, 'bundles', 1, 'id']]);
+    expect(shared.every((d) => d.severity === 'warning' && d.message.includes("bundles 'team-a' and 'team-b' both install review.prompt.md"))).toBe(true);
+    expect(shared[1].range?.startLine).toBeGreaterThan(shared[0].range?.startLine ?? 0);
+  });
+
   it('consolidates multi-version GitHub catalog bundles into unique versionless bundle IDs with sorted version lists', () => {
     const githubSource = {
       id: 'task-driven-workflow',

@@ -246,6 +246,7 @@ sequenceDiagram
      | 'HUB_SOURCE_UNREACHABLE'
      | 'HUB_BUNDLE_NOT_FOUND'
      | 'HUB_BUNDLE_VERSION_NOT_FOUND'
+     | 'HUB_PROFILE_SHARED_FILE'
      | 'HUB_STALE_UPDATED_AT';
 
    export interface SourceRange {
