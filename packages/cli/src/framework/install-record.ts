@@ -258,6 +258,8 @@ export interface RepositoryInstallToRecord {
   overwritten?: readonly InstallDestinationConflict[];
   /** Files the bundle ships that it left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
   declined?: readonly DeclinedDestination[];
+  /** Files the replaced entry lists that this install left in place unwritten; they stay recorded as they were. */
+  keepFiles?: readonly string[];
 }
 
 /**
@@ -739,7 +741,8 @@ export const recordRepositoryInstall = async (
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
       takeOverPaths: takenOverPaths(install.overwritten),
-      ...(install.declined === undefined ? {} : { declined: install.declined })
+      ...(install.declined === undefined ? {} : { declined: install.declined }),
+      ...(install.keepFiles === undefined ? {} : { keepFiles: install.keepFiles })
     });
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {

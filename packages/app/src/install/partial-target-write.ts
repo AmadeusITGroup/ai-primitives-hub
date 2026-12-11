@@ -359,7 +359,8 @@ async function writeItemsSkipping(
   const itemResult = await writer.writeManifestItems(target, installableFiles, items, conflictPolicy);
   let restResult: TargetWriteResult;
   try {
-    restResult = await writer.write(target, rest, conflictPolicy);
+    // The items' files are this install's own, as in `writeBundleSafely`.
+    restResult = await writer.write(target, rest, conflictPolicy, itemResult.written);
   } catch (cause) {
     return rollbackAfterFailure(cause, () => writer.rollback(target, itemResult.written, itemResult.rollbackSnapshots));
   }
