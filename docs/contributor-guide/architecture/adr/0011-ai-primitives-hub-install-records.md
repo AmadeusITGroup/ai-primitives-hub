@@ -35,6 +35,10 @@ that the extension did not share.
   (`--force`, or the extension's choice) removes it from `declined`. A file
   another bundle takes with `--force` is declined by its earlier owner, so
   uninstalling the new owner can say that the earlier owner ships it too.
+- An entry may list `skipped` items (`path`, `code`): bundle items the user
+  chose to leave out because the tool cannot hold them (`--skip-unsupported`).
+  Replay and update leave out the same items without the flag, and fail on any
+  other item the tool cannot hold, so the user decides again.
 
 ## Consequences
 
@@ -46,6 +50,8 @@ that the extension did not share.
 - With two or more targets, more CLI commands need `--target`.
 - Releases without `declined` keep the field (unknown fields are preserved) but
   do not honour it, so they ask again, or replace with `--force`.
+- Releases without `skipped` keep the field but replay such an entry in full,
+  so they fail on the skipped items as before.
 
 ## Alternatives Rejected
 
