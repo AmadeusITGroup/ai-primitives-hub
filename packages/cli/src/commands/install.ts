@@ -16,6 +16,9 @@
  * (built from `http`+`tokens` via `GitHubApiClient`) instead of separate
  * `http`/`tokens` fields.
  */
+import {
+  createHash,
+} from 'node:crypto';
 import * as path from 'node:path';
 import {
   checksumFiles,
@@ -84,6 +87,7 @@ import {
   type RepositoryCommitMode,
   RepositoryScopeWriter,
   RepositoryScopeWriterAdapter,
+  SkillsBundleResolver,
   SourceDispatcher,
   StaticTokenProvider,
   ZipBundleExtractor,
@@ -2128,6 +2132,7 @@ function handleInstallError(
  * @param verbose Whether to write `[verbose]` progress lines to stdout.
  * @param sourceAwareDependencyCache Optional command-scoped source-aware cache.
  * @returns The extracted files, or `null` if the bundle couldn't be resolved/fetched.
+ * @throws {RegistryError} `CONFIG.UNSUPPORTED_SOURCE_TYPE` for a source type it cannot install from.
  */
 export async function fetchFilesForSource(
   src: LockfileSourceEntry,
@@ -2145,6 +2150,21 @@ export async function fetchFilesForSource(
     }
     const files = await readLocalBundle(src.url, ctx.fs);
     return new Map(files);
+  }
+  if (src.type === 'local-awesome-copilot' || src.type === 'local-skills') {
+    const resolver = new SourceDispatcher({ fs: ctx.fs }).resolverFor({
+      id: entry.sourceId, name: entry.sourceId, type: src.type, url: src.url,
+      enabled: true, priority: 0,
+      config: { collectionsPath: src.collectionsPath }
+    });
+    const installable = await resolver?.resolve({ bundleId, bundleVersion: entry.version });
+    if (installable?.inlineBytes === undefined) {
+      if (verbose) {
+        ctx.stdout.write(`[verbose] No ${src.type === 'local-skills' ? 'skill' : 'collection'} ${bundleId} in ${src.url}\n`);
+      }
+      return null;
+    }
+    return new Map(await new ZipBundleExtractor().extract(installable.inlineBytes));
   }
   if (src.type === 'artifactory') {
     const sourceConfig: RegistrySource = {
@@ -2216,7 +2236,7 @@ export async function fetchFilesForSource(
       githubApi = githubApiFor(http, tokens);
     }
     if (verbose) {
-      ctx.stdout.write(`[verbose] Resolving ${bundleId}@${entry.version} from ${repoSlug} (${isAwesomeCopilot ? 'awesome-copilot' : 'github'})\n`);
+      ctx.stdout.write(`[verbose] Resolving ${bundleId}@${entry.version} from ${repoSlug} (${sourceConfig.type})\n`);
     }
 
     if (isAwesomeCopilot) {
@@ -2237,6 +2257,26 @@ export async function fetchFilesForSource(
       }
       const acFiles = await new ZipBundleExtractor().extract(acInstallable.inlineBytes);
       return new Map(acFiles);
+    }
+
+    if (src.type === 'skills') {
+      const skill = await new SkillsBundleResolver({ repoSlug, ref: src.branch, githubApi })
+        .resolve({ bundleId, bundleVersion: entry.version });
+      if (skill?.inlineBytes === undefined) {
+        if (verbose) {
+          ctx.stdout.write(`[verbose] No skill ${bundleId} in ${repoSlug}\n`);
+        }
+        return null;
+      }
+      // A lockfile entry locks the skill's packed bytes, as for a release archive.
+      const sha256 = createHash('sha256').update(skill.inlineBytes).digest('hex');
+      if (entry.checksum !== undefined && sha256 !== entry.checksum) {
+        if (verbose) {
+          ctx.stdout.write(`[verbose] SHA256 mismatch: expected ${entry.checksum}, got ${sha256}\n`);
+        }
+        return null;
+      }
+      return new Map(await new ZipBundleExtractor().extract(skill.inlineBytes));
     }
 
     // Use GitHub resolver for regular github sources
@@ -2265,8 +2305,10 @@ export async function fetchFilesForSource(
     const files = await new ZipBundleExtractor().extract(dl.bytes);
     return new Map(files);
   }
-  if (verbose) {
-    ctx.stdout.write(`[verbose] Unsupported source type: ${src.type}\n`);
-  }
-  return null;
+  throw new RegistryError({
+    code: 'CONFIG.UNSUPPORTED_SOURCE_TYPE',
+    message: `bundles from "${src.type}" sources cannot be installed by profile install, profile activate or record replay`,
+    hint: 'Supported source types: local, local-awesome-copilot, local-skills, github, awesome-copilot, skills, artifactory.',
+    context: { sourceType: src.type, sourceUrl: src.url, bundleId }
+  });
 }
