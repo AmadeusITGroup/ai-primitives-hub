@@ -753,24 +753,14 @@ export class UserScopeService implements IScopeService {
     }
     const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
     const decided = new Set([...choices.forcePaths, ...choices.declinedPaths, ...(choices.owned ?? [])].map((decidedPath) => path.resolve(decidedPath)));
+    await this.assertNoCollisions(bundleId, bundlePath, manifest);
     const conflicts = new Map<string, InstallDestinationConflict & { source?: string }>();
-    // The item each destination is for: a second item on one would silently replace the first.
-    const claimed = new Map<string, string>();
-    const collisions: TargetWriteCollision[] = [];
     for (const promptDef of manifest.prompts ?? []) {
       if (promptDef.type === 'skill') {
         continue;
       }
       const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
       const target = copilotFile === undefined ? undefined : path.resolve(copilotFile.targetPath);
-      if (target !== undefined) {
-        const earlier = claimed.get(target);
-        if (earlier !== undefined && earlier !== promptDef.file) {
-          collisions.push({ file: promptDef.file, withFile: earlier, destination: target });
-          continue;
-        }
-        claimed.set(target, promptDef.file);
-      }
       if (target === undefined || decided.has(target) || conflicts.has(target)) {
         continue;
       }
@@ -784,10 +774,49 @@ export class UserScopeService implements IScopeService {
         conflicts.set(target, { path: target, reason: 'unrecorded-file', source });
       }
     }
+    return [...conflicts.values()];
+  }
+
+  /**
+   * Refuse a bundle two of whose items would be written to one place at user
+   * scope (#779): two prompt files named alike, such as ids `hello` and
+   * `hello.prompt`, or two skills in folders of one name. The later one would
+   * silently replace the earlier one. Runs before anything is written.
+   * @param bundleId - Bundle being installed.
+   * @param bundlePath - Extracted bundle folder.
+   * @param manifest - Its manifest, when already read.
+   * @throws {TargetWriteCollisionError} Naming both items and the destination, as the CLI does.
+   */
+  public async assertNoCollisions(bundleId: string, bundlePath: string, manifest?: DeploymentManifest): Promise<void> {
+    let items = manifest?.prompts;
+    if (items === undefined) {
+      const manifestPath = await resolveExistingPathInside(bundlePath, 'deployment-manifest.yml');
+      items = manifestPath ? (yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest).prompts : undefined;
+    }
+    const claimed = new Map<string, string>();
+    const collisions: TargetWriteCollision[] = [];
+    for (const promptDef of items ?? []) {
+      let target: string | undefined;
+      if (promptDef.type === 'skill') {
+        const skillName = getSkillName(promptDef.file);
+        target = skillName ? path.join(this.getCopilotSkillsDirectory('user'), skillName) : undefined;
+      } else {
+        const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
+        target = copilotFile === undefined ? undefined : path.resolve(copilotFile.targetPath);
+      }
+      if (target === undefined) {
+        continue;
+      }
+      const earlier = claimed.get(target);
+      if (earlier !== undefined && earlier !== promptDef.file) {
+        collisions.push({ file: promptDef.file, withFile: earlier, destination: target });
+      } else {
+        claimed.set(target, promptDef.file);
+      }
+    }
     if (collisions.length > 0) {
       throw new TargetWriteCollisionError(collisions);
     }
-    return [...conflicts.values()];
   }
 
   public async syncBundle(bundleId: string, bundlePath: string, options?: SyncBundleOptions): Promise<string[]> {

@@ -1542,6 +1542,10 @@ export class BundleInstaller {
           await this.openMerges(bundle, destinations.merge);
           installed.recordOrigin = 'install-record';
         } else {
+          if (options.scope === 'user') {
+            // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
+            await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+          }
           await this.getScopeService(options.scope).syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
         }
         this.logger.debug(`Synced to ${options.scope} scope`);
