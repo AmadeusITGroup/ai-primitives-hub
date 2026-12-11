@@ -309,6 +309,26 @@ describe('LocalSkillsBundleResolver', () => {
     expect(after.resolver).not.toBe(before.resolver);
   });
 
+  it('resolves the version the adapter lists for a skill with a top-level link to a file outside it', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skills-version-link-')));
+    try {
+      const skillDir = path.join(tmp, 'repo', 'skills', 'my-skill');
+      nodeFs.mkdirSync(skillDir, { recursive: true });
+      nodeFs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: My Skill\n---\n# Body');
+      nodeFs.writeFileSync(path.join(tmp, 'outside.md'), '# Outside');
+      nodeFs.symlinkSync(path.join(tmp, 'outside.md'), path.join(skillDir, 'link.md'));
+      const fs = new NodeFileSystem();
+      const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: path.join(tmp, 'repo'), enabled: true, priority: 0 };
+      const [listed] = await new LocalSkillsAdapter(source, fs, new FixedClock(0)).fetchBundles();
+
+      const resolved = await new LocalSkillsBundleResolver({ rootPath: path.join(tmp, 'repo'), fs }).resolve({ bundleId: listed.id, bundleVersion: listed.version });
+
+      expect(resolved?.ref.bundleVersion).toBe(listed.version);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('resolves a requested content version only while the skill still has that content', async () => {
     const fs = makeFs();
     const resolver = new LocalSkillsBundleResolver({ rootPath: '/repo', fs });
