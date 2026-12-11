@@ -176,7 +176,8 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
         const fs = new InMemoryFileSystem();
         const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
         const files = bundle(manifest, KIND_FILES);
-        const preflight = await writer.preflight(files, allowedKinds);
+        const plan = await writer.preflight(files, allowedKinds);
+        const preflight = { ...plan, destinations: plan.destinations?.map((filePath) => toPosix(filePath)) };
         const result = await writer.write(files, allowedKinds);
         const write = {
           ...result,
@@ -187,6 +188,9 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
             path: toPosix(snapshot.path)
           }))
         };
+        // preflight and write agree on what is placed, kind aliases included (#774)
+        expect(preflight.destinations?.toSorted()).toEqual(write.written.toSorted());
+        expect(preflight.writable.toSorted()).toEqual(result.writtenBundlePaths?.toSorted());
         const disk = await listFiles(fs, WORKSPACE_ROOT);
         await expect(`${JSON.stringify({ preflight, write, disk }, null, 2)}\n`).toMatchFileSnapshot(
           `./__snapshots__/repo-scope-writer.characterisation/${manifestName}.${allowedName}.json`
@@ -334,7 +338,7 @@ items:
   - { path: plugins/bar/plugin.json, kind: plugin, id: bar }
 `, { 'plugins/bar/plugin.json': '{"name":"bar"}\n', 'plugins/bar/skills/s/SKILL.md': '# S\n' });
 
-    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'] });
+    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'], destinations: [] });
     const result = await writer.write(files);
     expect(result).toEqual({
       written: [],

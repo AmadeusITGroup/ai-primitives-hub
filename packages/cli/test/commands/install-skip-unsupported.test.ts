@@ -43,6 +43,9 @@ import {
   UninstallCommand,
 } from '../../src/commands/uninstall';
 import {
+  UpdateCommand,
+} from '../../src/commands/update';
+import {
   createTestContext,
   runCli,
   runCommand,
@@ -129,15 +132,18 @@ describe('install --skip-unsupported', () => {
   let workspace: string;
   let bundleDir: string;
   let kiroDir: string;
-  const mixedZip = buildZip(Object.entries(MIXED_FILES)
+  const zipOf = (files: Record<string, string>): Uint8Array => buildZip(Object.entries(files)
     .map(([filePath, content]) => ({ path: filePath, bytes: new TextEncoder().encode(content) })));
+  const mixedZip = zipOf(MIXED_FILES);
+  /** The release GitHub serves; a test may publish another. */
+  let release = { version: '1.0.0', zip: mixedZip };
   const http: HttpClient = {
     fetch: async (request: HttpRequest): Promise<HttpResponse> => {
       if (request.url === 'https://api.github.com/repos/acme-org/sample-mixed/releases') {
         return {
           statusCode: 200,
           body: new TextEncoder().encode(JSON.stringify([{
-            tag_name: 'sample-mixed-v1.0.0',
+            tag_name: `sample-mixed-v${release.version}`,
             assets: [{ name: 'bundle.zip', url: 'https://api.github.com/assets/sample-mixed' }]
           }])),
           finalUrl: request.url,
@@ -145,7 +151,7 @@ describe('install --skip-unsupported', () => {
         };
       }
       if (request.url === 'https://api.github.com/assets/sample-mixed') {
-        return { statusCode: 200, body: mixedZip, finalUrl: request.url, headers: {} };
+        return { statusCode: 200, body: release.zip, finalUrl: request.url, headers: {} };
       }
       throw new Error(`Unexpected request: ${request.url}`);
     }
@@ -166,7 +172,7 @@ describe('install --skip-unsupported', () => {
       ctx,
       http,
       tokens: { getToken: async () => undefined },
-      commandClasses: [TargetAddCommand, InstallCommand, UninstallCommand],
+      commandClasses: [TargetAddCommand, InstallCommand, UninstallCommand, UpdateCommand],
       commands: [],
       name: 'test',
       version: 'test'
@@ -183,6 +189,7 @@ describe('install --skip-unsupported', () => {
   });
 
   afterEach(async () => {
+    release = { version: '1.0.0', zip: mixedZip };
     await rm(workspace, { recursive: true, force: true });
   });
 
@@ -279,6 +286,90 @@ describe('install --skip-unsupported', () => {
     expect(envelope.data.skipped).toEqual([HOOK_SKIP]);
     const entry = (await readInstallRecord(envelope.data.lockfile)).bundles['sample-mixed'].tools.kiro;
     expect(entry.files.map((f) => f.path)).toEqual(['.kiro/steering/hello.prompt.md']);
+  });
+
+  describe('the skipped items are recorded and left out again without the flag (#772)', () => {
+    const publish = (version: string, extra: Record<string, string> = {}): void => {
+      release = {
+        version,
+        zip: zipOf({
+          ...MIXED_FILES,
+          'deployment-manifest.yml': MIXED_FILES['deployment-manifest.yml'].replace('version: 1.0.0', `version: ${version}`),
+          'prompts/hello.prompt.md': `# Hello ${version}\n`,
+          ...extra
+        })
+      };
+    };
+    const install = (): ReturnType<typeof runRemote> => runRemote([
+      'install', 'sample-mixed', '--source', 'acme-org/sample-mixed', '--target', 'kiro-ide', '--skip-unsupported', '-o', 'json'
+    ]);
+    const entryOf = async (): Promise<{ version: string; skipped?: unknown }> =>
+      (await readInstallRecord(userRecordPath(env()))).bundles['sample-mixed'].tools.kiro;
+
+    it('records the skipped items, and installs the bundle again without the flag', async () => {
+      expect((await install()).exitCode).toBe(0);
+      const recorded = (await entryOf()).skipped;
+
+      const again = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '-o', 'json']);
+
+      expect(recorded).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }]);
+      expect(again.exitCode, again.stdout).toBe(0);
+      expect(parseJson<InstallData>(again.stdout).data.skipped).toEqual([HOOK_SKIP]);
+      expect(await listFiles(kiroDir)).toEqual(['steering/hello.prompt.md']);
+    });
+
+    it('install --dry-run leaves out the recorded items without the flag, as the install does', async () => {
+      expect((await install()).exitCode).toBe(0);
+
+      const preview = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '--dry-run', '-o', 'json']);
+
+      expect(preview.exitCode, preview.stdout).toBe(0);
+      expect(parseJson<{ skipped: unknown[] }>(preview.stdout).data.skipped).toEqual([HOOK_SKIP]);
+    });
+
+    it('install --dry-run agrees with the install when every other file is declined', async () => {
+      expect((await install()).exitCode).toBe(0);
+      // The user kept their own version of the one file the target can hold.
+      const recordFile = userRecordPath(env());
+      const record = JSON.parse(await readFile(recordFile, 'utf8')) as {
+        bundles: Record<string, { tools: { kiro: { files: { path: string }[]; declined?: { path: string }[] } } }>;
+      };
+      const entry = Object.values(record.bundles)[0].tools.kiro;
+      entry.declined = entry.files.map((file) => ({ path: file.path }));
+      entry.files = [];
+      await writeFile(recordFile, JSON.stringify(record, null, 2));
+
+      const preview = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '--dry-run', '-o', 'json']);
+      const installed = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '-o', 'json']);
+
+      expect(installed.exitCode, installed.stdout).toBe(0);
+      expect(preview.exitCode, preview.stdout).toBe(0);
+      expect(parseJson<{ files: string[] }>(preview.stdout).data.files).toEqual([]);
+    });
+
+    it('update installs a new version leaving out the same items', async () => {
+      expect((await install()).exitCode).toBe(0);
+      publish('1.1.0');
+
+      const update = await runRemote(['update', '-o', 'json']);
+
+      expect(update.exitCode, update.stdout).toBe(0);
+      expect(parseJson<{ updated: number }>(update.stdout).data.updated).toBe(1);
+      expect(await readFile(path.join(kiroDir, 'steering', 'hello.prompt.md'), 'utf8')).toBe('# Hello 1.1.0\n');
+      expect(await entryOf()).toMatchObject({ version: '1.1.0', skipped: [{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }] });
+    });
+
+    it('update fails, and changes nothing, when the new version adds another item the target cannot hold', async () => {
+      expect((await install()).exitCode).toBe(0);
+      publish('1.1.0', { 'hooks/post-commit.hook.json': '{"hooks":{}}\n' });
+
+      const update = await runRemote(['update', '-o', 'json']);
+
+      expect(update.stdout).toContain('target cannot install bundle content: hooks/post-commit.hook.json');
+      expect(update.stdout).not.toContain('hooks/pre-commit.hook.json');
+      expect(await readFile(path.join(kiroDir, 'steering', 'hello.prompt.md'), 'utf8')).toBe('# Hello\n');
+      expect((await entryOf()).version).toBe('1.0.0');
+    });
   });
 
   it('skips content a repository-scope target excludes and uninstalls only the rest', async () => {

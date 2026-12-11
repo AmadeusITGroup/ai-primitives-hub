@@ -10,6 +10,9 @@ import * as path from 'node:path';
 import {
   assertUserFolderInsideHome,
   createInstallRecordServices,
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   findLockfile,
   type InstallRecordService,
   type InstallRecordServices,
@@ -37,6 +40,7 @@ import {
   resolveUserConfigPaths,
   resolveUserHome,
   selectRecord,
+  skippedItemsOf,
   type StatusRow,
   type TargetLayout,
   toRecordHub,
@@ -59,6 +63,7 @@ import {
   type RegistrySource,
   type RepositoryExclusion,
   resolveMcpConfigPath,
+  type SkippedItem,
   type Target,
   TARGET_TYPES,
   type TargetLayoutsConfig,
@@ -195,17 +200,7 @@ export const takingOverOwnedFiles = (policy: InstallDestinationWritePolicy): Ins
 export const installDestinationOwners = async (
   service: PreparedRepositoryRecord['service'],
   locations: readonly RecordLocation[]
-): Promise<InstallDestinationOwner[]> => {
-  const entries = await service.listToolEntries(locations);
-  return entries.flatMap(({ location, bundleId: ownerBundleId, entry }) =>
-    entry.files.map((file) => ({
-      path: path.resolve(location.root, ...file.path.split('/')),
-      bundleId: ownerBundleId,
-      identity: recordIdentityOf(ownerBundleId, entry.version),
-      checksum: file.checksum
-    }))
-  );
-};
+): Promise<InstallDestinationOwner[]> => destinationOwnersOf(await service.listToolEntries(locations));
 
 /**
  * Policy for a write with no prepared install record; existing paths are unrecorded.
@@ -263,7 +258,64 @@ export interface RepositoryInstallToRecord {
   mcp?: BundleMcpServers;
   /** Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this bundle. */
   overwritten?: readonly InstallDestinationConflict[];
+  /** Files the bundle ships that it left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
+  declined?: readonly DeclinedDestination[];
+  /** Files the replaced entry lists that this install left in place unwritten; they stay recorded as they were. */
+  keepFiles?: readonly string[];
+  /** Bundle items left out because the target cannot hold them; absent keeps the recorded ones. */
+  skipped?: readonly RecordedSkip[];
 }
+
+/** A bundle item an install left out, as the record keeps it. */
+export type RecordedSkip = Pick<SkippedItem, 'path' | 'code'>;
+
+/**
+ * The record's form of the items an install left out.
+ * @param skipped - The write's skipped content.
+ */
+export const recordedSkipsOf = (skipped: readonly { path: string; code: string }[]): RecordedSkip[] =>
+  skipped.map(({ path: bundlePath, code }) => ({ path: bundlePath, code }));
+
+/**
+ * The bundle paths the bundle's entries for the tool skipped at this level (#772):
+ * a later install, replay or update leaves them out without `--skip-unsupported`.
+ * @param prepared - The level's record files; none without a record.
+ * @param bundleId - Bundle being installed.
+ * @param version - Its version.
+ * @param tool - The target's type.
+ */
+export const recordedSkips = async (
+  prepared: Pick<PreparedRepositoryRecord, 'service' | 'locations'> | undefined,
+  bundleId: string,
+  version: string,
+  tool: string
+): Promise<string[]> => (prepared === undefined
+  ? []
+  : skippedItemsOf(await prepared.service.listToolEntries(prepared.locations), bundleId, version, tool));
+
+/**
+ * The destinations the bundle's entries for the tool declined at this level,
+ * under its key or another key of the same identity, as absolute paths.
+ * @param prepared - The level's record files; none without a record.
+ * @param bundleId - Bundle being installed.
+ * @param version - Its version.
+ * @param tool - The target's type.
+ */
+export const declinedDestinations = async (
+  prepared: Pick<PreparedRepositoryRecord, 'service' | 'locations'> | undefined,
+  bundleId: string,
+  version: string,
+  tool: string
+): Promise<DeclinedDestination[]> => (prepared === undefined
+  ? []
+  : declinedDestinationsOf(await prepared.service.listToolEntries(prepared.locations), bundleId, version, tool));
+
+/**
+ * One warning per destination an install left in place because the user declined it.
+ * @param declined - Absolute destinations.
+ */
+export const declinedWarnings = (declined: readonly string[]): string[] =>
+  declined.map((destination) => `kept ${destination} in place, as chosen earlier; --force replaces it`);
 
 /**
  * Paths another bundle recorded that an install replaced, so the record moves them to the installed bundle.
@@ -719,7 +771,10 @@ export const recordRepositoryInstall = async (
       workspaceRoot: prepared.workspaceRoot,
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
-      takeOverPaths: takenOverPaths(install.overwritten)
+      takeOverPaths: takenOverPaths(install.overwritten),
+      ...(install.declined === undefined ? {} : { declined: install.declined }),
+      ...(install.keepFiles === undefined ? {} : { keepFiles: install.keepFiles }),
+      ...(install.skipped === undefined ? {} : { skipped: install.skipped })
     });
   } catch (error) {
     if (isRecordError(error) && error.context?.payloadRollbackUnsafe === true) {
@@ -1026,7 +1081,13 @@ export const recordRepositoryUninstall = async (
     throw isRecordError(error) ? toCommandRecordError('uninstall', error) : error;
   }
   const { change, deleted } = result;
-  const warnings = [...result.warnings, ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`)];
+  const warnings = [
+    ...result.warnings,
+    ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`),
+    // A file this bundle took with --force from another installed bundle (#767).
+    ...result.alsoShippedBy.map((shipped) => `Removed ${shipped.path}, which ${shipped.bundleId} (${shipped.tool}) also ships: `
+      + `install ${shipped.bundleId} again to restore it.`)
+  ];
   if (change.location.commitMode === 'local-only' && deleted.length > 0 && prepared.exclusion !== undefined) {
     // Drop the removed files' `info/exclude` entries, as the old uninstall did.
     try {
@@ -1379,6 +1440,7 @@ export const checkPlannedInstallMcp = async (
  * @param mcp
  * @param rollback - Restore payload files when writing MCP configuration or the record fails.
  * @param overwritten - Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this entry.
+ * @param skipped - Bundle items the write left out; absent keeps the recorded ones.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 export const recordPlannedInstall = async (
@@ -1392,7 +1454,8 @@ export const recordPlannedInstall = async (
   bundle?: InstalledBundleContent,
   mcp?: BundleMcpServers,
   rollback?: () => Promise<void>,
-  overwritten?: readonly InstallDestinationConflict[]
+  overwritten?: readonly InstallDestinationConflict[],
+  skipped?: readonly RecordedSkip[]
 ): Promise<RecordInstallResult & { mcpWarnings: string[] }> => {
   // User level: home is the workspace root, as the user-scope install records it.
   const workspaceRoot = item.location.level === 'user' ? item.location.root : (target.rootPath ?? ctx.cwd());
@@ -1413,7 +1476,8 @@ export const recordPlannedInstall = async (
       syncSiblings,
       ...(bundle === undefined ? {} : { name: bundle.name, bundleFiles: bundle.files }),
       ...(mcpWrite === undefined ? {} : { mcpServers: mcpWrite.mcpServers }),
-      takeOverPaths: takenOverPaths(overwritten)
+      takeOverPaths: takenOverPaths(overwritten),
+      ...(skipped === undefined ? {} : { skipped })
     });
     return { ...change, mcpWarnings: [...overwriteWarnings(overwritten), ...(mcpWrite?.warnings ?? [])] };
   } catch (error) {

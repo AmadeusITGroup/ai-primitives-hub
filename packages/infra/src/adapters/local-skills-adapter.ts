@@ -93,6 +93,21 @@ function estimateSkillSize(fileCount: number): string {
   return `${(estimatedBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/**
+ * Hash of a local skill folder's top-level files, by name and text content.
+ * The local skills resolver versions a skill with it too, so the CLI and the
+ * extension record the same version.
+ * @param files - The folder's top-level files: name and content read as UTF-8 text.
+ * @returns Hex digest.
+ */
+export function localSkillContentHash(files: readonly { name: string; content: string }[]): string {
+  const hash = crypto.createHash('sha256');
+  for (const file of files.toSorted((a, b) => a.name.localeCompare(b.name))) {
+    hash.update(file.name).update(':').update(file.content).update('|');
+  }
+  return hash.digest('hex');
+}
+
 export class LocalSkillsAdapter extends BaseSourceAdapter {
   public readonly type = 'local-skills';
 
@@ -130,15 +145,6 @@ export class LocalSkillsAdapter extends BaseSourceAdapter {
     return bundleId.replace(`local-skills-${this.getSourceName()}-`, '');
   }
 
-  private async calculateContentHash(skillPath: string, files: string[]): Promise<string> {
-    const hash = crypto.createHash('sha256');
-    for (const file of files.toSorted((a, b) => a.localeCompare(b))) {
-      const content = await this.fs.readFile(path.join(skillPath, file));
-      hash.update(file).update(':').update(content).update('|');
-    }
-    return hash.digest('hex');
-  }
-
   private async processSkillDirectory(skillId: string, skillsDir: string): Promise<SkillItem | undefined> {
     const skillPath = path.join(skillsDir, skillId);
     const skillMdPath = path.join(skillPath, 'SKILL.md');
@@ -150,7 +156,9 @@ export class LocalSkillsAdapter extends BaseSourceAdapter {
       const frontmatter = parseFrontmatter(await this.fs.readFile(skillMdPath));
       const entries = await this.fs.readDirEntries(skillPath);
       const files = entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name);
-      const contentHash = await this.calculateContentHash(skillPath, files);
+      const contentHash = localSkillContentHash(await Promise.all(files.map(async (name) => ({
+        name, content: await this.fs.readFile(path.join(skillPath, name))
+      }))));
 
       return {
         id: skillId,

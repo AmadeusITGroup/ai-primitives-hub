@@ -19,6 +19,9 @@ import {
   promisify,
 } from 'node:util';
 import {
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   findModifiedFiles,
   InstallPipeline,
   InstallPipelineError,
@@ -37,6 +40,7 @@ import type {
   BundleSpec,
   ExtractedFiles,
   Installable,
+  InstallDestinationConflict,
   McpServersKey,
   RecordedMcpServer,
   RecordLocation,
@@ -72,6 +76,10 @@ import {
   RepositoryCommitMode,
 } from '../types/registry';
 import {
+  chooseDestinationConflicts,
+  type DestinationConflictChoice,
+} from '../ui/destination-conflict-prompt';
+import {
   getSkillName,
 } from '../utils/copilot-file-type-utils';
 import {
@@ -102,6 +110,7 @@ import {
   RepositoryScopeService,
 } from './repository-scope-service';
 import {
+  DestinationChoices,
   IScopeService,
 } from './scope-service';
 import {
@@ -140,6 +149,8 @@ export interface RepositoryUpdateInPlace {
   location?: RecordLocation;
   /** Root-relative paths of the old entry modified or missing before the write. */
   modified: ReadonlySet<string>;
+  /** Bundle id whose MCP servers the update removes, once the user has answered about files in the way. */
+  replacedMcpServersOf?: string;
 }
 
 /** A user install on the shared user record, prepared before any file is written. */
@@ -199,6 +210,18 @@ interface HostInstallToRecord {
   previous?: { bundleId: string; location: RecordLocation; deleteFilesNow: boolean };
   /** Root-relative paths that were modified or missing before the write; never deleted. */
   modified: ReadonlySet<string>;
+  /** Files the bundle left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
+  declined?: readonly { path: string; heldBy?: string }[];
+  /** Files the user chose to replace although another bundle recorded them; they move to this bundle. */
+  takeOverPaths?: readonly string[];
+}
+
+/** What the user chose for the files in the way of a repository install, for the write and the record. */
+interface RepositoryDestinations {
+  choices: DestinationChoices;
+  record: Pick<HostInstallToRecord, 'declined' | 'takeOverPaths'>;
+  /** Kept files to open next to the bundle's version once installed (#761). */
+  merge: { path: string; source: string }[];
 }
 
 /**
@@ -237,6 +260,129 @@ export class BundleInstaller {
       return this.getRepositoryScopeService();
     }
     return ScopeServiceFactory.create(scope, this.context);
+  }
+
+  /**
+   * Decide what to do with the files in the way of a repository install,
+   * before anything is written. Files the bundle declined earlier stay
+   * declined; files of this bundle edited since its install are replaced,
+   * as before (an update asks about them first); any other file in the way
+   * is shown to the user, who chooses to replace or keep each one.
+   * @param bundle - Bundle being installed.
+   * @param repoService - Repository scope service of the workspace.
+   * @param installDir - Extracted bundle folder.
+   * @param prepared - The prepared repository install.
+   * @param previousBundleId - The id of the entry an update replaces, when it differs.
+   * @throws {Error} When the user cancels.
+   */
+  private async chooseRepositoryDestinations(
+    bundle: Bundle,
+    repoService: RepositoryScopeService,
+    installDir: string,
+    prepared: PreparedRepositoryInstall,
+    previousBundleId?: string
+  ): Promise<RepositoryDestinations> {
+    const root = prepared.location.root;
+    const replaces = previousBundleId === undefined || previousBundleId === bundle.id ? [] : [previousBundleId];
+    const earlier = await repoService.declinedFor(bundle.id, bundle.version);
+    const forcePaths = [...prepared.modified].map((file) => path.resolve(root, ...file.split('/')));
+    const conflicts = await repoService.planConflicts(bundle.id, bundle.version, installDir, {
+      forcePaths,
+      declinedPaths: earlier.map((item) => item.path),
+      replaces
+    });
+    const destinations = await this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+    return { ...destinations, choices: { ...destinations.choices, replaces } };
+  }
+
+  /**
+   * The user scope counterpart of {@link chooseRepositoryDestinations}, for the
+   * prompt files the user record and the Copilot folders hold.
+   * @param bundle - Bundle being installed.
+   * @param installDir - Extracted bundle folder.
+   * @param prepared - The prepared user install.
+   * @throws {Error} When the user cancels.
+   */
+  private async chooseUserDestinations(bundle: Bundle, installDir: string, prepared: PreparedUserInstall): Promise<RepositoryDestinations> {
+    const root = prepared.location.root;
+    const entries = await this.records.listUserEntries();
+    const replaced = new Set(prepared.replacedBundleIds);
+    const identity = recordIdentityOf(bundle.id, bundle.version);
+    const owners = destinationOwnersOf(entries).filter((owner) => owner.identity !== identity && !replaced.has(owner.bundleId));
+    const earlier = declinedDestinationsOf(entries, bundle.id, bundle.version, this.records.hostTool);
+    const forcePaths = [...prepared.modified].map((file) => path.resolve(root, ...file.split('/')));
+    const conflicts = await this.copilotSync.planConflicts(bundle.id, installDir, owners, {
+      forcePaths,
+      declinedPaths: earlier.map((item) => item.path),
+      owned: prepared.owned
+    });
+    return this.askDestinations(bundle, conflicts, root, forcePaths, earlier);
+  }
+
+  /**
+   * Ask the user about the files in the way, if any, and turn the answer into
+   * the write's choices and what the record keeps.
+   * @param bundle - Bundle being installed.
+   * @param conflicts - Files in the way.
+   * @param root - Folder the paths are shown relative to.
+   * @param forcePaths - Destinations already to replace.
+   * @param earlier - Destinations the bundle declined earlier.
+   * @throws {Error} When the user cancels.
+   */
+  private async askDestinations(
+    bundle: Bundle,
+    conflicts: readonly (InstallDestinationConflict & { source?: string })[],
+    root: string,
+    forcePaths: readonly string[],
+    earlier: readonly DeclinedDestination[]
+  ): Promise<RepositoryDestinations> {
+    let choice: DestinationConflictChoice<InstallDestinationConflict & { source?: string }> = { replace: [], keep: [] };
+    if (conflicts.length > 0) {
+      const answer = await chooseDestinationConflicts(bundle.name, conflicts, root);
+      if (answer === undefined) {
+        throw new Error(`Installation cancelled: ${conflicts.length === 1 ? 'a file' : `${conflicts.length} files`} of ${bundle.name} ${conflicts.length === 1 ? 'is' : 'are'} in the way`);
+      }
+      choice = answer;
+    }
+    const kept = choice.keep.map((conflict) => ({
+      path: conflict.path,
+      ...(conflict.reason === 'owned-by-another-bundle' && conflict.ownerBundleId !== undefined ? { heldBy: conflict.ownerBundleId } : {})
+    }));
+    return {
+      choices: {
+        bundleId: bundle.id,
+        version: bundle.version,
+        forcePaths: [...forcePaths, ...choice.replace.map((conflict) => conflict.path)],
+        declinedPaths: [...earlier, ...kept].map((item) => item.path)
+      },
+      record: {
+        declined: [...earlier, ...kept],
+        takeOverPaths: choice.replace.filter((conflict) => conflict.reason === 'owned-by-another-bundle').map((conflict) => conflict.path)
+      },
+      merge: (choice.merge ?? []).flatMap((conflict) => conflict.source === undefined ? [] : [{ path: conflict.path, source: conflict.source }])
+    };
+  }
+
+  /**
+   * Open each kept file the user chose to merge next to the bundle's version
+   * of it (#761): the bundle's file on the left, theirs on the right, where
+   * they copy what they want. The install keeps their file either way.
+   * @param bundle - Bundle installed.
+   * @param merge - Kept files and the bundle's file for each.
+   */
+  private async openMerges(bundle: Bundle, merge: readonly { path: string; source: string }[]): Promise<void> {
+    for (const file of merge) {
+      try {
+        await vscode.commands.executeCommand(
+          'vscode.diff',
+          vscode.Uri.file(file.source),
+          vscode.Uri.file(file.path),
+          `${path.basename(file.path)}: ${bundle.name} ↔ yours`
+        );
+      } catch (error) {
+        this.logger.warn(`Could not open ${file.path} next to the version from ${bundle.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   /** The repository scope service for the open workspace, wired to the shared record. */
@@ -309,6 +455,7 @@ export class BundleInstaller {
    * @param routeKeys - Kinds the bundle wrote, as `kindRoutes` keys.
    * @param inPlace - The old entry, for an update.
    * @param content - The installed bundle's manifest id and files.
+   * @param destinations
    */
   private async recordRepositoryInstall(
     bundle: Bundle,
@@ -316,10 +463,12 @@ export class BundleInstaller {
     written: readonly string[],
     routeKeys: readonly string[],
     inPlace?: RepositoryUpdateInPlace,
-    content?: InstalledContent
+    content?: InstalledContent,
+    destinations?: RepositoryDestinations['record']
   ): Promise<void> {
     const group = writerGroupFor(this.records.hostTool, routeKeys);
     const warnings = await this.recordHostInstall(bundle, {
+      ...destinations,
       content,
       location: prepared.location,
       source: prepared.source,
@@ -443,7 +592,9 @@ export class BundleInstaller {
         workspaceRoot: input.workspaceRoot,
         syncSiblings: input.syncSiblings,
         ...(input.content === undefined ? {} : { name: input.content.name, bundleFiles: input.content.files }),
-        ...(mcpServers === undefined ? {} : { mcpServers })
+        ...(mcpServers === undefined ? {} : { mcpServers }),
+        ...(input.declined === undefined ? {} : { declined: input.declined }),
+        ...(input.takeOverPaths === undefined ? {} : { takeOverPaths: input.takeOverPaths })
       });
       changes.push(change);
       warnings.push(...change.warnings);
@@ -569,15 +720,18 @@ export class BundleInstaller {
    * @param prepared - Result of {@link prepareUserInstall}.
    * @param written - Absolute paths the writer wrote.
    * @param content - The installed bundle's manifest id and files.
+   * @param destinations
    */
   private async recordUserInstall(
     bundle: Bundle,
     prepared: PreparedUserInstall,
     written: readonly string[],
-    content?: InstalledContent
+    content?: InstalledContent,
+    destinations?: RepositoryDestinations['record']
   ): Promise<void> {
     const root = prepared.location.root;
     const warnings = await this.records.serialize(prepared.location.path, () => this.recordHostInstall(bundle, {
+      ...destinations,
       content,
       location: prepared.location,
       source: prepared.source,
@@ -590,8 +744,10 @@ export class BundleInstaller {
       modified: prepared.modified
     }));
     this.logWarnings(warnings);
+    // A file the user chose to keep is not this install's, but retiring the profile's copy must not delete it.
+    const kept = (destinations?.declined ?? []).map((item) => item.path);
     for (const id of prepared.profileEntryIds) {
-      await this.retireProfileEntry(id, root);
+      await this.retireProfileEntry(id, root, kept);
     }
     // The profile's unsync reads its bundle cache, so the old versions' caches go last.
     for (const id of new Set([...prepared.replacedBundleIds, ...prepared.profileEntryIds])) {
@@ -1058,9 +1214,8 @@ export class BundleInstaller {
   ): Promise<InstalledBundle> {
     // A source recorded from another hub is refused before the old MCP servers are removed.
     await this.checkUpdateSourceHub(bundle, options, inPlace);
-    // MCP config entries are merged, not recorded: refresh them as before.
-    await this.uninstallMcpServers(installed.bundleId, options.scope);
-    const updated = await this.installFromBuffer(bundle, bundleBuffer, options, sourceType, inPlace);
+    // MCP config entries are merged, not recorded: refresh them as before, after any question about files in the way.
+    const updated = await this.installFromBuffer(bundle, bundleBuffer, options, sourceType, { ...inPlace, replacedMcpServersOf: installed.bundleId });
     this.logger.info('Bundle updated successfully');
     return updated;
   }
@@ -1108,7 +1263,7 @@ export class BundleInstaller {
    * @param options
    * @param sourceType
    * @param inPlace - For a repository update: the old entry, read before the write.
-   *   For a user update on the shared user record, only `previousBundleId` is read.
+   *   For a user update on the shared user record, only `previousBundleId` and `replacedMcpServersOf` are read.
    */
   public async installFromBuffer(
     bundle: Bundle,
@@ -1346,12 +1501,28 @@ export class BundleInstaller {
       // Step 9: Install MCP servers if defined (skip for skills bundles)
       if (installSkillsToCopilotDir) {
         this.logger.debug('Skills bundle - skipping MCP servers and Copilot sync (already installed to ~/.copilot/skills/)');
+        if (inPlace?.replacedMcpServersOf !== undefined) {
+          await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
+        }
         if (user) {
           // The user record is the store of this install: RegistryStorage is not written.
           await this.recordUserInstall(bundle, user, outcome.write.written);
           installed.recordOrigin = 'install-record';
         }
       } else {
+        // Ask about the files in the way before anything is written, MCP servers included: cancelling then leaves nothing behind.
+        const repoService = repository === undefined ? undefined : this.getRepositoryScopeService();
+        const repositoryDestinations = repository === undefined || repoService === undefined
+          ? undefined
+          : await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
+        const userDestinations = user === undefined ? undefined : await this.chooseUserDestinations(bundle, installDir, user);
+        if (options.scope === 'user' && user === undefined) {
+          // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
+          await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+        }
+        if (inPlace?.replacedMcpServersOf !== undefined) {
+          await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
+        }
         // Skills bundles going through repository scope should still skip MCP servers
         if (!isSkillsBundle) {
           installedMcp = await this.installMcpServers(
@@ -1374,19 +1545,24 @@ export class BundleInstaller {
         // Pass commitMode explicitly to syncBundle to avoid timing issues:
         // The installation record hasn't been saved to RegistryStorage yet at this point,
         // so RepositoryScopeService can't look up commitMode from storage.
-        if (repository) {
+        if (repository && repoService !== undefined && repositoryDestinations !== undefined) {
           // Step 11: record the written files in the shared install record.
-          const repoService = this.getRepositoryScopeService();
+          const destinations = repositoryDestinations;
           await this.removingUnrecordedMcpServersOnFailure(repository.location, installedMcp, async () => {
-            const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
-            await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf());
+            const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
+            await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
-        } else if (user) {
+          await this.openMerges(bundle, destinations.merge);
+        } else if (user && userDestinations !== undefined) {
           // The user record is the store of this install: RegistryStorage is not written.
+          const destinations = userDestinations;
           await this.removingUnrecordedMcpServersOnFailure(user.location, installedMcp, async () => {
-            const written = await this.copilotSync.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, owned: user.owned });
-            await this.recordUserInstall(bundle, user, written, contentOf());
+            const written = await this.copilotSync.syncBundle(bundle.id, installDir, {
+              commitMode: options.commitMode, owned: user.owned, destinations: destinations.choices
+            });
+            await this.recordUserInstall(bundle, user, written, contentOf(), destinations.record);
           });
+          await this.openMerges(bundle, destinations.merge);
           installed.recordOrigin = 'install-record';
         } else {
           await this.getScopeService(options.scope).syncBundle(bundle.id, installDir, { commitMode: options.commitMode });

@@ -418,6 +418,14 @@ Validation is offline by default. `--check-sources` explicitly contacts enabled
 sources and resolves profile references; it does not validate collection or
 primitive content. Existing validation without governance flags is unchanged.
 
+Without `--governance`, `hub validate --check-sources` also fetches the bundles of
+each profile that lists two or more, and warns about every file two of them
+install, with the target types (`sharedDestinations` on the profile in `-o json`).
+Installing such a profile stops on the second bundle unless it is forced, and only
+the profile author can change the bundles. It is a warning, so the hub stays valid.
+The hub editor's Validate shows it on each of those bundles
+(`HUB_PROFILE_SHARED_FILE`).
+
 ### Scoping to a Change
 
 For PR scope, add `--base-ref <commit> --head-ref <commit>` (exact 40- or

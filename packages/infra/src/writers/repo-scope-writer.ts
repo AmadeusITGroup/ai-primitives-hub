@@ -37,7 +37,6 @@ import {
   classifyInstallDestination,
   getSkillName,
   InstallDestinationConflictError,
-  isPrimitiveKind,
   normalizePrimitiveKind,
   verifyWrittenBytes,
 } from '@ai-primitives-hub/core';
@@ -222,11 +221,12 @@ export class RepositoryScopeWriter {
     skillDirsToRemove: string[]
   ): void {
     for (const p of items) {
-      if (p.type.toLowerCase() === 'skill') {
-        const sourceSkillId = this.extractDirectoryId(p.file, 'skills');
-        const targetSkillId = p.id ?? sourceSkillId;
-        const skillDir = path.join(this.workspaceRoot, '.github', `skills/${targetSkillId}`);
-        skillDirsToRemove.push(skillDir);
+      if (normalizePrimitiveKind(p.type) === 'skill') {
+        // Never remove a folder outside skills/ for an id such as `../x`.
+        const target = this.directoryItemTarget(p, 'skills');
+        if (target !== null) {
+          skillDirsToRemove.push(path.join(this.workspaceRoot, '.github', target));
+        }
       } else {
         const targetPath = this.getTargetPath({ type: p.type, file: p.file });
         if (targetPath) {
@@ -262,7 +262,11 @@ export class RepositoryScopeWriter {
   ): Promise<void> {
     // Match whole path segments: item `foo` must not pick up `foo-bar/` files.
     const sourcePrefix = `${path.posix.dirname(p.file)}/`;
-    const directory = path.join(this.workspaceRoot, '.github', this.directoryItemTarget(p, subdirectory));
+    const target = this.directoryItemTarget(p, subdirectory);
+    if (target === null) {
+      return;
+    }
+    const directory = path.join(this.workspaceRoot, '.github', target);
     for (const [bundlePath, bytes] of files) {
       if (bundlePath.startsWith(sourcePrefix)) {
         const relativePath = bundlePath.slice(sourcePrefix.length);
@@ -283,9 +287,14 @@ export class RepositoryScopeWriter {
    * @param p.file Item manifest file path.
    * @param p.id Optional target directory id override.
    * @param subdirectory `.github/` subdirectory of the item's kind.
+   * @returns The destination, or null when the id is not one folder name, such as `../x`, so the item is not placed.
    */
-  private directoryItemTarget(p: { file: string; id?: string }, subdirectory: string): string {
-    return `${subdirectory}/${p.id ?? this.extractDirectoryId(p.file, subdirectory)}`;
+  private directoryItemTarget(p: { file: string; id?: string }, subdirectory: string): string | null {
+    const id = p.id ?? this.extractDirectoryId(p.file, subdirectory);
+    if (id.length === 0 || id === '.' || id === '..' || /[/\\]/.test(id)) {
+      return null;
+    }
+    return `${subdirectory}/${id}`;
   }
 
   private async processManifestItems(
@@ -308,9 +317,8 @@ export class RepositoryScopeWriter {
         skipped.push(p.file);
         continue;
       }
-      const declared = p.type.toLowerCase();
-      if (isPrimitiveKind(declared) && categoryOf(declared) === 'directory') {
-        const subdirectory = this.getSubdirectory(declared);
+      if (kind !== null && categoryOf(kind) === 'directory') {
+        const subdirectory = this.getSubdirectory(kind);
         const destination = subdirectory === null ? null : this.directoryItemTarget(p, subdirectory);
         const sourcePrefix = `${path.posix.dirname(p.file)}/`;
         const hasFiles = [...files.keys()].some((file) => file.startsWith(sourcePrefix));
@@ -562,11 +570,11 @@ export class RepositoryScopeWriter {
 
     const { conflicts, overwritten } = await this.findConflicts(targetPaths, conflictPolicy);
     if (conflictPolicy === undefined) {
-      return { writable, skipped };
+      return { writable, skipped, destinations: targetPaths };
     }
     return overwritten.length === 0
-      ? { writable, skipped, conflicts }
-      : { writable, skipped, conflicts, overwritten };
+      ? { writable, skipped, destinations: targetPaths, conflicts }
+      : { writable, skipped, destinations: targetPaths, conflicts, overwritten };
   }
 
   /**

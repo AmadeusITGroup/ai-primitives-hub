@@ -29,6 +29,7 @@ import {
   TransformerRegistry,
   upsertBundleEntry,
   upsertSource,
+  writeBundleForInstall,
   writeBundleSafely,
   writeLockfile,
 } from '@ai-primitives-hub/app';
@@ -55,6 +56,7 @@ import type {
 } from '@ai-primitives-hub/core';
 import {
   IMPORTED_USER_LOCKFILE_FIELD,
+  isUpdateAvailable,
   validateManifest,
 } from '@ai-primitives-hub/core';
 import {
@@ -86,6 +88,8 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  declinedDestinations,
+  declinedWarnings,
   destinationConflictHint,
   failWith,
   findProjectLockfile,
@@ -109,6 +113,9 @@ import {
   prepareRecordForTarget,
   readTargetsSafely,
   type RecordDecision,
+  type RecordedSkip,
+  recordedSkips,
+  recordedSkipsOf,
   recordOutputFields,
   recordPlannedInstall,
   type RecordSelectionInput,
@@ -126,11 +133,16 @@ import {
 
 /**
  * Return true when `candidate` is a strictly higher semver than `installed`.
- * Strips leading `v` from either value before comparing.
+ * Strips leading `v` from either value before comparing. A content-hash
+ * version (`hash:<sha>`, as skills have) is newer whenever it differs, as in
+ * the extension.
  * @param candidate Resolved latest version.
  * @param installed Currently installed version.
  */
 export const isNewerVersion = (candidate: string, installed: string): boolean => {
+  if (candidate.startsWith('hash:') || installed.startsWith('hash:')) {
+    return isUpdateAvailable(installed, candidate);
+  }
   const parse = (v: string): number[] =>
     v.replace(/^v/, '').split('.').map((p) => Number.parseInt(p.split('-')[0], 10) || 0);
   const c = parse(candidate);
@@ -402,13 +414,18 @@ async function detectUpdateContext(opts: UpdateOptions, ctx: Context): Promise<v
   }
 }
 
-function isRemoteSource(type: string): boolean {
-  return type === 'github' || type === 'awesome-copilot' || type === 'skills' || type === 'artifactory';
+/**
+ * Source types `update` checks: remote ones, and local skills, which are
+ * versioned by their content as remote skills are.
+ * @param type Source type.
+ */
+function isUpdatableSource(type: string): boolean {
+  return type === 'github' || type === 'awesome-copilot' || type === 'skills' || type === 'local-skills' || type === 'artifactory';
 }
 
 const remoteBundleIds = (lock: Lockfile, bundleIds: readonly string[]): string[] => bundleIds.filter((bundleId) => {
   const src = lock.sources[lock.bundles[bundleId].sourceId];
-  return src !== undefined && isRemoteSource(src.type);
+  return src !== undefined && isUpdatableSource(src.type);
 });
 
 /**
@@ -933,12 +950,20 @@ async function writeForTarget(
   files: ExtractedFiles,
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
-  conflictPolicy?: InstallDestinationWritePolicy
-): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; rollback: () => Promise<void> }> {
+  conflictPolicy?: InstallDestinationWritePolicy,
+  declinedPaths: readonly string[] = [],
+  skippedBefore: readonly string[] = []
+): Promise<{
+  written: string[]; overwritten?: InstallDestinationConflict[]; declined: string[]; skipped: RecordedSkip[]; rollback: () => Promise<void>;
+}> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
-  const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
+  const { result, declined, skipped } = await writeBundleForInstall(writer, target, files, manifest, {
+    conflictPolicy, declinedPaths, recordedSkips: skippedBefore
+  });
   return {
     written: [...result.written],
+    declined,
+    skipped: recordedSkipsOf(skipped),
     ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
     rollback: async () => {
       if (writer.rollback === undefined) {
@@ -1036,11 +1061,20 @@ async function applyRecordUpdate(
       run.force,
       releasedOwners
     ));
-    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
+    // Files the user kept in place are left alone, unless --force replaces them.
+    const declinedFiles = run.force
+      ? []
+      : await declinedDestinations({ service: prepared.service, locations: prepared.selection.locations }, item.bundleId, item.entry.version, tool);
+    // Items the user skipped at install are left out again; a new item the tool cannot hold fails the update (#772).
+    const skippedBefore = await recordedSkips({ service: prepared.service, locations: prepared.selection.locations }, item.bundleId, item.entry.version, tool);
+    const write = await writeForTarget(
+      ctx, target, files, manifest, prepared.exclusion, conflictPolicy, declinedFiles.map((file) => file.path), skippedBefore
+    );
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten, write.skipped
     );
+    recordResult.warnings.push(...declinedWarnings(write.declined));
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
       path.resolve(recordResult.location.root, ...file.split('/'))
     ));
@@ -1116,7 +1150,7 @@ async function updateFromRecord(run: RecordUpdateRun): Promise<number> {
   const checked = items.length + skipped.length;
   const failures: string[] = [];
   const found: { item: RecordPlanItem; candidate: UpdateCandidate }[] = [];
-  for (const item of items.filter((planned) => isRemoteSource(planned.source.type))) {
+  for (const item of items.filter((planned) => isUpdatableSource(planned.source.type))) {
     const lookup = await findUpdateCandidates([item.bundleId], lookupLockfile(item), ctx, http, tokensForRecordSource(run.tokens, item.fromRecord), item.fromRecord);
     failures.push(...lookup.failures);
     found.push(...lookup.candidates.map((candidate) => ({ item, candidate })));

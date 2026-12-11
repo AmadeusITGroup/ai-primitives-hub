@@ -64,6 +64,19 @@ export interface TargetWriteSnapshot {
 }
 
 /**
+ * A manifest item left out because an earlier item of the bundle takes the
+ * same destination, so installing both would keep only one file.
+ */
+export interface TargetWriteCollision {
+  /** Bundle-relative `file` of the item left out. */
+  file: string;
+  /** Bundle-relative `file` of the earlier item that takes the destination. */
+  withFile: string;
+  /** Destination both would be written to, relative to the target's base folder, with `/`. */
+  destination: string;
+}
+
+/**
  * Side-effect-free assessment of a target write.
  *
  * Paths in both arrays are bundle-relative. A writer may omit this optional
@@ -75,10 +88,17 @@ export interface TargetWritePlan {
   writable: string[];
   /** Bundle-relative files the writer cannot place. */
   skipped: string[];
+  /**
+   * Absolute paths the writable files would be written to. Optional: a
+   * writer that does not compute them before writing leaves it out.
+   */
+  destinations?: string[];
   /** Existing destinations that violate the install ownership policy. */
   conflicts?: InstallDestinationConflict[];
   /** Conflicting destinations the write replaces because the policy sets `force`. */
   overwritten?: InstallDestinationConflict[];
+  /** Items left out because an earlier item takes their destination; each is in `skipped` too. */
+  collisions?: TargetWriteCollision[];
 }
 
 /**

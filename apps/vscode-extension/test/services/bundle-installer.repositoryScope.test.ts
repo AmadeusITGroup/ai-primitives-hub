@@ -523,4 +523,167 @@ mcpServers:
       assert.deepStrictEqual(writtenServerNames(), ['ai-primitives-hub:mirror-org:mirror:sample-mcp:gateway']);
     });
   });
+
+  suite('files in the way (#764, #765)', () => {
+    const promptBundle: Bundle = { ...testBundle, id: 'test-owner-test-repo-sample-prompts-1.0.0', version: '1.0.0' };
+    const options: InstallOptions = { scope: 'repository', commitMode: 'commit' };
+    const prompt = (): string => path.join(tempDir, '.github', 'prompts', 'hello.prompt.md');
+    const bundleZip = (): Buffer => {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zip = new AdmZip();
+      zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: 1.0.0
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+  - id: hello
+    name: Hello
+    file: prompts/hello.prompt.md
+    type: prompt
+`));
+      zip.addFile('prompts/hello.prompt.md', Buffer.from('# From bundle\n'));
+      return zip.toBuffer();
+    };
+    const recordedEntry = (): { files: { path: string }[]; declined?: { path: string }[] } => {
+      const record = JSON.parse(fs.readFileSync(path.join(tempDir, 'ai-primitives-hub.lock.json'), 'utf8')) as {
+        bundles: Record<string, { tools: Record<string, { files: { path: string }[]; declined?: { path: string }[] }> }>;
+      };
+      return Object.values(record.bundles)[0].tools.vscode;
+    };
+
+    setup(() => {
+      fs.mkdirSync(path.dirname(prompt()), { recursive: true });
+      fs.writeFileSync(prompt(), '# Mine\n');
+    });
+
+    test('asks, and keeps the file when the user keeps it, recording the choice', async () => {
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.ok(ask.calledOnce, 'the user is asked once');
+      assert.ok(String(ask.firstCall.args[0]).includes('already in place'));
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.deepStrictEqual(recordedEntry().declined, [{ path: '.github/prompts/hello.prompt.md' }]);
+      assert.deepStrictEqual(recordedEntry().files, []);
+    });
+
+    test('replaces the file when the user replaces it', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# From bundle\n');
+      assert.deepStrictEqual(recordedEntry().files.map((file) => file.path), ['.github/prompts/hello.prompt.md']);
+      assert.strictEqual(recordedEntry().declined, undefined);
+    });
+
+    test('Merge… keeps the file, records the choice, and opens it next to the bundle\'s version (#761)', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Merge…' as any);
+      const execute = sandbox.stub(vscode.commands, 'executeCommand').resolves(undefined);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.deepStrictEqual(recordedEntry().declined, [{ path: '.github/prompts/hello.prompt.md' }]);
+      const diff = execute.getCalls().find((call) => call.args[0] === 'vscode.diff');
+      assert.ok(diff, 'a diff is opened');
+      const [, left, right, title] = diff.args as [string, vscode.Uri, vscode.Uri, string];
+      assert.strictEqual(fs.readFileSync(left.fsPath, 'utf8'), '# From bundle\n', 'the bundle\'s version on the left');
+      assert.strictEqual(path.resolve(right.fsPath), path.resolve(prompt()), 'the user\'s file on the right');
+      assert.ok(title.includes('hello.prompt.md'));
+    });
+
+    test('writes nothing when the user cancels', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
+
+      await assert.rejects(installer.installFromBuffer(promptBundle, bundleZip(), options, 'github'), /Installation cancelled/);
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.strictEqual(fs.existsSync(path.join(tempDir, 'ai-primitives-hub.lock.json')), false);
+    });
+
+    test('writes no MCP server when the user cancels', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zip = new AdmZip();
+      zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: 1.0.0
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+  - id: hello
+    name: Hello
+    file: prompts/hello.prompt.md
+    type: prompt
+mcpServers:
+  gateway:
+    type: http
+    url: https://example.invalid/mcp
+`));
+      zip.addFile('prompts/hello.prompt.md', Buffer.from('# From bundle\n'));
+
+      await assert.rejects(installer.installFromBuffer(promptBundle, zip.toBuffer(), options, 'github'), /Installation cancelled/);
+
+      assert.strictEqual(fs.existsSync(path.join(tempDir, '.vscode', 'mcp.json')), false, 'no MCP configuration is written');
+    });
+
+    test('keeps the installed MCP servers when the user cancels an update', async () => {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zipOf = (version: string, extra: string[]): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: ${version}
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+${['hello', ...extra].map((id) => `  - id: ${id}\n    name: ${id}\n    file: prompts/${id}.prompt.md\n    type: prompt`).join('\n')}
+mcpServers:
+  gateway:
+    type: http
+    url: https://example.invalid/mcp
+`));
+        for (const id of ['hello', ...extra]) {
+          zip.addFile(`prompts/${id}.prompt.md`, Buffer.from(`# ${id} from bundle\n`));
+        }
+        return zip.toBuffer();
+      };
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
+      const installed = await installer.installFromBuffer(promptBundle, zipOf('1.0.0', []), options, 'github');
+      const mcpConfig = path.join(tempDir, '.vscode', 'mcp.json');
+      const before = fs.readFileSync(mcpConfig, 'utf8');
+      // As an install from before the install record left them: listed in the tracking file.
+      const managedServers = Object.fromEntries(Object.keys((JSON.parse(before) as { servers: Record<string, unknown> }).servers)
+        .map((name) => [name, { bundleId: installed.bundleId, bundleVersion: '1.0.0', originalName: 'gateway', installedAt: '', scope: 'workspace' }]));
+      fs.writeFileSync(path.join(tempDir, '.vscode', 'prompt-registry-mcp-tracking.json'), JSON.stringify({ managedServers, lastUpdated: '', version: '1.0.0' }));
+      fs.writeFileSync(path.join(tempDir, '.github', 'prompts', 'other.prompt.md'), '# Mine\n');
+      ask.resolves(undefined);
+
+      await assert.rejects(
+        installer.update(installed, { ...promptBundle, id: 'test-owner-test-repo-sample-prompts-2.0.0', version: '2.0.0' }, zipOf('2.0.0', ['other']), 'github'),
+        /Installation cancelled/
+      );
+
+      assert.strictEqual(fs.readFileSync(mcpConfig, 'utf8'), before, 'the MCP configuration is unchanged');
+    });
+
+    test('does not ask again for a file the bundle declined earlier', async () => {
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.ok(ask.calledOnce, 'the second install does not ask');
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+    });
+  });
 });

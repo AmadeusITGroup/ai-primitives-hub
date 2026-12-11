@@ -131,9 +131,11 @@ function estimateSkillSize(fileCount: number): string {
 
 /**
  * Stable hash over sorted (path, sha) pairs, so re-ordering the tree/directory listing never changes the result.
- * @param files - Files to hash, each with a path and a content-identifying sha.
+ * The skills resolver versions a skill with it too, so the CLI and the extension record the same version.
+ * @param files - Files to hash, each with a repository path and its git blob sha.
+ * @returns Hex digest.
  */
-function calculateContentHash(files: { path: string; sha?: string }[]): string {
+export function skillContentHash(files: { path: string; sha?: string }[]): string {
   const hash = crypto.createHash('sha256');
   for (const file of files.toSorted((a, b) => a.path.localeCompare(b.path))) {
     hash.update(file.path);
@@ -205,7 +207,7 @@ export class SkillsAdapter extends BaseSourceAdapter {
         license: frontmatter.license,
         path: skillPath,
         files: entries.map((entry) => getRelativeSkillPath(entry.path, skillPath)),
-        contentHash: calculateContentHash(entries)
+        contentHash: skillContentHash(entries)
       };
     } catch {
       return undefined;
@@ -250,7 +252,7 @@ export class SkillsAdapter extends BaseSourceAdapter {
       return {
         skillId,
         entries,
-        contentHash: calculateContentHash(entries)
+        contentHash: skillContentHash(entries)
       };
     });
   }
@@ -338,7 +340,7 @@ export class SkillsAdapter extends BaseSourceAdapter {
         license: frontmatter.license,
         path: skillPath,
         files: allFiles.map((item) => getRelativeSkillPath(item.path, skillPath)),
-        contentHash: calculateContentHash(allFiles)
+        contentHash: skillContentHash(allFiles)
       };
     } catch {
       return undefined;

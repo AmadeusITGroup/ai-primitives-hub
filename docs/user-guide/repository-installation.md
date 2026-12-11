@@ -125,6 +125,8 @@ Each bundle has one entry per tool (`vscode`, `kiro`, …), so installing it for
 }
 ```
 
+An entry may also list `declined` files: files the bundle ships that you chose to keep as they are, each with `heldBy` when another bundle installed it (see [Files in the way of an install in VS Code](#files-in-the-way-of-an-install-in-vs-code)).
+
 The extension changes only the entries of the editor it runs in; other tools' entries are read-only, with the CLI command to change them.
 
 **Commit `ai-primitives-hub.lock.json`**, not `ai-primitives-hub.local.lock.json`.
@@ -208,6 +210,14 @@ If multiple team members install bundles simultaneously, merge `ai-primitives-hu
 ### Files in the way of a command-line install
 
 `ai-primitives-hub install`, `profile install` and `profile activate` refuse to install a bundle when a file they would write already exists and the record does not list it, another bundle's record entry lists it, or it was edited after install. That bundle writes nothing. `install` stops with `BUNDLE.DESTINATION_CONFLICT`. The profile commands list the bundle and target under `Failures:` and exit 1, keeping what installed elsewhere. Only when a `required: true` bundle installs on no target do they fail with `HUB.REQUIRED_BUNDLE_MISSING` and remove the bundles the run added (see [Bundle Install](../reference/commands.md#bundle-install-cli)). Re-run the command with `--force` to replace those files, after saving any local edits. A file another bundle installed then belongs to the bundle you install, so uninstalling the other bundle later keeps it. The command prints one warning per replaced file.
+
+### Files in the way of an install in VS Code
+
+When a bundle you install or update in VS Code would write a file that is already there, and that file was not installed by this bundle (you wrote it, or another bundle installed it), the extension asks before writing anything. The dialog lists each file and why it is in the way. Choose **Replace All**, **Keep Existing**, **Merge…**, or **Choose…** to pick the files to replace; **Cancel** installs nothing. **Merge…** keeps your files, as **Keep Existing** does, and after the install opens each one next to the bundle's version, so you can copy what you want into yours; what you save is what stays. There is no common earlier version to compare against, so the view shows the two files side by side.
+
+Your answer is remembered in the install record: a file you keep is listed as declined for that bundle, so later installs and updates of the bundle leave it alone without asking, from VS Code and from the command line. To take the bundle's version later, run `ai-primitives-hub install <bundle> --force`. A file you replace that another bundle installed now belongs to the bundle you installed; if you uninstall that bundle later, the command line says which bundle also ships the file, so you can install it again.
+
+Files of the same bundle that you edited after installing it are covered by the [local modifications warning](#local-modifications-warning) of an update.
 
 ### Bundles listed as needing a reinstall
 

@@ -103,6 +103,32 @@ export interface RecordedMcpServer {
   [key: string]: unknown;
 }
 
+/**
+ * A file a bundle ships but does not install, because the user chose to keep
+ * the file in place: their own, or another bundle's. Install, update and
+ * replay leave it alone until the user replaces it (`--force`).
+ */
+export interface DeclinedFile {
+  /** Path relative to the entry's root, as in `files`. */
+  path: string;
+  /** Bundle whose file is in place; absent for a file no bundle installed. */
+  heldBy?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * A bundle item the user chose to leave out because the tool cannot hold it
+ * (`--skip-unsupported`). Replay and update leave out the same items without
+ * the flag, and fail on an item the tool cannot hold that is not listed.
+ */
+export interface SkippedItem {
+  /** Bundle-relative path of the item, as the install reported it. */
+  path: string;
+  /** Why it was left out, such as `BUNDLE.UNSUPPORTED_CONTENT`. */
+  code: string;
+  [key: string]: unknown;
+}
+
 /** What one tool has installed for one bundle. */
 export interface ToolEntry {
   version: string;
@@ -119,6 +145,10 @@ export interface ToolEntry {
   needsReinstall?: true;
   /** Files this entry owns, sorted by `path`. */
   files: RecordedFile[];
+  /** Files the bundle ships that the user chose not to install, keeping the file in place; sorted by `path`. */
+  declined?: DeclinedFile[];
+  /** Bundle items the user chose to leave out, because the tool cannot hold them; sorted by `path`. */
+  skipped?: SkippedItem[];
   plugins?: RecordedPlugin[];
   mcpServers?: RecordedMcpServer[];
   [key: string]: unknown;

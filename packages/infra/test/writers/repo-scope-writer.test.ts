@@ -168,6 +168,29 @@ prompts:
     expect(await fs.readFile(targetPath)).toBe('# Existing prompt\n');
   });
 
+  it.each(['skill', 'skills'])('keeps a %s item whose id leaves the skills folder out of preflight and write', async (type) => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const files = new Map<string, Uint8Array>([
+      ['deployment-manifest.yml', new TextEncoder().encode(`id: escape
+version: 1.0.0
+name: Escape
+prompts:
+  - id: ../../outside
+    file: skills/x/SKILL.md
+    type: ${type}`)],
+      ['skills/x/SKILL.md', new TextEncoder().encode('# Skill\n')]
+    ]);
+
+    const plan = await writer.preflight(files);
+    const result = await writer.write(files);
+
+    expect(plan.writable).toEqual([]);
+    expect(result.written).toEqual([]);
+    expect(result.skipped).toEqual(['skills/x/SKILL.md']);
+    expect(await fs.exists(path.join(WORKSPACE_ROOT, 'outside', 'SKILL.md'))).toBe(false);
+  });
+
   it('writes canonical collection items to the repository target', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
@@ -540,6 +563,31 @@ prompts:
     expect(await fs.exists(promptFile)).toBe(false);
   });
 
+  it('does not remove a folder outside skills/ for a skill id that leaves it', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const outside = path.join(WORKSPACE_ROOT, 'outside', 'keep.md');
+    fs.seed(outside, '# Keep');
+
+    await writer.remove('escape', { formatVersion: 1, items: [{ id: '../../outside', path: 'skills/x/SKILL.md', kind: 'skill' }] });
+
+    expect(await fs.exists(outside)).toBe(true);
+  });
+
+  it('removes the directory of a skill declared with a kind alias such as skills (#774)', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const skillDir = path.join(WORKSPACE_ROOT, '.github', 'skills', 'baz');
+    fs.seed(path.join(skillDir, 'SKILL.md'), '# Skill');
+
+    await writer.remove('governed-bundle', {
+      formatVersion: 1,
+      items: [{ id: 'baz', path: 'skills/baz/SKILL.md', kind: 'skills' }]
+    });
+
+    expect(await fs.exists(skillDir)).toBe(false);
+  });
+
   it('removes skill directories', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
@@ -603,7 +651,11 @@ prompts:
     const plan = await writer.preflight(files);
     const result = await writer.write(files);
 
-    expect(plan).toEqual({ writable: ['skills/team-a/checks/SKILL.md'], skipped: ['skills/team-b/checks/SKILL.md'] });
+    expect(plan).toEqual({
+      writable: ['skills/team-a/checks/SKILL.md'],
+      skipped: ['skills/team-b/checks/SKILL.md'],
+      destinations: [path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md')]
+    });
     expect(result.skipped).toEqual(['skills/team-b/checks/SKILL.md']);
     expect(result.installedPaths).toEqual({ 'skills/team-a/checks/SKILL.md': 'skills/checks/SKILL.md' });
     expect(await fs.readFile(path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md'))).toBe('# A');
@@ -627,7 +679,11 @@ prompts:
     const plan = await writer.preflight(files);
     const result = await writer.write(files);
 
-    expect(plan).toEqual({ writable: ['skills/team-b/checks/SKILL.md'], skipped: ['skills/team-a/checks/SKILL.md'] });
+    expect(plan).toEqual({
+      writable: ['skills/team-b/checks/SKILL.md'],
+      skipped: ['skills/team-a/checks/SKILL.md'],
+      destinations: [path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md')]
+    });
     expect(result.installedPaths).toEqual({ 'skills/team-b/checks/SKILL.md': 'skills/checks/SKILL.md' });
   });
 
