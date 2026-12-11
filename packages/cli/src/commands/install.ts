@@ -29,6 +29,7 @@ import {
   type LockfileBundleEntry,
   type LockfileSourceEntry,
   type MigrationReport,
+  nothingPlacedWarning,
   planBundleWrite,
   planRecordEntries,
   readLockfile,
@@ -1332,12 +1333,16 @@ async function performLocalInstall(
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
     }, rollbackWritten);
+    const nothingPlaced = nothingPlacedWarning(manifest, effectiveTarget.name, { written: result.written, skipped, declined }, mcp.servers !== undefined);
+    if (nothingPlaced !== undefined) {
+      warnings.push(nothingPlaced);
+    }
 
     formatOutput({
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined && nothingPlaced === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: manifest.id, version: manifest.version },
@@ -1925,6 +1930,12 @@ async function performRemoteInstall(
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
     }, rollbackWritten);
+    const nothingPlaced = nothingPlacedWarning(
+      { id: lockKey, version: manifest.version }, effectiveTarget.name, { written: result.written, skipped, declined }, mcp.servers !== undefined
+    );
+    if (nothingPlaced !== undefined) {
+      warnings.push(nothingPlaced);
+    }
 
     if (opts.onInstalled !== undefined) {
       opts.onInstalled({ version: manifest.version, warnings, ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }) });
@@ -1934,7 +1945,7 @@ async function performRemoteInstall(
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined && nothingPlaced === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: lockKey, version: manifest.version },

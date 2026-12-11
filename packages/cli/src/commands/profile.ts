@@ -41,6 +41,7 @@ import {
   type LockfileSourceEntry,
   mergeRollbackSnapshots,
   type MigrationReport,
+  nothingPlacedWarning,
   type ProfileLifecycleDeps,
   readLockfile,
   type RecordHubInput,
@@ -759,6 +760,8 @@ export interface ProfileActivationResult {
   migrations: MigrationReport[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   warnings: string[];
 }
 
@@ -838,6 +841,7 @@ export async function runProfileActivation(
     written: sync.report.written,
     failures: sync.report.failures,
     skipped: sync.report.skipped,
+    nothingPlaced: sync.report.nothingPlaced,
     records: [...prior.flatMap((removed) => removed.records), ...sync.report.records],
     migrations: [...prior.flatMap((removed) => removed.migrations), ...sync.report.migrations],
     warnings: [
@@ -1067,6 +1071,8 @@ interface TargetProfileSyncReport {
   failures: ProfileBundleFailure[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
@@ -1097,7 +1103,7 @@ function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
   const report: TargetProfileSyncReport = {
-    written: {}, rollbackSnapshots: [], failures: [], skipped: [], records: [], migrations: [], warnings: [], released: []
+    written: {}, rollbackSnapshots: [], failures: [], skipped: [], nothingPlaced: [], records: [], migrations: [], warnings: [], released: []
   };
   return {
     report,
@@ -1242,6 +1248,13 @@ async function installProfileBundles(
       const skipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       report.skipped.push(...skipped);
       report.warnings.push(...skippedWarnings(skipped));
+      const nothingPlaced = nothingPlacedWarning(
+        { id: bundleRef.id, version: outcome.entry.version }, target.name, outcome, outcome.mcp.servers !== undefined
+      );
+      if (nothingPlaced !== undefined) {
+        report.nothingPlaced.push(nothingPlaced);
+        report.warnings.push(nothingPlaced);
+      }
       report.rollbackSnapshots = mergeRollbackSnapshots(
         report.rollbackSnapshots,
         outcome.rollbackSnapshots
@@ -1416,10 +1429,10 @@ export class ProfileActivateCommand extends BaseProfileCommand {
       }
       throw err;
     }
-    const { state, written, failures, skipped, records, migrations } = activation;
+    const { state, written, failures, skipped, nothingPlaced, records, migrations } = activation;
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...activation.warnings];
 
-    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 && nothingPlaced.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.activate', output: fmt, status,
       data: {
@@ -1454,6 +1467,8 @@ interface ProfileInstallRunResult {
   migrations: MigrationReport[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   warnings: string[];
 }
 
@@ -1529,6 +1544,7 @@ async function runProfileInstall(
   const migrations: MigrationReport[] = [];
   const warnings: string[] = [];
   const skipped: ProfileSkippedContent[] = [];
+  const nothingPlaced: string[] = [];
   const sourceAwareDependencyCache = isGitHubAppAuthEnabled(ctx.env)
     ? createSourceAwareInstallDependencyCache(built.http, ctx)
     : undefined;
@@ -1763,6 +1779,13 @@ async function runProfileInstall(
       const bundleSkipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       skipped.push(...bundleSkipped);
       warnings.push(...skippedWarnings(bundleSkipped));
+      const bundleNothingPlaced = nothingPlacedWarning(
+        { id: bundleRef.id, version: outcome.entry.version }, target.name, outcome, outcome.mcp.servers !== undefined
+      );
+      if (bundleNothingPlaced !== undefined) {
+        nothingPlaced.push(bundleNothingPlaced);
+        warnings.push(bundleNothingPlaced);
+      }
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
       let status: InstallStatus = 'new';
       if (before !== undefined) {
@@ -1851,7 +1874,7 @@ async function runProfileInstall(
     },
     removeBundles: removeAdded
   }, profile.bundles);
-  return { result, failures, records, migrations, skipped, warnings };
+  return { result, failures, records, migrations, skipped, nothingPlaced, warnings };
 }
 
 /**
@@ -1936,7 +1959,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
           context: { hubId, profileId: profile.id }
         }));
     }
-    const { result, failures, skipped, records, migrations } = run;
+    const { result, failures, skipped, nothingPlaced, records, migrations } = run;
     if (!result.success) {
       return failWith(ctx, fmt, 'profile', requiredBundleMissingError(
         'install', hubId, profile.id, result.missingRequiredBundles ?? [], failures,
@@ -1948,7 +1971,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
     }
 
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...run.warnings];
-    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 && nothingPlaced.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.install', output: fmt, status,
       data: {
