@@ -37,8 +37,10 @@ that the extension did not share.
   uninstalling the new owner can say that the earlier owner ships it too.
 - An entry may list `skipped` items (`path`, `code`): bundle items the user
   chose to leave out because the tool cannot hold them (`--skip-unsupported`).
-  Replay and update leave out the same items without the flag, and fail on any
-  other item the tool cannot hold, so the user decides again.
+  Replay and update leave out the same items without the flag while the tool
+  still cannot hold them (one it can hold now is installed, and drops off the
+  list), and fail on any other item the tool cannot hold, so the user decides
+  again.
 
 ## Consequences
 
