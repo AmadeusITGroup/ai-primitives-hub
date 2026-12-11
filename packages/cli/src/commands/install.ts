@@ -38,6 +38,7 @@ import {
   resolveInstallSource,
   resolveUserConfigPaths,
   type SkippedBundleContent,
+  TargetWriteCollisionError,
   TargetWriteConflictError,
   type TargetWriter,
   TargetWriteRejectedError,
@@ -432,6 +433,7 @@ const renderWouldReplace = (overwritten: ReturnType<typeof overwrittenOutput> | 
  * @param manifest Validated manifest.
  * @param bundleId Id the install would record.
  * @returns The files the install would write, the content it would skip, and the files `--force` would replace.
+ * @throws {TargetWriteCollisionError} Two items would be one file and `--skip-unsupported` is not set.
  * @throws {TargetWriteConflictError} A file is in the way and `--force` is not set.
  * @throws {TargetWriteRejectedError} The target cannot hold some content and `--skip-unsupported` is not set, or none of it.
  */
@@ -451,6 +453,10 @@ async function planDryRunInstall(
   const writer = createWriterFactory(ctx, opts)(target);
   const skipUnsupported = opts.skipUnsupported === true;
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported, conflictPolicy });
+  // In the order the install checks them: two items on one file, then files in the way.
+  if (!skipUnsupported && plan.collisions.length > 0) {
+    throw new TargetWriteCollisionError(plan.collisions);
+  }
   if (plan.conflicts.length > 0) {
     throw new TargetWriteConflictError(plan.conflicts);
   }
@@ -478,10 +484,14 @@ const skippedWarnings = (skipped: readonly SkippedBundleContent[]): string[] | u
  * Hint for a failed install: how to get past a destination conflict, otherwise the given hint.
  * @param code - The error code.
  * @param otherwise - Hint for any other failure.
+ * @param cause
  */
-const installFailureHint = (code: string, otherwise: string): string => (code === 'BUNDLE.DESTINATION_CONFLICT'
-  ? DESTINATION_CONFLICT_HINT
-  : otherwise);
+const installFailureHint = (code: string, otherwise: string, cause?: unknown): string => {
+  if (cause instanceof TargetWriteCollisionError) {
+    return cause.hint;
+  }
+  return code === 'BUNDLE.DESTINATION_CONFLICT' ? DESTINATION_CONFLICT_HINT : otherwise;
+};
 
 /** A bundle a lockfile replay did not install, why, and what to do. */
 interface LockfileReplayFailure {
@@ -1372,7 +1382,7 @@ async function performLocalInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.'),
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.', cause),
       context: { from: opts.from },
       cause: cause instanceof Error ? cause : undefined
     });
@@ -1977,7 +1987,7 @@ async function performRemoteInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.'),
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.', cause),
       context: {
         mode: 'imperative-remote',
         bundle: opts.bundle,
