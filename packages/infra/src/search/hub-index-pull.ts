@@ -17,6 +17,9 @@ import {
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import {
+  setTimeout as delay,
+} from 'node:timers/promises';
 import type {
   ProcessExecutor,
 } from '@ai-primitives-hub/core';
@@ -166,7 +169,8 @@ export function validateHubIndexManifest(manifest: unknown): asserts manifest is
     problems.push(`unknown search profile ${String(m?.searchProfileId)}`);
   }
   const file = m?.file;
-  if (!file || typeof file.name !== 'string' || !/^[\w.-]+$/u.test(file.name) || file.name === MANIFEST_FILE) {
+  if (!file || typeof file.name !== 'string' || !/^[\w.-]+$/u.test(file.name)
+    || ['.', '..', MANIFEST_FILE].includes(file.name)) {
     problems.push('file name is not a plain file name');
   }
   if (!Number.isInteger(file?.size) || (file?.size ?? 0) <= 0 || (file?.size ?? 0) > MAX_INDEX_BYTES) {
@@ -312,6 +316,31 @@ async function writeAtomic(file: string, content: Buffer | string): Promise<void
   }
 }
 
+async function withPublicationLock<T>(statePath: string, update: () => Promise<T>): Promise<T> {
+  const lock = `${statePath}.lock`;
+  await fs.mkdir(path.dirname(lock), { recursive: true });
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      await fs.mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Index publication lock is busy: ${lock}. If no pull or unpin is running, remove the empty lock directory and retry.`);
+      }
+      await delay(25);
+    }
+  }
+  try {
+    return await update();
+  } finally {
+    await fs.rmdir(lock);
+  }
+}
+
 async function verifyAttestation(bytes: Buffer, repo: string, opts: HubIndexPullOptions): Promise<void> {
   if (!opts.processExecutor) {
     throw new HubIndexPullError('ATTESTATION_FAILED', 'Attestation verification needs a process executor to run gh');
@@ -411,52 +440,60 @@ export async function pullHubIndex(opts: HubIndexPullOptions): Promise<HubIndexP
   const pin = opts.pin ?? true;
   const { store } = opts;
   const profileId = manifest.searchProfileId;
-  const target = store.getIndexPath({ hubId, sourceRevision: manifest.sourceRevision, searchProfileId: profileId });
-  const state = await store.readPublishedState(hubId);
-  const installed = state.profiles[profileId];
-  const now = (opts.now ?? (() => new Date()))();
-  const record = async (entry: PublishedIndexEntry): Promise<void> => {
-    state.profiles = { ...state.profiles, [profileId]: entry };
-    await writeAtomic(store.getPublishedStatePath(hubId), `${JSON.stringify(state, null, 2)}\n`);
+  const statePath = store.getPublishedStatePath(hubId);
+  const target = store.getPublishedIndexPath(hubId, profileId, manifest.file.sha256);
+  const sameArtifact = (entry: PublishedIndexEntry | undefined): boolean =>
+    entry?.fileSha256 === manifest.file.sha256 && entry.sourceRevision === manifest.sourceRevision;
+  const checkRollback = (entry: PublishedIndexEntry | undefined): void => {
+    if (entry && !sameArtifact(entry)
+      && (entry.fileSha256 !== undefined || entry.indexDigest !== manifest.indexDigest)
+      && Date.parse(manifest.generation) <= Date.parse(entry.generation) && opts.allowRollback !== true) {
+      throw new HubIndexPullError(
+        'ROLLBACK_REFUSED',
+        `Refusing to replace generation ${entry.generation} with older or equal ${manifest.generation}; pass --allow-rollback to accept it`
+      );
+    }
   };
-
-  if (installed?.indexDigest === manifest.indexDigest && installed.sourceRevision === manifest.sourceRevision) {
-    try {
-      const cached = await fs.readFile(target);
-      checkIndex(cached, manifest, opts.localModel);
-      if (installed.pinned !== pin) {
-        await record({ ...installed, pinned: pin });
-      }
-      return { status: 'up-to-date', hubId, path: target, manifest, from: location.label, attestationVerified, pinned: pin, warnings };
-    } catch (error) {
-      if (!(error instanceof HubIndexPullError && error.code === 'INTEGRITY_FAILED')
-        && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
+  const previous = (await store.readPublishedState(hubId)).profiles[profileId];
+  checkRollback(previous);
+  let cached = false;
+  try {
+    checkIndex(await fs.readFile(target), manifest, opts.localModel);
+    cached = true;
+  } catch (error) {
+    if (!(error instanceof HubIndexPullError && error.code === 'INTEGRITY_FAILED')
+      && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
     }
   }
-  if (installed && installed.indexDigest !== manifest.indexDigest
-    && Date.parse(manifest.generation) <= Date.parse(installed.generation) && opts.allowRollback !== true) {
-    throw new HubIndexPullError(
-      'ROLLBACK_REFUSED',
-      `Refusing to replace generation ${installed.generation} with older or equal ${manifest.generation}; pass --allow-rollback to accept it`
-    );
+
+  if (!cached) {
+    const bytes = await location.read(manifest.file.name, manifest.file.size);
+    checkIndex(bytes, manifest, opts.localModel);
+    await writeAtomic(target, bytes);
   }
-
-  const bytes = await location.read(manifest.file.name, MAX_INDEX_BYTES);
-  checkIndex(bytes, manifest, opts.localModel);
-
-  await writeAtomic(target, bytes);
-  await writeAtomic(path.join(path.dirname(target), MANIFEST_FILE), manifestBytes);
-  await record({
-    indexDigest: manifest.indexDigest,
-    generation: manifest.generation,
-    sourceRevision: manifest.sourceRevision,
-    pinned: pin,
-    installedAt: now.toISOString(),
-    from: location.label
+  const status = await withPublicationLock(statePath, async () => {
+    const state = await store.readPublishedState(hubId);
+    const installed = state.profiles[profileId];
+    checkRollback(installed);
+    const unchanged = cached && installed !== undefined && sameArtifact(installed);
+    if (!unchanged || installed.pinned !== pin || Date.parse(manifest.generation) > Date.parse(installed.generation)) {
+      const keepGeneration = installed !== undefined && sameArtifact(installed)
+        && Date.parse(installed.generation) > Date.parse(manifest.generation);
+      state.profiles[profileId] = {
+        indexDigest: manifest.indexDigest,
+        fileSha256: manifest.file.sha256,
+        generation: keepGeneration ? installed.generation : manifest.generation,
+        sourceRevision: manifest.sourceRevision,
+        pinned: pin,
+        installedAt: (opts.now ?? (() => new Date()))().toISOString(),
+        from: location.label
+      };
+      await writeAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
+    }
+    return unchanged ? 'up-to-date' : 'installed';
   });
-  return { status: 'installed', hubId, path: target, manifest, from: location.label, attestationVerified, pinned: pin, warnings };
+  return { status, hubId, path: target, manifest, from: location.label, attestationVerified, pinned: pin, warnings };
 }
 
 /**
@@ -471,16 +508,19 @@ export async function unpinHubIndex(
   hubId: string,
   profileIds?: readonly string[]
 ): Promise<string[]> {
-  const state = await store.readPublishedState(hubId);
-  const unpinned: string[] = [];
-  for (const [profileId, entry] of Object.entries(state.profiles)) {
-    if (entry.pinned && (!profileIds || profileIds.includes(profileId))) {
-      state.profiles[profileId] = { ...entry, pinned: false };
-      unpinned.push(profileId);
+  const statePath = store.getPublishedStatePath(hubId);
+  return withPublicationLock(statePath, async () => {
+    const state = await store.readPublishedState(hubId);
+    const unpinned: string[] = [];
+    for (const [profileId, entry] of Object.entries(state.profiles)) {
+      if (entry.pinned && (!profileIds || profileIds.includes(profileId))) {
+        state.profiles[profileId] = { ...entry, pinned: false };
+        unpinned.push(profileId);
+      }
     }
-  }
-  if (unpinned.length > 0) {
-    await writeAtomic(store.getPublishedStatePath(hubId), `${JSON.stringify(state, null, 2)}\n`);
-  }
-  return unpinned;
+    if (unpinned.length > 0) {
+      await writeAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
+    }
+    return unpinned;
+  });
 }

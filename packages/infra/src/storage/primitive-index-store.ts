@@ -2,8 +2,12 @@
  * AppStorage-backed primitive-index location resolver.
  * @module storage/primitive-index-store
  */
-import type {
-  Dirent,
+import {
+  createHash,
+} from 'node:crypto';
+import {
+  createReadStream,
+  type Dirent,
 } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -24,6 +28,8 @@ export interface PublishedIndexEntry {
   generation: string;
   /** Revision directory the index was installed under. */
   sourceRevision: string;
+  /** Artifact checksum; older entries must be pulled again before they can be used. */
+  fileSha256?: string;
   /** When true, `findLatestIndexPath` returns this index before any locally harvested one. */
   pinned: boolean;
   installedAt: string;
@@ -88,6 +94,12 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
     return path.join(this.cacheRoot, 'indexes', safeSegment(hubId), PUBLISHED_STATE_FILENAME);
   }
 
+  /** Published bytes live outside the locally harvested revision namespace. */
+  public getPublishedIndexPath(hubId: string, searchProfileId: string, sha256: string): string {
+    return path.join(path.dirname(this.getPublishedStatePath(hubId)), '.published',
+      safeSegment(searchProfileId), safeSegment(sha256), INDEX_FILENAME);
+  }
+
   /**
    * Read the publication state of a hub; an absent file is an empty state.
    * @param hubId Stable (canonical) hub identity.
@@ -116,6 +128,7 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
       if (typeof entry.indexDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(entry.indexDigest)
         || typeof entry.generation !== 'string' || Number.isNaN(Date.parse(entry.generation))
         || typeof entry.sourceRevision !== 'string' || entry.sourceRevision.length === 0
+        || (entry.fileSha256 !== undefined && (typeof entry.fileSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(entry.fileSha256)))
         || typeof entry.pinned !== 'boolean'
         || typeof entry.installedAt !== 'string' || typeof entry.from !== 'string') {
         throw new Error(`Invalid published index state for hub ${hubId}`);
@@ -131,15 +144,25 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
    */
   public async findPinnedIndexPath(hubId: string, searchProfileId: string): Promise<string | undefined> {
     const entry = (await this.readPublishedState(hubId)).profiles[searchProfileId];
-    if (!entry?.pinned || typeof entry.sourceRevision !== 'string') {
+    return entry?.pinned ? this.resolvePublishedIndex(hubId, searchProfileId, entry) : undefined;
+  }
+
+  private async resolvePublishedIndex(hubId: string, searchProfileId: string, entry: PublishedIndexEntry): Promise<string | undefined> {
+    if (!entry.fileSha256) {
       return undefined;
     }
-    const file = this.getIndexPath({ hubId, sourceRevision: entry.sourceRevision, searchProfileId });
+    const file = this.getPublishedIndexPath(hubId, searchProfileId, entry.fileSha256);
     try {
-      await fs.access(file);
-      return file;
-    } catch {
-      return undefined;
+      const digest = createHash('sha256');
+      for await (const chunk of createReadStream(file)) {
+        digest.update(chunk);
+      }
+      return digest.digest('hex') === entry.fileSha256 ? file : undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return undefined;
+      }
+      throw error;
     }
   }
 
@@ -156,7 +179,9 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
     searchProfileId: string,
     sourceIds?: readonly string[]
   ): Promise<string | undefined> {
-    const pinned = await this.findPinnedIndexPath(hubId.trim().replace(/-\d{6}$/u, ''), searchProfileId);
+    const canonicalHub = hubId.trim().replace(/-\d{6}$/u, '');
+    const publication = (await this.readPublishedState(canonicalHub)).profiles[searchProfileId];
+    const pinned = publication?.pinned ? await this.resolvePublishedIndex(canonicalHub, searchProfileId, publication) : undefined;
     if (pinned !== undefined) {
       return pinned;
     }
@@ -179,6 +204,11 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
         continue;
       }
       for (const revision of revisions.filter((entry) => entry.isDirectory())) {
+        if (revision.name === '.published'
+          || (!publication?.fileSha256 && publication && hubNamespace === safeSegment(canonicalHub)
+            && revision.name === safeSegment(publication.sourceRevision))) {
+          continue;
+        }
         const file = path.join(profileRoot, revision.name, safeSegment(searchProfileId), INDEX_FILENAME);
         try {
           const raw = await fs.readFile(file, 'utf8');
@@ -205,12 +235,15 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
         }
       }
     }
-    return candidates
+    const local = candidates
       .toSorted((a, b) =>
         b.sourceOverlap - a.sourceOverlap
         || Number(b.hasSourceRevisions) - Number(a.hasSourceRevisions)
         || b.mtimeMs - a.mtimeMs
       )[0]?.file;
+    return local ?? (publication && !publication.pinned
+      ? this.resolvePublishedIndex(canonicalHub, searchProfileId, publication)
+      : undefined);
   }
 }
 

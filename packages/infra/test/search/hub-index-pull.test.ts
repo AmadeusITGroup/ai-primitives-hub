@@ -35,6 +35,7 @@ async function publish(dir: string, generation: string, title = 'Hello', model =
     vectorEncoding: 'i8-base64',
     hubId: 'Owner/hub',
     sourceRevision,
+    sourceRevisions: { s: sourceRevision },
     searchProfileId: 'ternlight-dual-v1',
     embeddingsMeta: { provider: 'ternlight', dim: 384, model, embeddingStrategy: 'dual' },
     primitives: [{
@@ -52,7 +53,7 @@ async function publish(dir: string, generation: string, title = 'Hello', model =
     hubId: 'Owner/hub',
     generation,
     indexDigest: digest,
-    sourceRevision,
+    sourceRevision: index.sourceRevision,
     searchProfileId: 'ternlight-dual-v1',
     embeddings: { provider: 'ternlight', dim: 384, model },
     totals: { primitives: 1, bundles: 1 },
@@ -108,15 +109,49 @@ describe('pullHubIndex', () => {
     await expect(pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL })).rejects.toThrow();
   });
 
-  it('prefers the pinned index over a newer harvested one until it is unpinned', async () => {
+  it('prefers an older harvested index after unpinning the publication', async () => {
     const { path: pinned } = await pullHubIndex({ from: (await publish(pub, '2026-01-01T00:00:00Z'), pub), hubId: 'hub', store, localModel: MODEL });
     const harvested = store.getIndexPath({ hubId: 'hub', sourceRevision: 'local', searchProfileId: 'ternlight-dual-v1' });
     await fs.mkdir(path.dirname(harvested), { recursive: true });
     await fs.writeFile(harvested, JSON.stringify({ primitives: [{ bundle: { sourceId: 's' } }], sourceRevisions: { s: 'x' } }));
+    await fs.utimes(harvested, new Date(0), new Date(0));
     expect(await store.findLatestIndexPath('hub', 'ternlight-dual-v1')).toBe(pinned);
 
     expect(await unpinHubIndex(store, 'hub')).toEqual(['ternlight-dual-v1']);
     expect(await store.findLatestIndexPath('hub', 'ternlight-dual-v1')).toBe(harvested);
+  });
+
+  it('preserves the previous bytes when a generation reuses its source revision', async () => {
+    const first = await publish(pub, '2026-01-01T00:00:00Z');
+    const installed = await pullHubIndex({ from: pub, store });
+    await publish(pub, '2026-02-01T00:00:00Z', 'New', MODEL, { sourceRevision: first.manifest.sourceRevision });
+    const next = await pullHubIndex({ from: pub, store });
+    expect(await fs.readFile(installed.path)).toEqual(first.bytes);
+    expect(await store.findPinnedIndexPath(next.hubId, next.manifest.searchProfileId)).toBe(next.path);
+    await fs.writeFile(next.path, 'corrupted');
+    expect(await store.findPinnedIndexPath(next.hubId, next.manifest.searchProfileId)).toBeUndefined();
+  });
+
+  it('rechecks the generation after a slow download', async () => {
+    const older = await publish(pub, '2026-01-01T00:00:00Z');
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fetchImpl: typeof fetch = async (url) => {
+      if (String(url).endsWith('/manifest.json')) {
+        return Response.json(older.manifest);
+      }
+      started.resolve();
+      await finish.promise;
+      return new Response(older.bytes);
+    };
+    const pending = pullHubIndex({ from: 'https://artifacts.example/index', fetchImpl, store });
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'ROLLBACK_REFUSED' });
+    await started.promise;
+    await publish(pub, '2026-02-01T00:00:00Z', 'New');
+    const newest = await pullHubIndex({ from: pub, store });
+    finish.resolve();
+    await rejected;
+    expect(await store.findPinnedIndexPath(newest.hubId, newest.manifest.searchProfileId)).toBe(newest.path);
   });
 
   it('refuses a tampered index and leaves nothing installed', async () => {
