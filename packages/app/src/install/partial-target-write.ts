@@ -13,6 +13,7 @@ import type {
   InstallDestinationConflict,
   InstallDestinationWritePolicy,
   Target,
+  TargetWriteCollision,
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
@@ -238,6 +239,8 @@ export interface BundleWritePlan {
   conflicts: InstallDestinationConflict[];
   /** Existing files the write would replace because the policy sets `force`. */
   overwritten: InstallDestinationConflict[];
+  /** Items on a destination another item takes: the install fails on them (`BUNDLE.MANIFEST_INVALID`); `skipUnsupported` skips them. */
+  collisions: TargetWriteCollision[];
 }
 
 /**
@@ -282,7 +285,8 @@ export async function planBundleWrite(
     ...(destinations === undefined || plans.length === 0 ? {} : { destinations }),
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),
-    overwritten: plans.flatMap((plan) => plan.overwritten ?? [])
+    overwritten: plans.flatMap((plan) => plan.overwritten ?? []),
+    collisions: plans.flatMap((plan) => plan.collisions ?? [])
   };
 }
 

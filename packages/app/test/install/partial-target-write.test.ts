@@ -436,3 +436,37 @@ describe('nothingPlacedWarning (#778)', () => {
     expect(nothingPlacedWarning(bundle, 'ws', outcome, hasMcpServers)).toBeUndefined();
   });
 });
+
+describe('two manifest items on one file (#779)', () => {
+  const files = (): Map<string, Uint8Array> => new Map([
+    ['deployment-manifest.yml', text('id: dup\n')],
+    ['instructions/first.md', text('# First')],
+    ['instructions/second.md', text('# Second')]
+  ]);
+  const manifest = (): ValidatedManifest => ({
+    id: 'dup',
+    version: '1.0.0',
+    name: 'Dup',
+    prompts: [
+      { id: 'rules', name: 'A', file: 'instructions/first.md', type: 'instructions' },
+      { id: 'rules.instructions', name: 'B', file: 'instructions/second.md', type: 'instructions' }
+    ]
+  });
+  const collision = 'items "instructions/first.md" and "instructions/second.md" would both be installed as steering/rules.instructions.md';
+
+  it('refuses the bundle as an invalid manifest naming both items, and writes nothing', async () => {
+    const fs = new ListingFileSystem();
+
+    const failure = writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files(), manifest());
+
+    await expect(failure).rejects.toThrow(collision);
+    await expect(failure).rejects.toMatchObject({ code: 'BUNDLE.MANIFEST_INVALID' });
+    expect(fs.list(kiroDir)).toEqual([]);
+  });
+
+  it('lists the collision in the write plan', async () => {
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files(), manifest());
+
+    expect(plan.collisions).toEqual([{ file: 'instructions/second.md', withFile: 'instructions/first.md', destination: 'steering/rules.instructions.md' }]);
+  });
+});

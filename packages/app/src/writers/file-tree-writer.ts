@@ -35,6 +35,7 @@ import type {
   ResourceTransformer,
   Target,
   TargetLayout,
+  TargetWriteCollision,
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
@@ -465,13 +466,13 @@ export class FileTreeTargetWriter implements TargetWriter {
     };
     let pendingWritePath: string | null = null;
 
-    const taken = new Set<string>();
+    const taken = new Map<string, string>();
 
     try {
       for (const item of items) {
         const placement = placeManifestItem(item, files, layout, allowed);
         // Never let a later item silently overwrite an earlier item's file.
-        if (placement === null || !claimDestinations(placement, taken)) {
+        if (placement === null || claimDestinations(placement, item.file, taken) !== undefined) {
           skipped.push(item.file);
           continue;
         }
@@ -534,22 +535,30 @@ export class FileTreeTargetWriter implements TargetWriter {
     const writable: string[] = [];
     const skipped: string[] = [];
     const outputPaths: string[] = [];
-    const taken = new Set<string>();
+    const collisions: TargetWriteCollision[] = [];
+    const taken = new Map<string, string>();
     for (const item of items) {
       const placement = placeManifestItem(item, files, layout, allowed);
-      // Two items mapping to one destination (e.g. ids `alpha` and
-      // `alpha.instructions`) would overwrite each other: skip the later one.
-      if (placement === null || !claimDestinations(placement, taken)) {
+      if (placement === null) {
         skipped.push(item.file);
+        continue;
+      }
+      // Two items mapping to one destination (e.g. ids `alpha` and
+      // `alpha.instructions`) would overwrite each other: skip the later one, and say why.
+      const clash = claimDestinations(placement, item.file, taken);
+      if (clash !== undefined) {
+        skipped.push(item.file);
+        collisions.push({ file: item.file, withFile: clash.heldBy, destination: clash.destination.split(path.sep).join('/') });
         continue;
       }
       writable.push(...placement.sources.map((source) => source.bundlePath));
       outputPaths.push(...placement.sources.map(({ tail }) => path.join(baseDir, placement.outDir, tail)));
     }
     const assessment = await this.findConflicts(outputPaths, conflictPolicy);
+    const clashes = collisions.length === 0 ? {} : { collisions };
     return conflictPolicy === undefined
-      ? { writable, skipped, destinations: outputPaths }
-      : { writable, skipped, destinations: outputPaths, ...planConflicts(assessment) };
+      ? { writable, skipped, destinations: outputPaths, ...clashes }
+      : { writable, skipped, destinations: outputPaths, ...planConflicts(assessment), ...clashes };
   }
 
   private routedOutputPath(
@@ -811,20 +820,26 @@ export const skillSourcePrefix = (file: string): string | null => {
 
 /**
  * Reserve every destination of a placement (relative to the layout base
- * directory), unless one is already reserved by an earlier item.
+ * directory) for an item, unless one is already reserved by an earlier item.
  * @param placement - Placement to reserve.
- * @param taken - Destinations reserved so far; updated on success.
- * @returns `false` (reserving nothing) when any destination is taken.
+ * @param file - The item's bundle-relative `file`.
+ * @param taken - Destinations reserved so far, with the item holding each; updated on success.
+ * @returns The destination already taken and the item holding it, or `undefined` when reserved.
  */
-const claimDestinations = (placement: ManifestItemPlacement, taken: Set<string>): boolean => {
+const claimDestinations = (
+  placement: ManifestItemPlacement,
+  file: string,
+  taken: Map<string, string>
+): { destination: string; heldBy: string } | undefined => {
   const destinations = placement.sources.map(({ tail }) => path.join(placement.outDir, tail));
-  if (destinations.some((destination) => taken.has(destination))) {
-    return false;
+  const clash = destinations.find((destination) => taken.has(destination));
+  if (clash !== undefined) {
+    return { destination: clash, heldBy: taken.get(clash) as string };
   }
   for (const destination of destinations) {
-    taken.add(destination);
+    taken.set(destination, file);
   }
-  return true;
+  return undefined;
 };
 
 /**
