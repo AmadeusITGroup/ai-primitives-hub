@@ -45,6 +45,9 @@ import {
   TargetAddCommand,
 } from '../../src/commands/target-add';
 import {
+  UpdateCommand,
+} from '../../src/commands/update';
+import {
   createTestContext,
   runCli,
 } from '../../src/framework';
@@ -61,16 +64,20 @@ const response = (url: string, statusCode: number, body: string): HttpResponse =
   statusCode, body: new TextEncoder().encode(body), finalUrl: url, headers: {}
 });
 
-/** GitHub serving `skills/remote-skill/SKILL.md` on branch `dev` of `owner/repo`. */
+/** What GitHub serves as `skills/remote-skill/SKILL.md`; a test may change it. */
+let remoteSkillMd = REMOTE_SKILL_MD;
+
+/** GitHub serving `skills/remote-skill/SKILL.md` on branch `dev` of `owner/repo`, with its blob sha. */
 const http: HttpClient = {
   fetch: (request) => {
     if (request.url === 'https://api.github.com/repos/owner/repo/contents/skills/remote-skill?ref=dev') {
+      const sha = createHash('sha1').update(remoteSkillMd).digest('hex');
       return Promise.resolve(response(request.url, 200, JSON.stringify([
-        { name: 'SKILL.md', path: 'skills/remote-skill/SKILL.md', type: 'file', download_url: RAW, url: 'https://api/skill' }
+        { name: 'SKILL.md', path: 'skills/remote-skill/SKILL.md', sha, type: 'file', download_url: RAW, url: 'https://api/skill' }
       ])));
     }
     if (request.url === RAW) {
-      return Promise.resolve(response(request.url, 200, REMOTE_SKILL_MD));
+      return Promise.resolve(response(request.url, 200, remoteSkillMd));
     }
     return Promise.resolve(response(request.url, 404, 'Not Found'));
   }
@@ -96,7 +103,7 @@ describe('install from skills and local-skills sources', () => {
       ctx,
       http,
       tokens: { getToken: () => Promise.resolve(undefined) },
-      commandClasses: [TargetAddCommand, HubAddCommand, InstallCommand, ProfileInstallCommand],
+      commandClasses: [TargetAddCommand, HubAddCommand, InstallCommand, ProfileInstallCommand, UpdateCommand],
       commands: [],
       name: 'test',
       version: 'test'
@@ -153,6 +160,7 @@ profiles:
   });
 
   afterEach(async () => {
+    remoteSkillMd = REMOTE_SKILL_MD;
     await rm(workspace, { recursive: true, force: true });
   });
 
@@ -173,6 +181,37 @@ profiles:
       `${folder}/skills/my-skill/SKILL.md`,
       `${folder}/skills/my-skill/scripts/run.sh`
     ]);
+  });
+
+  it('records a skill at its content version, and update installs an edited skill (#771)', async () => {
+    expect((await run(['target', 'add', 'ws', '--type', 'vscode', '--scope', 'repository', '--workspace-root', repoRoot, '-o', 'json'])).exitCode).toBe(0);
+    const installed = path.join(repoRoot, '.github', 'skills', 'my-skill', 'SKILL.md');
+    const versionOf = async (): Promise<string> =>
+      (await readRecord<{ bundles: Record<string, { tools: Record<string, { version: string }> }> }>(repoRoot)).bundles['my-skill'].tools.vscode.version;
+
+    expect((await run(['install', 'my-skill', '--source', 'skills-src', '--target', 'ws', '-o', 'json'])).exitCode).toBe(0);
+    const before = await versionOf();
+    await writeFile(path.join(skillsRepo, 'skills', 'my-skill', 'SKILL.md'), `${SKILL_MD}Edited.\n`);
+    const update = await run(['update', '-o', 'json']);
+
+    expect(before).toMatch(/^hash:[0-9a-f]{64}$/);
+    expect(update.exitCode, update.stdout).toBe(0);
+    expect(await readFile(installed, 'utf8')).toBe(`${SKILL_MD}Edited.\n`);
+    expect(await versionOf()).not.toBe(before);
+  });
+
+  it('update installs a skill changed on GitHub (#771)', async () => {
+    expect((await run(['target', 'add', 'ws', '--type', 'vscode', '--scope', 'repository', '--workspace-root', repoRoot, '-o', 'json'])).exitCode).toBe(0);
+    const installed = path.join(repoRoot, '.github', 'skills', 'remote-skill', 'SKILL.md');
+    expect((await run(['install', 'skills-owner-repo-remote-skill', '--source', 'remote-skills', '--target', 'ws', '-o', 'json'])).exitCode).toBe(0);
+
+    const unchanged = await run(['update', '-o', 'json']);
+    remoteSkillMd = `${REMOTE_SKILL_MD}Changed.\n`;
+    const changed = await run(['update', '-o', 'json']);
+
+    expect(JSON.parse(unchanged.stdout).data.updated, unchanged.stdout).toBe(0);
+    expect(JSON.parse(changed.stdout).data.updated, changed.stdout).toBe(1);
+    expect(await readFile(installed, 'utf8')).toBe(`${REMOTE_SKILL_MD}Changed.\n`);
   });
 
   it('profile install and record replay install from skills and local-skills sources', async () => {
