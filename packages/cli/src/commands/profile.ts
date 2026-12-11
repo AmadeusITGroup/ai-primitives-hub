@@ -107,6 +107,8 @@ import {
   prepareRecordForTarget,
   prepareRecordSelection,
   prepareUninstallForTarget,
+  recordedSkips,
+  recordedSkipsOf,
   recordHubOf,
   recordRepositoryInstall,
   recordRepositoryUninstall,
@@ -598,12 +600,16 @@ async function activateBundleForTarget(
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
     const declinedFiles = force ? [] : await declinedDestinations(record, bundleRef.id, manifest.version, target.type);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(record, bundleRef.id, manifest.version, target.type);
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      { skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -1272,7 +1278,8 @@ async function installProfileBundles(
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
           mcp: outcome.mcp,
-          overwritten: outcome.overwritten
+          overwritten: outcome.overwritten,
+          skipped: recordedSkipsOf(outcome.skipped)
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
@@ -1820,6 +1827,7 @@ async function runProfileInstall(
           bundle: outcome.bundle,
           mcp: outcome.mcp,
           overwritten: outcome.overwritten,
+          skipped: recordedSkipsOf(outcome.skipped),
           ...(status === 'unchanged'
             ? { keepFiles: (unchangedFiles ?? await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).keep }
             : {})

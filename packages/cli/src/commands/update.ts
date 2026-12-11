@@ -113,6 +113,9 @@ import {
   prepareRecordForTarget,
   readTargetsSafely,
   type RecordDecision,
+  type RecordedSkip,
+  recordedSkips,
+  recordedSkipsOf,
   recordOutputFields,
   recordPlannedInstall,
   type RecordSelectionInput,
@@ -948,13 +951,19 @@ async function writeForTarget(
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
   conflictPolicy?: InstallDestinationWritePolicy,
-  declinedPaths: readonly string[] = []
-): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; declined: string[]; rollback: () => Promise<void> }> {
+  declinedPaths: readonly string[] = [],
+  skippedBefore: readonly string[] = []
+): Promise<{
+  written: string[]; overwritten?: InstallDestinationConflict[]; declined: string[]; skipped: RecordedSkip[]; rollback: () => Promise<void>;
+}> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
-  const { result, declined } = await writeBundleForInstall(writer, target, files, manifest, { conflictPolicy, declinedPaths });
+  const { result, declined, skipped } = await writeBundleForInstall(writer, target, files, manifest, {
+    conflictPolicy, declinedPaths, recordedSkips: skippedBefore
+  });
   return {
     written: [...result.written],
     declined,
+    skipped: recordedSkipsOf(skipped),
     ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
     rollback: async () => {
       if (writer.rollback === undefined) {
@@ -1056,10 +1065,14 @@ async function applyRecordUpdate(
     const declinedFiles = run.force
       ? []
       : await declinedDestinations({ service: prepared.service, locations: prepared.selection.locations }, item.bundleId, item.entry.version, tool);
-    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy, declinedFiles.map((file) => file.path));
+    // Items the user skipped at install are left out again; a new item the tool cannot hold fails the update (#772).
+    const skippedBefore = await recordedSkips({ service: prepared.service, locations: prepared.selection.locations }, item.bundleId, item.entry.version, tool);
+    const write = await writeForTarget(
+      ctx, target, files, manifest, prepared.exclusion, conflictPolicy, declinedFiles.map((file) => file.path), skippedBefore
+    );
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
-      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten
+      write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten, write.skipped
     );
     recordResult.warnings.push(...declinedWarnings(write.declined));
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>

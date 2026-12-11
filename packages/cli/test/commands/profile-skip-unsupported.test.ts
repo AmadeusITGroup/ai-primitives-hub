@@ -211,6 +211,31 @@ profiles:
     expect(await kiroFiles()).toEqual([]);
   });
 
+  it('records the skipped items, and a replay without the flag leaves them out again (#772)', async () => {
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+    const record = await readRecord<{ bundles: Record<string, { tools: Record<string, { skipped?: unknown }> }> }>(repoRoot);
+    await rm(path.join(repoRoot, '.kiro'), { recursive: true });
+
+    const replay = await run(['install', '-o', 'json']);
+
+    expect(record.bundles['sample-mixed'].tools.kiro.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }]);
+    expect(replay.exitCode, replay.stdout).toBe(0);
+    expect((JSON.parse(replay.stdout) as { data: { failures: unknown[] } }).data.failures).toEqual([]);
+    expect(await kiroFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
+  });
+
+  it('a replay still fails on another item the target cannot hold (#772)', async () => {
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+    await writeFile(path.join(workspace, 'bundle', 'hooks', 'post-commit.hook.json'), '{"hooks":{}}\n');
+    await rm(path.join(repoRoot, '.kiro'), { recursive: true });
+
+    const replay = await run(['install', '-o', 'json']);
+
+    const failures = (JSON.parse(replay.stdout) as { data: { failures: { bundleId: string; reason: string }[] } }).data.failures;
+    expect(failures).toEqual([expect.objectContaining({ bundleId: 'sample-mixed', reason: 'target cannot install bundle content: hooks/post-commit.hook.json' })]);
+    expect(await kiroFiles()).toEqual([]);
+  });
+
   it('records the files a same-version run adds once the target holds more of the bundle', async () => {
     await rm(path.join(workspace, 'bundle'), { recursive: true });
     await useHub({
