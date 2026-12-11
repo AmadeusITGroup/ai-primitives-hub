@@ -94,6 +94,19 @@ describe('declined files', () => {
     expect(await entry()).toMatchObject({ files: [], declined: [{ path: PROMPT }] });
   });
 
+  it('install writes the other files of the bundle when one is declined', async () => {
+    await writeFile(path.join(bundleDir, 'deployment-manifest.yml'),
+      'id: local-foo\nversion: 1.0.0\nname: Local Foo\nitems:\n  - path: prompts/hello.prompt.md\n    kind: prompt\n  - path: prompts/other.prompt.md\n    kind: prompt\n');
+    await writeFile(path.join(bundleDir, 'prompts', 'other.prompt.md'), '# Other Prompt\n');
+
+    const result = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(await readFile(prompt(), 'utf8')).toBe('# Mine\n');
+    expect(await readFile(path.join(workspace, '.github', 'prompts', 'other.prompt.md'), 'utf8')).toBe('# Other Prompt\n');
+    expect(await entry()).toMatchObject({ files: [{ path: '.github/prompts/other.prompt.md' }], declined: [{ path: PROMPT }] });
+  });
+
   it('record replay leaves a declined file in place', async () => {
     const result = await run(['install', '-o', 'json']);
 
