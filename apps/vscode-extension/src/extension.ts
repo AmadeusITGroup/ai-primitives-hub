@@ -4,6 +4,7 @@ import {
 } from '@ai-primitives-hub/app';
 import {
   buildInstalledBundleLookupKeys,
+  type BundleRef,
 } from '@ai-primitives-hub/core';
 import {
   AppStoragePrimitiveIndexStore,
@@ -688,7 +689,8 @@ export class PromptRegistryExtension {
       vscode.commands.registerCommand('promptRegistry.searchBundles', () => this.bundleCommands!.searchAndInstall()),
       vscode.commands.registerCommand('promptRegistry.searchPrimitives', () => this.primitiveSearchCommand.search()),
       vscode.commands.registerCommand('promptRegistry.rebuildPrimitiveIndex', () => this.primitiveSearchCommand.rebuild()),
-      vscode.commands.registerCommand('promptRegistry.installBundle', (bundleId?) => this.bundleCommands!.installBundle(bundleId)),
+      vscode.commands.registerCommand('promptRegistry.installBundle', (bundleId?: string, indexedRelease?: BundleRef) =>
+        this.bundleCommands!.installBundle(bundleId, indexedRelease)),
       vscode.commands.registerCommand('promptRegistry.uninstallBundle', (arg?) => this.bundleCommands!.uninstallBundle(this.extractBundleId(arg))),
       vscode.commands.registerCommand('promptRegistry.updateBundle', (arg?) => this.bundleCommands!.updateBundle(this.extractBundleId(arg))),
       vscode.commands.registerCommand('promptRegistry.checkBundleUpdates', (arg?) => {

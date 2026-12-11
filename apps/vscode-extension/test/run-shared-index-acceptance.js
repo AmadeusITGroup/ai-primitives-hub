@@ -81,7 +81,8 @@ async function main() {
     fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
       'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'extensions.autoCheckUpdates': false,
       'extensions.autoUpdate': false, 'workbench.enableExperiments': false, 'git.autofetch': false,
-      'json.schemaDownload.enable': false, 'security.workspace.trust.enabled': false
+      'json.schemaDownload.enable': false, 'security.workspace.trust.enabled': false,
+      'http.proxySupport': 'off'
     }));
     await createFixtures(root);
     const port = await availablePort();

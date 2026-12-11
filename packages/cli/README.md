@@ -33,9 +33,11 @@ all eligible versions, use `index harvest --content-state released --all-version
 add `--include-prereleases` to include prereleases. All-version indexes use
 version-qualified primitive IDs and cannot be substituted for an existing
 latest-only index without considering saved primitive references. Released
-harvesting reports a source as failed if a referenced file cannot be read or
-if a bundle exceeds the 500-file harvest limit; it does not mark that source
-complete with a partial index.
+harvesting reports a source as failed if a candidate release or referenced
+file cannot be inspected, or if a bundle exceeds the 500-file harvest limit.
+A failed released harvest leaves the previous output intact. When a search
+hit carries GitHub release provenance, `index search --install` uses that
+source's exact asset and verifies its checksum before writing files.
 
 ## Development
 

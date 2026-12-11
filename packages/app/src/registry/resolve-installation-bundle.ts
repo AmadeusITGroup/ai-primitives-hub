@@ -25,9 +25,13 @@ import type {
   RegistrySource,
 } from '@ai-primitives-hub/core';
 import {
+  bundleIdentityOf,
   bundleIdHasVersionSuffix,
   extractBundleIdentity,
 } from '@ai-primitives-hub/core';
+import {
+  resolveIndexedRelease,
+} from '@ai-primitives-hub/infra';
 import type {
   BundleVersion,
 } from './version-consolidator';
@@ -61,6 +65,30 @@ export async function resolveInstallationBundle(
   ports: ResolveInstallationBundlePorts,
   onLog?: OnLogEvent
 ): Promise<Bundle> {
+  const indexed = options.indexedRelease;
+  if (indexed) {
+    const sources = await ports.listSources();
+    const source = sources.find((candidate) => candidate.id === indexed.sourceId || candidate.hubSourceId === indexed.sourceId);
+    if (!source) {
+      throw new Error(`Indexed source '${indexed.sourceId}' is not configured`);
+    }
+    const artifact = resolveIndexedRelease(indexed, source);
+    const candidates = await ports.getCachedSourceBundles(source.id);
+    const matching = candidates.filter((candidate) =>
+      candidate.sourceId === source.id && bundleIdentityOf(candidate.id, candidate.version) === indexed.bundleId);
+    const bundle = matching.find((candidate) => candidate.version === indexed.bundleVersion) ?? matching[0];
+    if (!bundle) {
+      throw new Error(`Indexed bundle '${indexed.bundleId}' is not in the catalog for source '${source.id}'`);
+    }
+    return {
+      ...bundle,
+      id: `${indexed.bundleId}-${indexed.bundleVersion}`,
+      version: indexed.bundleVersion,
+      downloadUrl: artifact.downloadUrl,
+      manifestUrl: artifact.manifestUrl
+    };
+  }
+
   // Try exact versioned bundle first if applicable
   if (options.version && bundleIdHasVersionSuffix(bundleId)) {
     const exactBundle = await tryGetExactVersionedBundle(bundleId, options.version, ports, onLog);

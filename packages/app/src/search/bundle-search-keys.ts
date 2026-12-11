@@ -8,6 +8,10 @@
  * client-agnostic persisted index.
  * @module search/bundle-search-keys
  */
+import {
+  bundleIdentityOf,
+  type BundleRef,
+} from '@ai-primitives-hub/core';
 
 export interface IndexedBundleIdentity {
   sourceId: string;
@@ -25,6 +29,7 @@ export interface IndexedBundleIdentity {
 export interface CatalogBundleIdentity {
   sourceId: string;
   bundleId: string;
+  version?: string;
   /**
    * Member primitive file paths (e.g. deployment-manifest prompt files). When
    * present, a source-level index hit is attributed only to bundles that
@@ -62,12 +67,14 @@ export function toBundleSearchKey(bundle: CatalogBundleIdentity): string {
 /** A ranked index identity carrying its raw semantic relevance score. */
 export interface ScoredIndexedBundleIdentity extends IndexedBundleIdentity {
   score: number;
+  indexedRelease?: BundleRef;
 }
 
 /** A resolved catalog bundle key paired with its semantic relevance score. */
 export interface ScoredBundleSearchKey {
   key: string;
   score: number;
+  indexedRelease?: BundleRef;
 }
 
 /**
@@ -96,7 +103,9 @@ export function resolveScoredBundleSearchKeys(
     if (!isSourceLevel) {
       // Per-bundle index identity (e.g. awesome-copilot collections): the
       // catalog bundleId is authoritative, so match it exactly.
-      matches = sameSource.filter((catalog) => catalog.bundleId === indexed.bundleId);
+      matches = sameSource.filter((catalog) => catalog.bundleId === indexed.bundleId
+        || (indexed.indexedRelease !== undefined && catalog.version !== undefined
+          && bundleIdentityOf(catalog.bundleId, catalog.version) === indexed.bundleId));
     } else if (indexed.path === undefined) {
       // Source-level identity with no path data: preserve the legacy behaviour
       // of expanding onto every catalog bundle from the source.
@@ -130,7 +139,10 @@ export function resolveScoredBundleSearchKeys(
       const key = toBundleSearchKey(match);
       if (!seen.has(key)) {
         seen.add(key);
-        result.push({ key, score: indexed.score });
+        result.push({
+          key, score: indexed.score,
+          ...(indexed.indexedRelease ? { indexedRelease: indexed.indexedRelease } : {})
+        });
       }
     }
   }

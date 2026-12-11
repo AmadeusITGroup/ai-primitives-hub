@@ -14,6 +14,9 @@
 import {
   createHash,
 } from 'node:crypto';
+import {
+  RegistryError,
+} from '@ai-primitives-hub/core';
 import type {
   BundleDownloader,
   DownloadResult,
@@ -69,10 +72,14 @@ export class HttpsBundleDownloader implements BundleDownloader {
       throw new Error(`Failed to download bundle: HTTP ${String(response.statusCode)} from ${installable.downloadUrl}`);
     }
 
-    return {
-      bytes: response.body,
-      sha256: sha256Hex(response.body)
-    };
+    const sha256 = sha256Hex(response.body);
+    if (installable.integrity !== undefined && installable.integrity !== `sha256:${sha256}`) {
+      throw new RegistryError({
+        code: 'BUNDLE.ARCHIVE_INTEGRITY_MISMATCH',
+        message: 'Downloaded archive does not match the selected release checksum.'
+      });
+    }
+    return { bytes: response.body, sha256 };
   }
 }
 

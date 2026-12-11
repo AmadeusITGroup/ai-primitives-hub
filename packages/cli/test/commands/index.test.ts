@@ -9,6 +9,9 @@
  * already-proven bundle fixture.
  */
 import {
+  execFileSync,
+} from 'node:child_process';
+import {
   createHash,
 } from 'node:crypto';
 import {
@@ -27,8 +30,10 @@ import {
 import {
   ActiveHubStore,
   AppStoragePrimitiveIndexStore,
+  buildZip,
   HubStore,
   NodeFileSystem,
+  NodeHttpClient,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -36,6 +41,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   IndexBenchCommand,
@@ -71,6 +77,9 @@ import {
   IndexStatsCommand,
 } from '../../src/commands/index-stats';
 import {
+  TargetAddCommand,
+} from '../../src/commands/target-add';
+import {
   runCommand,
 } from '../../src/framework';
 
@@ -87,7 +96,8 @@ const COMMAND_CLASSES = [
   IndexBenchCommand,
   IndexReportCommand,
   IndexHarvestCommand,
-  IndexPullCommand
+  IndexPullCommand,
+  TargetAddCommand
 ];
 
 interface JsonEnvelope<T> {
@@ -198,6 +208,48 @@ describe('index commands', () => {
   });
 
   describe('index search', () => {
+    it('installs the indexed GitHub asset rather than resolving latest', async () => {
+      execFileSync('git', ['init', '-q', workspace]);
+      const root = path.join(workspace, 'xdg-config', 'ai-primitives-hub');
+      const hubId = 'release-hub';
+      const fs = new NodeFileSystem();
+      await new HubStore(path.join(root, 'hubs'), fs).save(hubId, {
+        version: '1.0.0',
+        metadata: { name: 'Release Hub', description: 'Exact releases', maintainer: 'tests', updatedAt: '2026-01-01T00:00:00Z' },
+        sources: [{ id: 'release-source', name: 'Release Source', type: 'github', url: 'https://github.com/acme/pack', enabled: true, priority: 1 }],
+        profiles: []
+      }, { type: 'local', location: root });
+      await new ActiveHubStore(path.join(root, 'active-hub.json'), fs).set(hubId);
+      expect((await run(['target', 'add', 'repo', '--type', 'vscode', '--scope', 'repository', '--workspace-root', workspace])).exitCode).toBe(0);
+
+      const content = '# Historical hello\n';
+      const archive = Buffer.from(buildZip([
+        { path: 'deployment-manifest.yml', bytes: Buffer.from('id: hello\nname: Hello\nversion: 1.0.0\nprompts:\n  - file: prompts/hello.prompt.md\n    type: prompt\n') },
+        { path: 'prompts/hello.prompt.md', bytes: Buffer.from(content) }
+      ]));
+      const index = JSON.parse(await readFile(indexFile, 'utf8'));
+      index.primitives[0].bundle = {
+        sourceId: 'release-source', sourceType: 'github', bundleId: 'acme-pack-hello', bundleVersion: '1.0.0', installed: false,
+        provenance: {
+          kind: 'github-release', repository: 'acme/pack', collectionId: 'hello', tag: 'older-release', releaseId: 7,
+          publishedAt: '2026-01-01T00:00:00Z', prerelease: false, manifestAssetId: 10,
+          archive: { assetId: 11, name: 'hello.bundle.zip', sha256: createHash('sha256').update(archive).digest('hex'), size: archive.length }
+        }
+      };
+      await writeFile(indexFile, JSON.stringify(index));
+      const download = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockImplementation(async ({ url }) => {
+        expect(url).toBe('https://api.github.com/repos/acme/pack/releases/assets/11');
+        return { statusCode: 200, headers: {}, body: archive };
+      });
+      try {
+        const result = await run(['index', 'search', '--query', 'hello', '--index', indexFile, '--install']);
+        expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+        expect(await readFile(path.join(workspace, '.github', 'prompts', 'hello.prompt.md'), 'utf8')).toBe(content);
+      } finally {
+        download.mockRestore();
+      }
+    });
+
     it('pulls a published index and searches it through the active hub', async () => {
       const activeHub = new ActiveHubStore(
         path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'active-hub.json'),

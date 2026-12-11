@@ -41,9 +41,12 @@ contents, scope-specific record and checksum, Marketplace Installed state,
 removal, and preservation of an unrelated file. The repository is an isolated
 Git working tree; the test creates no commits.
 
-Both indexed versions project onto a single Marketplace collection card. The
-installable local fixture is version 1.0.0, independently of the published
-index; this does not verify version-specific installation from an index.
+Both indexed versions project onto a single Marketplace collection card. A
+second scenario mocks only GitHub HTTP and supplies two release ZIPs with
+different prompt contents. The catalog displays the latest version, but the
+Marketplace search action displays and installs the matching historical
+version. The test verifies its bytes, install record, and uninstall in both
+scopes.
 
 This is **not** an end-to-end test of automated refresh, generation in CI,
 Artifactory, complete Marketplace catalog browsing, installation from a

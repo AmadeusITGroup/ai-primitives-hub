@@ -4,10 +4,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { fromRecordFile } = require('@ai-primitives-hub/app');
+const { buildZip } = require('@ai-primitives-hub/infra');
+const nock = require('nock');
 const { chromium } = require('playwright');
 const vscode = require('vscode');
 const { runCli } = require('./cli');
-const { HUB_ID } = require('./fixtures');
+const { createPublication, HUB_ID, primitive } = require('./fixtures');
 const pkg = require('../../../package.json');
 
 const observeMs = Number(process.env.APH_SHARED_INDEX_OBSERVE_MS || '0');
@@ -25,7 +27,7 @@ async function observe(message, delay = 0) {
   }
 }
 
-async function addFixtureSource() {
+async function addFixtureSource(github = false) {
   const originalInput = vscode.window.showInputBox;
   const originalPick = vscode.window.showQuickPick;
   const originalDialog = vscode.window.showOpenDialog;
@@ -33,14 +35,18 @@ async function addFixtureSource() {
   const errors = [];
   vscode.window.showInputBox = async (options) => {
     if (/source name/i.test(options.prompt || '')) {
-      return 'Acceptance Source';
+      return github ? 'Released Source' : 'Acceptance Source';
+    }
+    if (github && /GitHub repository URL/i.test(options.prompt || '')) {
+      return 'https://github.com/acceptance-fixture/archive';
     }
     if (/priority/i.test(options.prompt || '')) {
       return '1';
     }
     throw new Error(`Unexpected source input: ${options.prompt}`);
   };
-  vscode.window.showQuickPick = async (items) => (await items).find((item) => item.value === 'local');
+  vscode.window.showQuickPick = async (items, options) => (await items).find((item) =>
+    item.value === (options?.title === 'Source Access' ? false : github ? 'github' : 'local'));
   vscode.window.showOpenDialog = async () => [vscode.Uri.file(process.env.APH_SHARED_INDEX_SOURCE_DIR)];
   vscode.window.showErrorMessage = async (message) => { errors.push(String(message)); };
   try {
@@ -122,7 +128,7 @@ async function assertAbsent(file) {
   await assert.rejects(fs.lstat(file), (error) => error.code === 'ENOENT', `Expected no file at ${file}`);
 }
 
-async function installedEntry(recordPath) {
+async function installedEntry(recordPath, id) {
   let contents;
   try {
     contents = await fs.readFile(recordPath, 'utf8');
@@ -132,10 +138,10 @@ async function installedEntry(recordPath) {
     }
     throw error;
   }
-  return fromRecordFile(JSON.parse(contents)).bundles['acceptance-orchard']?.tools?.vscode;
+  return fromRecordFile(JSON.parse(contents)).bundles[id]?.tools?.vscode;
 }
 
-async function installAndUninstall(page, frame, scope) {
+async function installAndUninstall(page, frame, scope, released = false) {
   const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
   const repoFile = path.join(workspace, '.github', 'prompts', 'orchard.prompt.md');
   const userFile = path.join(process.env.HOME, '.copilot', 'prompts', 'orchard.prompt.md');
@@ -145,14 +151,21 @@ async function installAndUninstall(page, frame, scope) {
     ? path.join(workspace, 'ai-primitives-hub.lock.json')
     : path.join(process.env.XDG_CONFIG_HOME, 'ai-primitives-hub', 'ai-primitives-hub.user.lock.json');
   const unrelated = path.join(path.dirname(targetFile), 'unrelated.prompt.md');
-  const content = 'Explore a synthetic aurora orchard.\n';
+  const content = released ? 'Historical pear archive, version 1.0.0.\n' : 'Explore a synthetic aurora orchard.\n';
+  const id = released ? 'acceptance-fixture-archive-orchard-1.0.0' : 'acceptance-orchard';
   await fs.mkdir(path.dirname(unrelated), { recursive: true });
   await fs.writeFile(unrelated, 'Unrelated user content.\n');
-  const card = frame.locator('.bundle-card[data-bundle-id="acceptance-orchard"]');
+  const card = released
+    ? frame.locator('.bundle-card').filter({ hasText: 'Released Fruit Collection' })
+    : frame.locator('.bundle-card[data-bundle-id="acceptance-orchard"]');
   await assertAbsent(targetFile);
   await assertAbsent(otherFile);
   await observe(`Installing the searched collection at ${scope} scope.`);
-  await card.locator('[data-action="installBundle"]').click();
+  const install = card.locator('[data-action="installBundle"]');
+  if (released) {
+    assert.equal(await install.textContent(), 'Install v1.0.0');
+  }
+  await install.click();
   const option = page.locator('.quick-input-list .monaco-list-row').filter({
     hasText: scope === 'repository' ? 'Repository - Commit to Git' : 'User Profile'
   });
@@ -161,13 +174,17 @@ async function installAndUninstall(page, frame, scope) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(2000, observeMs)));
   }
   await option.click();
-  await card.locator('[data-action="uninstallBundle"]').waitFor({ state: 'visible', timeout: 30000 });
+  if (released) {
+    await card.locator('[data-action="updateBundle"]').waitFor({ state: 'visible', timeout: 30000 });
+  } else {
+    await card.locator('[data-action="uninstallBundle"]').waitFor({ state: 'visible', timeout: 30000 });
+  }
   assert.equal(await fs.readFile(targetFile, 'utf8'), content);
   await assertAbsent(otherFile);
-  const entry = await installedEntry(recordPath);
+  const entry = await installedEntry(recordPath, id);
   assert.ok(entry, `No ${scope} installation record`);
   assert.equal(entry.version, '1.0.0');
-  assert.equal(entry.sourceType, 'local');
+  assert.equal(entry.sourceType, released ? 'github' : 'local');
   const file = entry.files.find((item) => item.path === path.relative(scope === 'repository' ? workspace : process.env.HOME, targetFile));
   assert.ok(file, `Missing ${scope} prompt from installation record`);
   assert.equal(file.checksum, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`);
@@ -176,15 +193,83 @@ async function installAndUninstall(page, frame, scope) {
   const document = await vscode.workspace.openTextDocument(targetFile);
   await vscode.window.showTextDocument(document, { preview: true });
   await observe(`${scope}: installed content verified; collection appears in Installed.`, observeMs);
+  if (released) {
+    await card.locator('[data-action="toggleVersionDropdown"]').click();
+  }
   await card.locator('[data-action="uninstallBundle"]').click();
   await frame.getByText('No installed bundles', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
   await assertAbsent(targetFile);
   await assertAbsent(otherFile);
-  assert.equal(await installedEntry(recordPath), undefined);
+  assert.equal(await installedEntry(recordPath, id), undefined);
   assert.equal(await fs.readFile(unrelated, 'utf8'), 'Unrelated user content.\n');
   await observe(`${scope}: uninstall removed the prompt and the Installed entry.`, observeMs);
   await frame.locator('[data-tab="for-you"]').click();
   await card.locator('[data-action="installBundle"]').waitFor({ state: 'visible', timeout: 30000 });
+}
+
+async function checkReleasedInstall(page, frame) {
+  const slug = 'acceptance-fixture/archive';
+  const base = `/repos/${slug}`;
+  const api = nock('https://api.github.com').persist();
+  api.get(base).reply(200, {});
+  const releases = [];
+  const primitives = [];
+  for (const [major, topic] of [[2, 'Contemporary cherry'], [1, 'Historical pear']]) {
+    const version = `${major}.0.0`;
+    const manifestId = major * 10 + 1;
+    const archiveId = major * 10 + 2;
+    const manifest = JSON.stringify({
+      id: 'orchard', name: 'Released Fruit Collection', version, description: 'Synthetic GitHub bundle',
+      prompts: [{ id: 'orchard', name: topic, file: 'prompts/orchard.prompt.md', type: 'prompt' }]
+    });
+    const archive = Buffer.from(buildZip([
+      { path: 'deployment-manifest.yml', bytes: Buffer.from(manifest) },
+      { path: 'prompts/orchard.prompt.md', bytes: Buffer.from(`${topic} archive, version ${version}.\n`) }
+    ]));
+    const manifestPath = `${base}/releases/assets/${manifestId}`;
+    const archivePath = `${base}/releases/assets/${archiveId}`;
+    const tag = `orchard-v${version}`;
+    const publishedAt = `2026-01-0${major}T00:00:00Z`;
+    api.get(manifestPath).reply(200, manifest);
+    api.get(archivePath).reply(200, archive);
+    releases.push({
+      id: major, tag_name: tag, published_at: publishedAt,
+      assets: [
+        { id: manifestId, url: `https://api.github.com${manifestPath}`, name: 'deployment-manifest.yml', size: manifest.length },
+        { id: archiveId, url: `https://api.github.com${archivePath}`, name: 'orchard.bundle.zip', size: archive.length }
+      ]
+    });
+    const entry = primitive(version);
+    primitives.push({
+      ...entry, title: topic, description: topic, bodyPreview: topic,
+      bundle: {
+        ...entry.bundle, sourceId: 'released-source', bundleId: 'acceptance-fixture-archive-orchard',
+        provenance: {
+          kind: 'github-release', repository: slug, collectionId: 'orchard', tag, releaseId: major,
+          publishedAt, prerelease: false, manifestAssetId: manifestId,
+          archive: { assetId: archiveId, name: 'orchard.bundle.zip', size: archive.length,
+            sha256: crypto.createHash('sha256').update(archive).digest('hex') }
+        }
+      }
+    });
+  }
+  api.get(`${base}/releases`).query(true).reply(200, releases);
+  try {
+    await addFixtureSource(true);
+    const dir = path.join(process.env.APH_SHARED_INDEX_ROOT, 'released-publication');
+    await createPublication(dir, '4', primitives);
+    runCli(['index', 'pull', '--from', dir]);
+    const box = frame.locator('#searchBox');
+    await box.fill('');
+    await box.fill('historical pear');
+    const card = frame.locator('.bundle-card').filter({ hasText: 'Released Fruit Collection' });
+    await card.getByRole('button', { name: 'Install v1.0.0', exact: true }).waitFor({ timeout: 30000 });
+    for (const scope of ['repository', 'user']) {
+      await installAndUninstall(page, frame, scope, true);
+    }
+  } finally {
+    nock.cleanAll();
+  }
 }
 
 suite('Shared index consumer acceptance', () => {
@@ -239,15 +324,17 @@ suite('Shared index consumer acceptance', () => {
       const original = path.join(process.env.APH_SHARED_INDEX_ROOT, 'generation-2');
       const manifest = JSON.parse(await fs.readFile(path.join(original, 'manifest.json'), 'utf8'));
       manifest.generation = '2026-01-03T00:00:00.000Z';
-      manifest.indexDigest = `sha256:${'0'.repeat(64)}`;
+      manifest.file.sha256 = '0'.repeat(64);
+      manifest.indexDigest = `sha256:${manifest.file.sha256}`;
       await fs.mkdir(corrupt);
       await fs.writeFile(path.join(corrupt, 'manifest.json'), JSON.stringify(manifest));
       const bytes = await fs.readFile(path.join(original, manifest.file.name));
-      await fs.writeFile(path.join(corrupt, manifest.file.name), Buffer.concat([bytes, Buffer.from('x')]));
+      await fs.writeFile(path.join(corrupt, manifest.file.name), bytes);
       assert.throws(() => runCli(['index', 'pull', '--from', corrupt]), /INTEGRITY_FAILED/i);
       await search(frame, 2, '4/4: Rejected publications — Marketplace retains the current index.');
       await installAndUninstall(page, frame, 'repository');
       await installAndUninstall(page, frame, 'user');
+      await checkReleasedInstall(page, frame);
     } finally {
       await browser.close();
     }

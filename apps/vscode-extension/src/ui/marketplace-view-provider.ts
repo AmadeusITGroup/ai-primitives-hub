@@ -11,8 +11,10 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import {
   resolveScoredBundleSearchKeys,
+  toBundleSearchKey,
 } from '@ai-primitives-hub/app';
 import {
+  type BundleRef,
   isContributableCollectionSource,
 } from '@ai-primitives-hub/core';
 import {
@@ -115,6 +117,7 @@ interface PrimitiveSearchDiagnostics {
 interface MarketplaceBundleIdentity {
   sourceId: string;
   bundleId: string;
+  version?: string;
   /** Member primitive file paths, used to attribute source-level index hits. */
   filePaths?: string[];
 }
@@ -135,6 +138,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
   private isLoadingBundles = false;
   private loadBundlesPending = false;
   private primitiveSearchGeneration = 0;
+  private indexedInstall?: { query: string; releases: Map<string, BundleRef> };
   private disposables: vscode.Disposable[] = [];
   private markDownIt: InstanceType<typeof MarkdownIt> | undefined;
   private readonly sanitizeOptions: sanitizeHtml.IOptions = {
@@ -699,7 +703,15 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
       }
       case 'install': {
         if (message.bundleId) {
-          await this.handleInstall(message.bundleId);
+          const selection = this.indexedInstall;
+          const indexedRelease = message.query !== undefined && message.sourceId && selection?.query === message.query
+            ? selection.releases.get(toBundleSearchKey({ sourceId: message.sourceId, bundleId: message.bundleId }))
+            : undefined;
+          if (message.query !== undefined && (!indexedRelease || indexedRelease.bundleVersion !== message.version)) {
+            vscode.window.showErrorMessage('The indexed release selection changed. Search again before installing.');
+            break;
+          }
+          await this.handleInstall(message.bundleId, indexedRelease);
         }
         break;
       }
@@ -784,6 +796,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
    */
   private async handlePrimitiveSearch(query: string): Promise<void> {
     const searchGeneration = ++this.primitiveSearchGeneration;
+    this.indexedInstall = undefined;
     if (!this.primitiveIndexService || !this._view) {
       this.logger.warn(
         `Marketplace semantic search skipped service=${String(this.primitiveIndexService !== undefined)} `
@@ -842,11 +855,22 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
             // Matched primitive path lets the resolver attribute a source-level
             // hit to the specific catalog bundle that contains this file.
             path: hit.primitive.path,
-            score: hit.score
+            score: hit.score,
+            indexedRelease: indexed.provenance ? { ...indexed, sourceId: canonicalSourceId } : undefined
           };
         }),
         catalogBundles
       );
+      if (searchGeneration !== this.primitiveSearchGeneration) {
+        return;
+      }
+      const releases = new Map<string, BundleRef>();
+      for (const { key, indexedRelease } of scoredKeys) {
+        if (indexedRelease) {
+          releases.set(key, indexedRelease);
+        }
+      }
+      this.indexedInstall = { query, releases };
       // The relevance cut lives in the shared search core (per-profile floors in
       // `@ai-primitives-hub/app`), so `result.hits` is already trimmed to the
       // relevant cluster before it reaches this projection.
@@ -867,6 +891,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
         type: 'primitiveSearchResults',
         query,
         bundleKeys,
+        releaseVersions: Array.from(releases, ([key, ref]) => [key, ref.bundleVersion]),
         diagnostics
       });
       this.logger.info(
@@ -874,6 +899,9 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
         + `catalogBundles=${String(catalogBundles.length)} bundleHits=${String(bundleKeys.length)}`
       );
     } catch (error) {
+      if (searchGeneration !== this.primitiveSearchGeneration) {
+        return;
+      }
       const reason = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Marketplace indexed search unavailable; using metadata search: ${reason}`);
       await this._view.webview.postMessage({
@@ -904,7 +932,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
       if (!bundle || typeof bundle !== 'object') {
         return [];
       }
-      const candidate = bundle as { sourceId?: unknown; id?: unknown; prompts?: unknown };
+      const candidate = bundle as { sourceId?: unknown; id?: unknown; version?: unknown; prompts?: unknown };
       if (typeof candidate.sourceId !== 'string' || typeof candidate.id !== 'string') {
         return [];
       }
@@ -917,7 +945,8 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
           .map((prompt) => (prompt as { file?: unknown }).file)
           .filter((file): file is string => typeof file === 'string' && file.length > 0)
         : undefined;
-      return [{ sourceId: candidate.sourceId, bundleId: candidate.id, filePaths }];
+      return [{ sourceId: candidate.sourceId, bundleId: candidate.id,
+        version: typeof candidate.version === 'string' ? candidate.version : undefined, filePaths }];
     });
   }
 
@@ -1081,8 +1110,9 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
   /**
    * Install a bundle
    * @param bundleId
+   * @param indexedRelease
    */
-  private async handleInstall(bundleId: string): Promise<void> {
+  private async handleInstall(bundleId: string, indexedRelease?: BundleRef): Promise<void> {
     try {
       this.logger.info(`Installing bundle from marketplace: ${bundleId}`);
 
@@ -1103,7 +1133,8 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
       }, async () => {
         await this.registryManager.installBundle(bundleId, {
           scope: scopeResult.scope,
-          version: 'latest',
+          version: indexedRelease?.bundleVersion ?? 'latest',
+          ...(indexedRelease ? { indexedRelease } : {}),
           commitMode: scopeResult.commitMode
         });
       });
