@@ -1123,9 +1123,23 @@ export class InstallRecordService {
     const takenOver = new Set(await Promise.all((input.takeOverPaths ?? []).map((taken) => this.toRelative(location.root, taken))));
     const released = this.releasePaths(target, bundleId, identity, takenOver);
     const releasedOther = other === undefined ? [] : this.releasePaths(other, bundleId, identity, takenOver);
+    // Keys of this bundle's earlier entries for the tool, such as a versioned id before an update.
+    const replacedKeys = new Set([target, ...(other === undefined ? [] : [other])].flatMap((file) => Object.entries(file.record.bundles)
+      .filter(([key, bundle]) => key !== bundleId && Object.hasOwn(bundle.tools, tool) && recordIdentityOf(key, bundle.tools[tool].version) === identity)
+      .map(([key]) => key)));
     const previous = this.removeSameIdentity(target.record, bundleId, identity, tool);
     const moved = other === undefined ? [] : this.removeSameIdentity(other.record, bundleId, identity, tool);
     previous.push(...moved);
+    // Files other entries declined in favour of an earlier key are now held by this key.
+    for (const file of [target, ...(other === undefined ? [] : [other])]) {
+      for (const bundle of Object.values(file.record.bundles)) {
+        for (const otherEntry of Object.values(bundle.tools)) {
+          if (otherEntry.declined?.some((item) => item.heldBy !== undefined && replacedKeys.has(item.heldBy)) === true) {
+            setDeclined(otherEntry, otherEntry.declined.map((item) => item.heldBy !== undefined && replacedKeys.has(item.heldBy) ? { ...item, heldBy: bundleId } : item));
+          }
+        }
+      }
+    }
     if (other !== undefined) {
       for (const prior of moved) {
         this.dropUnusedSource(other.record, prior.sourceId);
