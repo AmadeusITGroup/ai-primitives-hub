@@ -9,6 +9,9 @@
  * already-proven bundle fixture.
  */
 import {
+  createHash,
+} from 'node:crypto';
+import {
   copyFile,
   mkdir,
   mkdtemp,
@@ -50,6 +53,9 @@ import {
   IndexHarvestCommand,
 } from '../../src/commands/index-harvest';
 import {
+  IndexPullCommand,
+} from '../../src/commands/index-pull';
+import {
   IndexReportCommand,
 } from '../../src/commands/index-report';
 import {
@@ -80,7 +86,8 @@ const COMMAND_CLASSES = [
   IndexEvalCommand,
   IndexBenchCommand,
   IndexReportCommand,
-  IndexHarvestCommand
+  IndexHarvestCommand,
+  IndexPullCommand
 ];
 
 interface JsonEnvelope<T> {
@@ -191,6 +198,41 @@ describe('index commands', () => {
   });
 
   describe('index search', () => {
+    it('pulls a published index and searches it through the active hub', async () => {
+      const activeHub = new ActiveHubStore(
+        path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'active-hub.json'),
+        new NodeFileSystem()
+      );
+      await mkdir(path.join(workspace, 'xdg-config', 'ai-primitives-hub'), { recursive: true });
+      await activeHub.set('test-hub');
+
+      const published = path.join(workspace, 'published');
+      await mkdir(published);
+      const digest = `sha256:${'a'.repeat(64)}`;
+      const revision = `hub-index-${digest}`;
+      const index = JSON.parse(await readFile(indexFile, 'utf8')) as Record<string, unknown>;
+      const bytes = Buffer.from(JSON.stringify({
+        ...index, hubId: 'publisher/hub', sourceRevision: revision, searchProfileId: 'bm25-v1'
+      }));
+      await writeFile(path.join(published, 'index.json'), bytes);
+      await writeFile(path.join(published, 'manifest.json'), JSON.stringify({
+        kind: 'ai-primitives-hub/hub-index',
+        schemaVersion: 1,
+        hubId: 'publisher/hub',
+        generation: '2026-01-01T00:00:00Z',
+        indexDigest: digest,
+        sourceRevision: revision,
+        searchProfileId: 'bm25-v1',
+        file: { name: 'index.json', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+      }));
+
+      const pull = await run(['index', 'pull', '--from', published, '-o', 'json']);
+      expect(pull.exitCode, pull.stderr).toBe(0);
+      const search = await run(['index', 'search', '--query', 'hello', '-o', 'json']);
+      expect(search.exitCode, search.stderr).toBe(0);
+      expect(parseJson<{ hits: unknown[] }>(search.stdout).data.hits.length).toBeGreaterThan(0);
+    });
+
     it('finds the seeded prompt by query text', async () => {
       const result = await run(['index', 'search', '--query', 'hello', '--index', indexFile, '-o', 'json']);
       expect(result.exitCode).toBe(0);
@@ -427,6 +469,12 @@ describe('index commands', () => {
   });
 
   describe('index harvest', () => {
+    it('requires released content state for all-version harvesting', async () => {
+      const result = await run(['index', 'harvest', '--no-hub-config', '--all-versions', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('--all-versions requires --content-state released');
+    });
+
     it('fails with exit 1 when no hub ref is configured', async () => {
       const result = await run(['index', 'harvest', '-o', 'json']);
       expect(result.exitCode).toBe(1);

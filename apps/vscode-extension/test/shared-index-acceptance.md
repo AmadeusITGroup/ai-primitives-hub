@@ -1,0 +1,60 @@
+# Shared-index consumer acceptance
+
+This campaign launches a real VS Code extension host and the built CLI in an
+isolated HOME, XDG cache, workspace, user-data directory and extensions
+directory. It disables telemetry and update checks. Only VS Code input
+dialogs needed for fixture setup are scripted; Playwright types into the real
+Marketplace search box via a temporary loopback debugging port.
+
+From the repository root, with Node 24, pnpm, an installed VS Code and a
+display (or `xvfb-run -a` on Linux):
+
+```sh
+pnpm run test:acceptance:shared-index
+```
+
+By default the campaign builds two small synthetic embedded indexes locally.
+To exercise GitHub release downloads, use the test Hub's **exact** prerelease
+tags and a read-only token supplied through the environment:
+
+```sh
+APH_SHARED_INDEX_FROM_1='github:Amadeus-xDLC/test.ai-primitives-hub-config@acceptance-shared-index-20261211-1' \
+APH_SHARED_INDEX_FROM_2='github:Amadeus-xDLC/test.ai-primitives-hub-config@acceptance-shared-index-20261211-2' \
+APH_SHARED_INDEX_TOKEN="$(gh auth token)" \
+pnpm run test:acceptance:shared-index
+```
+
+These prereleases contain synthetic fixtures, not a Hub snapshot. Their tags
+deliberately do not use the `hub-index-` discovery prefix; they cannot become
+the default published index. They are not attested. Never put private source
+content or tokens into release fixtures.
+
+The CLI imports a synthetic local Hub and explicitly pulls generation one.
+The extension imports the same Hub and syncs synthetic local catalog metadata
+matching the index. The campaign searches through the Marketplace input,
+then pulls generation two, checks CLI versions and Marketplace embedded-index
+diagnostics, verifies pin/unpin selection against a separately rebuilt local
+index, and rejects rollback and a corrupt publication. From the search result,
+it installs and uninstalls the local fixture through the Marketplace at both
+repository (commit mode) and user scopes. It checks the installed file's
+contents, scope-specific record and checksum, Marketplace Installed state,
+removal, and preservation of an unrelated file. The repository is an isolated
+Git working tree; the test creates no commits.
+
+Both indexed versions project onto a single Marketplace collection card. The
+installable local fixture is version 1.0.0, independently of the published
+index; this does not verify version-specific installation from an index.
+
+This is **not** an end-to-end test of automated refresh, generation in CI,
+Artifactory, complete Marketplace catalog browsing, installation from a
+replicated catalog, local source/profile overlays, or publication attestation.
+Those paths still need implementation and acceptance coverage.
+
+Set `VSCODE_EXECUTABLE_PATH` to select an installed VS Code executable.
+Set `APH_SHARED_INDEX_OBSERVE_MS` to a number from 0 to 30000 to type slowly
+into the Marketplace search box and pause for that many milliseconds after
+each verified result. The Marketplace card uses local synthetic catalog
+metadata, not a catalog generated from the published index.
+Failed campaigns retain their temporary directory and print its path;
+`APH_SHARED_INDEX_KEEP=1` also retains successful runs. Do not put credentials
+or private source content in these fixtures.

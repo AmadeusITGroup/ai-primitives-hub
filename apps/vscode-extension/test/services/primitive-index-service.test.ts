@@ -107,6 +107,35 @@ suite('PrimitiveIndexService', () => {
     assert.strictEqual(result.hits[0]?.primitive.title, 'Hello Prompt');
   });
 
+  test('prefers a pinned publication over an existing current snapshot', async () => {
+    const currentPath = path.join(tempDir, 'current.json');
+    const pinnedPath = path.join(tempDir, 'published.json');
+    const builder = (indexPath: string): PrimitiveIndexService => new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexPath,
+      providerFactory: () => new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' })
+    });
+    await builder(currentPath).rebuild();
+    await fs.writeFile(path.join(bundleDir, 'prompts', 'hello.prompt.md'), '# Published Prompt\n\nA diagnostic prompt.\n');
+    await builder(pinnedPath).rebuild();
+
+    const store = {
+      getIndexPath: () => currentPath,
+      findPinnedIndexPath: () => Promise.resolve(pinnedPath)
+    };
+    const service = new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexKey: { hubId: 'my-hub-id', sourceRevision: 'current', searchProfileId: 'bm25-v1' },
+      indexStore: store,
+      providerFactory: () => {
+        throw new Error('search must not harvest');
+      }
+    });
+
+    const result = await service.search({ q: 'diagnostic' });
+    assert.strictEqual(result.hits[0]?.primitive.title, 'Published Prompt');
+  });
+
   test('uses the local-only search key provider instead of the rebuild key provider', async () => {
     const indexPath = path.join(tempDir, 'prebuilt-namespaced-index.json');
     const builder = new PrimitiveIndexService(context, {

@@ -25,6 +25,9 @@ import {
   HubHarvester,
 } from '../../src/harvest/hub-harvester';
 import {
+  buildZip,
+} from '../../src/writers/zip-writer';
+import {
   FakeGitHubApi,
 } from '../helpers/fake-github-api';
 import {
@@ -527,6 +530,134 @@ items:
     expect(r.error).toBe(0);
   });
 
+  describe('released content state', () => {
+    const seedRelease = (client: FakeGitHubApi, owner: string, repo: string, version: string, assetId = 2, includePrompt = true): Record<string, unknown> => {
+      const manifest = `id: pack\nversion: ${version}\nprompts:\n  - file: prompts/a.prompt.md\n    type: prompt\n`;
+      const zip = buildZip([
+        { path: 'deployment-manifest.yml', bytes: new TextEncoder().encode(manifest) },
+        ...(includePrompt ? [{ path: 'prompts/a.prompt.md', bytes: new TextEncoder().encode(`# A ${version}\n`) }] : [])
+      ]);
+      client.seedBytes(`/repos/${owner}/${repo}/releases/assets/${String(assetId)}`, zip);
+      const release = {
+        id: 1, tag_name: `pack-v${version}`, draft: false, prerelease: false, published_at: '2026-01-01T00:00:00Z',
+        assets: [
+          { id: 3, name: 'deployment-manifest.yml', size: manifest.length, url: '' },
+          { id: assetId, name: 'pack.bundle.zip', size: zip.byteLength, url: '' }
+        ]
+      };
+      client.seedJson(`/repos/${owner}/${repo}/releases?per_page=100&page=1`, [release]);
+      return release;
+    };
+
+    const releasedHarvester = (client: FakeGitHubApi, sources: HubSourceSpec[]): HubHarvester => new HubHarvester({
+      sources, client, contentState: 'released',
+      cache: new BlobCache(path.join(tmp, 'cache')),
+      progressFile: path.join(tmp, 'progress.jsonl')
+    });
+
+    it('indexes release archives, marks sources without a released state unsupported, and skips unchanged releases', async () => {
+      const client = new FakeGitHubApi();
+      seedRelease(client, 'o1', 'r1', '1.2.0');
+      const sources = [spec('src-1', 'o1', 'r1'), { ...spec('ac', 'o2', 'r2'), type: 'awesome-copilot' as const }];
+
+      const first = await releasedHarvester(client, sources).run();
+
+      expect(first.contentState).toBe('released');
+      expect(first.sourceCoverage.map((c) => [c.sourceId, c.state, c.primitives])).toEqual([
+        ['src-1', 'indexed', 1],
+        ['ac', 'unsupported', 0]
+      ]);
+      const [prim] = first.index.all();
+      expect(prim.bundle).toMatchObject({ bundleId: 'o1-r1-pack', bundleVersion: '1.2.0', provenance: { tag: 'pack-v1.2.0' } });
+
+      expect(first.sourceCoverage[0].bundles).toMatchObject([{ bundleId: 'o1-r1-pack', bundleVersion: '1.2.0', primitives: 1 }]);
+
+      const second = await releasedHarvester(client, sources).run();
+      expect(second.sourceCoverage[0]).toMatchObject({ state: 'skipped', bundles: first.sourceCoverage[0].bundles });
+      expect(second.index.all().map((p) => p.id)).toEqual([prim.id]);
+
+      const warmAgain = await releasedHarvester(client, sources).run();
+      expect(warmAgain.sourceCoverage[0].state).toBe('skipped');
+      expect(warmAgain.index.all().map((p) => p.id)).toEqual([prim.id]);
+
+      fs.rmSync(path.join(tmp, 'released-bundles.json'));
+      const third = await releasedHarvester(client, sources).run();
+      expect(third.sourceCoverage[0]).toMatchObject({ state: 'indexed', bundles: first.sourceCoverage[0].bundles });
+    });
+
+    it('does not resurrect primitives of a source that fails in a later run', async () => {
+      const client = new FakeGitHubApi();
+      seedRelease(client, 'o1', 'r1', '1.0.0');
+      await releasedHarvester(client, [spec('src-1', 'o1', 'r1')]).run();
+
+      client.seedJson('/repos/o1/r1/releases?per_page=100&page=1', [{
+        id: 9, tag_name: 'pack-v1.0.1', draft: false, prerelease: false, published_at: '2026-02-01T00:00:00Z',
+        assets: [{ id: 8, name: 'deployment-manifest.yml', size: 1, url: '' }, { id: 7, name: 'pack.bundle.zip', size: 1, url: '' }]
+      }]);
+      const result = await releasedHarvester(client, [spec('src-1', 'o1', 'r1')]).run();
+
+      expect(result.sourceCoverage[0].state).toBe('failed');
+      expect(result.index.all()).toEqual([]);
+    });
+
+    it('marks a release with a missing referenced file as failed, not complete', async () => {
+      const client = new FakeGitHubApi();
+      seedRelease(client, 'o1', 'r1', '1.0.0', 2, false);
+
+      const result = await releasedHarvester(client, [spec('src-1', 'o1', 'r1')]).run();
+
+      expect(result.sourceCoverage[0]).toMatchObject({ state: 'failed', message: expect.stringContaining('prompts/a.prompt.md') });
+      expect(result.index.all()).toEqual([]);
+    });
+
+    it('re-harvests caches created before release completeness checks', async () => {
+      const client = new FakeGitHubApi();
+      seedRelease(client, 'o1', 'r1', '1.0.0');
+      const sources = [spec('src-1', 'o1', 'r1')];
+      await releasedHarvester(client, sources).run();
+      const progressFile = path.join(tmp, 'progress.jsonl');
+      const progress = fs.readFileSync(progressFile, 'utf8');
+      expect(progress).toContain(':complete-v1');
+      fs.writeFileSync(progressFile, progress.replaceAll(':complete-v1', ''));
+
+      const result = await releasedHarvester(client, sources).run();
+
+      expect(result.sourceCoverage[0].state).toBe('indexed');
+    });
+
+    it('preserves every requested release and keeps warm caches separate from latest-only harvests', async () => {
+      const client = new FakeGitHubApi();
+      const firstRelease = seedRelease(client, 'o1', 'r1', '1.0.0', 20);
+      const secondRelease = seedRelease(client, 'o1', 'r1', '2.0.0', 21);
+      client.seedJson('/repos/o1/r1/releases?per_page=100&page=1', [firstRelease, secondRelease]);
+      const sources = [spec('src-1', 'o1', 'r1')];
+      const options = {
+        sources, client, contentState: 'released' as const,
+        cache: new BlobCache(path.join(tmp, 'cache')),
+        progressFile: path.join(tmp, 'progress.jsonl')
+      };
+      const latest = await new HubHarvester(options).run();
+      expect(latest.index.all().map((p) => p.bundle.bundleVersion)).toEqual(['2.0.0']);
+
+      const all = await new HubHarvester({ ...options, allVersions: true }).run();
+      const primitives = all.index.all();
+      expect(primitives.map((p) => p.bundle.bundleVersion)).toEqual(['1.0.0', '2.0.0']);
+      expect(new Set(primitives.map((p) => p.id)).size).toBe(2);
+      expect(all.sourceCoverage[0].bundles?.map((b) => [b.bundleVersion, b.primitives])).toEqual([
+        ['1.0.0', 1], ['2.0.0', 1]
+      ]);
+      fs.rmSync(path.join(tmp, 'primitives-snapshot.released-all.json'));
+      const repaired = await new HubHarvester({ ...options, allVersions: true }).run();
+      expect(repaired.sourceCoverage[0].state).toBe('indexed');
+      expect(repaired.index.all().map((p) => p.id)).toEqual(primitives.map((p) => p.id));
+      const warm = await new HubHarvester({ ...options, allVersions: true }).run();
+      expect(warm.sourceCoverage[0].state).toBe('skipped');
+      expect(warm.index.all().map((p) => p.id)).toEqual(primitives.map((p) => p.id));
+      const latestAgain = await new HubHarvester(options).run();
+      expect(latestAgain.index.all().map((p) => p.bundle.bundleVersion)).toEqual(['2.0.0']);
+    });
+  });
+
   describe('harvestHub pipeline', () => {
     it('throws when hubRepo is required but missing', async () => {
       await expect(harvestHub({})).rejects.toThrow('hubRepo is required');
@@ -673,6 +804,7 @@ items:
       await expect(harvestHub({
         hubConfigFile: configFile,
         dryRun: true,
+        unresolvedSources: 'fail',
         httpClient: new SourceAwareHarvestHttpClient(404),
         outFile: path.join(tmp, 'private-index.json'),
         progressFile: path.join(tmp, 'private-progress.jsonl'),
@@ -692,6 +824,42 @@ items:
       });
     });
 
+    it('records unresolved sources as failed and keeps harvesting by default', async () => {
+      const configFile = path.join(tmp, 'record-unresolved-config.yml');
+      fs.writeFileSync(configFile, [
+        'sources:',
+        '  - id: private-source',
+        '    type: github',
+        '    url: https://github.com/owner/repo',
+        'profiles: []',
+        ''
+      ].join('\n'));
+
+      const result = await harvestHub({
+        hubConfigFile: configFile,
+        dryRun: true,
+        httpClient: new SourceAwareHarvestHttpClient(404),
+        outFile: path.join(tmp, 'record-unresolved-index.json'),
+        progressFile: path.join(tmp, 'record-unresolved-progress.jsonl'),
+        cacheDir: path.join(tmp, 'record-unresolved-cache')
+      }, {
+        AI_PRIMITIVES_HUB_GH_APP_AUTH_ENABLED: 'true',
+        GH_TOKEN: 'generic-token'
+      });
+
+      expect(result.sourceCoverage).toEqual([expect.objectContaining({
+        sourceId: 'private-source',
+        state: 'failed',
+        message: expect.stringContaining('GH_APP_AUTH_CONFIG_MISSING')
+      })]);
+    });
+
+    it('rejects an invalid unresolved-source policy from the environment', async () => {
+      await expect(harvestHub({ noHubConfig: true, dryRun: true }, {
+        AI_PRIMITIVES_HUB_UNRESOLVED_SOURCES: 'ignore'
+      })).rejects.toThrow('AI_PRIMITIVES_HUB_UNRESOLVED_SOURCES');
+    });
+
     it('preserves the complete source preflight report on a fail-closed harvest error', async () => {
       const configFile = path.join(tmp, 'structured-preflight-config.yml');
       fs.writeFileSync(configFile, [
@@ -706,6 +874,7 @@ items:
       await expect(harvestHub({
         hubConfigFile: configFile,
         dryRun: true,
+        unresolvedSources: 'fail',
         httpClient: new SourceAwareHarvestHttpClient(404, true),
         outFile: path.join(tmp, 'structured-preflight-index.json'),
         progressFile: path.join(tmp, 'structured-preflight-progress.jsonl'),

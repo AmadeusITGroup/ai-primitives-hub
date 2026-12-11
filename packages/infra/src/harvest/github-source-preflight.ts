@@ -64,6 +64,12 @@ export class GitHubSourcePreflightError extends Error {
   }
 }
 
+/** Outcome of App preparation when only some routes could be set up. */
+export interface GitHubAppPreparationResult {
+  /** Routes (as derived by {@link deriveGitHubAppRoutes}) that could not be set up. */
+  unavailableRoutes: readonly string[];
+}
+
 export interface GitHubSourcePreflightOptions {
   /** Build a client for the requested category and credential provider. */
   clientFactory: (
@@ -75,15 +81,25 @@ export interface GitHubSourcePreflightOptions {
   genericTokenProvider?: TokenProvider;
   /** Provider used only for sources whose generic checks require App auth. */
   appTokenProvider?: TokenProvider;
-  /** Optional setup hook called after generic checks and before App checks. */
+  /**
+   * Optional setup hook called after generic checks and before App checks.
+   * It may report routes it could not set up; their candidates are
+   * unresolved with `GH_APP_AUTH_SETUP_FAILED` and are not probed.
+   */
   prepareAppAuthentication?: (
     routes: readonly string[],
     targets: readonly GitHubRepositoryTarget[]
-  ) => Promise<void>;
+  ) => Promise<void | GitHubAppPreparationResult>;
   /** Public credential policy. `auto` and `generic` are authenticated; `anonymous` is rejected. */
   publicAuthMode?: GitHubPublicAuthMode;
   /** Include release metadata in the required operation set for install/update callers. */
   includeReleases?: boolean;
+  /**
+   * Content the caller will read. `released` checks release metadata instead
+   * of branch content, so sources are not rejected for branch-only problems
+   * (for example a default branch other than the configured one).
+   */
+  contentState?: 'branch' | 'released';
   /** Safe diagnostic sink; never receives credential values. */
   onLog?: (message: string) => void;
 }
@@ -150,11 +166,13 @@ export async function preflightGitHubSources(
   }
 
   const appRoutes = deriveGitHubAppRoutes(appCandidates.map((candidate) => candidate.target));
+  let unavailableRoutes = new Set<string>();
   if (appCandidates.length > 0 && options.prepareAppAuthentication !== undefined) {
-    await options.prepareAppAuthentication(
+    const preparation = await options.prepareAppAuthentication(
       appRoutes,
       appCandidates.map((candidate) => candidate.target)
     );
+    unavailableRoutes = new Set(preparation?.unavailableRoutes);
   }
   // App setup/preparation runs after the authenticated generic checks. Re-run
   // the App-only checks for those candidates now that routes/configuration are
@@ -162,12 +180,14 @@ export async function preflightGitHubSources(
   if (appCandidates.length > 0) {
     for (const candidate of appCandidates) {
       const resultIndex = results.findIndex((result) => result.sourceId === candidate.source.id);
-      const appResult = await validateAppCandidate(
-        candidate.source,
-        candidate.target,
-        candidate.operations,
-        options
-      );
+      const appResult = unavailableRoutes.has(deriveGitHubAppRoutes([candidate.target])[0])
+        ? unresolved(candidate.source, candidate.target, candidate.operations, 'GH_APP_AUTH_SETUP_FAILED')
+        : await validateAppCandidate(
+          candidate.source,
+          candidate.target,
+          candidate.operations,
+          options
+        );
       if (resultIndex !== -1) {
         results[resultIndex] = appResult;
       }
@@ -250,7 +270,7 @@ async function classifySource(
     return unresolved(source, target, visibility.operations, 'GH_SOURCE_VISIBILITY_AMBIGUOUS');
   }
 
-  const generic = await probeSource(source, genericClient, options.includeReleases === true, true);
+  const generic = await probeSource(source, genericClient, probeScope(options), true);
   if (!generic.ok) {
     return unresolved(
       source,
@@ -284,7 +304,7 @@ async function validateAppCandidate(
   } catch {
     return unresolved(source, target, genericOperations, 'GH_SOURCE_PREFLIGHT_UNRESOLVED');
   }
-  const authenticated = await probeSource(source, appClient, options.includeReleases === true);
+  const authenticated = await probeSource(source, appClient, probeScope(options));
   if (!authenticated.ok) {
     return unresolved(source, target, [...genericOperations, ...authenticated.operations], errorCode(authenticated.error));
   }
@@ -338,10 +358,19 @@ async function probeRepositoryMetadata(source: HubSourceSpec, client: GitHubApi)
   }
 }
 
+type ProbeScope = 'branch' | 'branch-and-releases' | 'releases';
+
+function probeScope(options: GitHubSourcePreflightOptions): ProbeScope {
+  if (options.contentState === 'released') {
+    return 'releases';
+  }
+  return options.includeReleases === true ? 'branch-and-releases' : 'branch';
+}
+
 async function probeSource(
   source: HubSourceSpec,
   client: GitHubApi,
-  includeReleases: boolean,
+  scope: ProbeScope,
   skipRepositoryMetadata = false
 ): Promise<ProbeResult> {
   const operations: string[] = [];
@@ -368,6 +397,10 @@ async function probeSource(
     if (failedRepository !== undefined) {
       return failedRepository;
     }
+  }
+  if (scope === 'releases') {
+    const failedReleases = await run('release metadata', () => client.getJson(`${repositoryPath}/releases?per_page=1`));
+    return failedReleases ?? { ok: true, operations, authenticationRequired: false, rateLimitExceeded: false };
   }
   const commitPath = `${repositoryPath}/commits/${encodeURIComponent(source.branch)}`;
   operations.push('default branch commit');
@@ -408,7 +441,7 @@ async function probeSource(
       return failedPlugins;
     }
   }
-  if (includeReleases) {
+  if (scope === 'branch-and-releases') {
     const failedReleases = await run('release metadata', () => client.getJson(`${repositoryPath}/releases`));
     if (failedReleases !== undefined) {
       return failedReleases;

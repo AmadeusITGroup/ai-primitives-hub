@@ -113,12 +113,14 @@ export class HarvestProgressLog {
     await this.append({ ...ev, kind: 'skip', ts: Date.now() });
   }
 
-  public shouldResume(sourceId: string, bundleId: string, commitSha: string): boolean {
+  public shouldResume(sourceId: string, bundleId: string, commitSha: string, acceptCompletedSkip = false): boolean {
     const cur = this.state.get(keyOf(sourceId, bundleId));
     if (!cur) {
       return true;
     }
-    return !(cur.status === 'done' && cur.commitSha === commitSha);
+    const complete = cur.status === 'done'
+      || (acceptCompletedSkip && cur.status === 'skip' && cur.reason === 'already-harvested');
+    return !(complete && cur.commitSha === commitSha);
   }
 
   public projectState(): Map<string, BundleState> {
