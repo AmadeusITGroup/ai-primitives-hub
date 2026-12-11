@@ -469,6 +469,28 @@ describe('index commands', () => {
   });
 
   describe('index harvest', () => {
+    it('reports an incomplete released harvest as a structured error', async () => {
+      const request = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockRejectedValue(new Error('offline'));
+      try {
+        const result = await run([
+          'index', 'harvest', '--no-hub-config', '--content-state', 'released',
+          '--extra-source', 'id=fixtures,type=github,url=https://github.com/example/fixtures',
+          '--out-file', path.join(workspace, 'harvest-index.json'),
+          '--progress-file', path.join(workspace, 'harvest-progress.jsonl'),
+          '--cache-dir', path.join(workspace, 'harvest-cache'),
+          '-o', 'json'
+        ]);
+        expect(result.exitCode).toBe(1);
+        expect(parseJson(result.stdout)).toMatchObject({
+          status: 'error',
+          errors: [{ code: 'INDEX.HARVEST_INCOMPLETE' }],
+          data: { totals: { error: 1 } }
+        });
+      } finally {
+        request.mockRestore();
+      }
+    });
+
     it('requires released content state for all-version harvesting', async () => {
       const result = await run(['index', 'harvest', '--no-hub-config', '--all-versions', '-o', 'json']);
       expect(result.exitCode).toBe(1);
