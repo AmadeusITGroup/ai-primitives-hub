@@ -13,7 +13,6 @@ import * as path from 'node:path';
 import {
   compareCodeUnits,
   type DeclinedFile,
-  type SkippedItem,
   describeRecordError,
   FORBIDDEN_KEYS,
   type InstallRecord,
@@ -29,6 +28,7 @@ import {
   type RecordLocation,
   relativeInside,
   repositoryLocations,
+  type SkippedItem,
   type SourceRecord,
   type SourceType,
   TARGET_TYPES,
