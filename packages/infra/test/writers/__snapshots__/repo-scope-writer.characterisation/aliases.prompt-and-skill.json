@@ -24,10 +24,10 @@
     "written": [
       "/workspace/.github/skills/foo/SKILL.md",
       "/workspace/.github/skills/foo/references/ref.md",
-      "/workspace/.github/skills/foo/scripts/run.sh"
+      "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz/SKILL.md"
     ],
     "skipped": [
-      "skills/baz/SKILL.md",
       "chatmodes/x.chatmode.md",
       "agents/x.agent.md",
       "instructions/x.instructions.md",
@@ -35,17 +35,20 @@
       "mcp-servers/x.mcp.json"
     ],
     "skillDirs": [
-      "/workspace/.github/skills/foo"
+      "/workspace/.github/skills/foo",
+      "/workspace/.github/skills/baz"
     ],
     "writtenBundlePaths": [
       "skills/foo/SKILL.md",
       "skills/foo/references/ref.md",
-      "skills/foo/scripts/run.sh"
+      "skills/foo/scripts/run.sh",
+      "skills/baz/SKILL.md"
     ],
     "installedPaths": {
       "skills/foo/SKILL.md": "skills/foo/SKILL.md",
       "skills/foo/references/ref.md": "skills/foo/references/ref.md",
-      "skills/foo/scripts/run.sh": "skills/foo/scripts/run.sh"
+      "skills/foo/scripts/run.sh": "skills/foo/scripts/run.sh",
+      "skills/baz/SKILL.md": "skills/baz/SKILL.md"
     },
     "rollbackSnapshots": [
       {
@@ -59,10 +62,15 @@
       {
         "path": "/workspace/.github/skills/foo/scripts/run.sh",
         "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/baz/SKILL.md",
+        "bytes": null
       }
     ]
   },
   "disk": {
+    "/workspace/.github/skills/baz/SKILL.md": "# Renamed skill\n",
     "/workspace/.github/skills/foo/SKILL.md": "# Skill\n",
     "/workspace/.github/skills/foo/references/ref.md": "# Reference\n",
     "/workspace/.github/skills/foo/scripts/run.sh": "#!/bin/sh\n"

@@ -540,6 +540,20 @@ prompts:
     expect(await fs.exists(promptFile)).toBe(false);
   });
 
+  it('removes the directory of a skill declared with a kind alias such as skills (#774)', async () => {
+    const fs = new InMemoryFileSystem();
+    const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
+    const skillDir = path.join(WORKSPACE_ROOT, '.github', 'skills', 'baz');
+    fs.seed(path.join(skillDir, 'SKILL.md'), '# Skill');
+
+    await writer.remove('governed-bundle', {
+      formatVersion: 1,
+      items: [{ id: 'baz', path: 'skills/baz/SKILL.md', kind: 'skills' }]
+    });
+
+    expect(await fs.exists(skillDir)).toBe(false);
+  });
+
   it('removes skill directories', async () => {
     const fs = new InMemoryFileSystem();
     const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
