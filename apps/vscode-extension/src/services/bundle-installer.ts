@@ -148,6 +148,8 @@ export interface RepositoryUpdateInPlace {
   location?: RecordLocation;
   /** Root-relative paths of the old entry modified or missing before the write. */
   modified: ReadonlySet<string>;
+  /** Bundle id whose MCP servers the update removes, once the user has answered about files in the way. */
+  replacedMcpServersOf?: string;
 }
 
 /** A user install on the shared user record, prepared before any file is written. */
@@ -1211,9 +1213,8 @@ export class BundleInstaller {
   ): Promise<InstalledBundle> {
     // A source recorded from another hub is refused before the old MCP servers are removed.
     await this.checkUpdateSourceHub(bundle, options, inPlace);
-    // MCP config entries are merged, not recorded: refresh them as before.
-    await this.uninstallMcpServers(installed.bundleId, options.scope);
-    const updated = await this.installFromBuffer(bundle, bundleBuffer, options, sourceType, inPlace);
+    // MCP config entries are merged, not recorded: refresh them as before, after any question about files in the way.
+    const updated = await this.installFromBuffer(bundle, bundleBuffer, options, sourceType, { ...inPlace, replacedMcpServersOf: installed.bundleId });
     this.logger.info('Bundle updated successfully');
     return updated;
   }
@@ -1261,7 +1262,7 @@ export class BundleInstaller {
    * @param options
    * @param sourceType
    * @param inPlace - For a repository update: the old entry, read before the write.
-   *   For a user update on the shared user record, only `previousBundleId` is read.
+   *   For a user update on the shared user record, only `previousBundleId` and `replacedMcpServersOf` are read.
    */
   public async installFromBuffer(
     bundle: Bundle,
@@ -1495,6 +1496,9 @@ export class BundleInstaller {
       // Step 9: Install MCP servers if defined (skip for skills bundles)
       if (installSkillsToCopilotDir) {
         this.logger.debug('Skills bundle - skipping MCP servers and Copilot sync (already installed to ~/.copilot/skills/)');
+        if (inPlace?.replacedMcpServersOf !== undefined) {
+          await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
+        }
         if (user) {
           // The user record is the store of this install: RegistryStorage is not written.
           await this.recordUserInstall(bundle, user, outcome.write.written);
@@ -1510,6 +1514,9 @@ export class BundleInstaller {
         if (options.scope === 'user' && user === undefined) {
           // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
           await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+        }
+        if (inPlace?.replacedMcpServersOf !== undefined) {
+          await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
         }
         // Skills bundles going through repository scope should still skip MCP servers
         if (!isSkillsBundle) {
