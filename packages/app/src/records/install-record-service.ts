@@ -841,12 +841,13 @@ export class InstallRecordService {
    * @param bundleId - Key of the bundle being installed.
    * @param identity - Its identity; entries of the same identity are its own.
    * @param paths - Record-relative paths to release.
-   * @returns The files removed.
+   * @returns The files removed, and whether any entry's declined files changed.
    */
-  private releasePaths(file: LoadedRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): ReleasedRecordFile[] {
+  private releasePaths(file: LoadedRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): { released: ReleasedRecordFile[]; changed: boolean } {
     const released: ReleasedRecordFile[] = [];
+    let changed = false;
     if (paths.size === 0) {
-      return released;
+      return { released, changed };
     }
     for (const [key, bundle] of Object.entries(file.record.bundles)) {
       for (const [tool, entry] of Object.entries(bundle.tools)) {
@@ -856,6 +857,7 @@ export class InstallRecordService {
         const taken = entry.files.filter((recorded) => paths.has(recorded.path));
         released.push(...taken.map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
         entry.files = entry.files.filter((recorded) => !paths.has(recorded.path));
+        changed ||= taken.length > 0 || (entry.declined ?? []).some((declined) => paths.has(declined.path) && declined.heldBy !== bundleId);
         setDeclined(entry, [
           // A file this entry gave up earlier stays declined, now held by the bundle that takes it.
           ...(entry.declined ?? []).map((declined) => paths.has(declined.path) ? { path: declined.path, heldBy: bundleId } : declined),
@@ -863,7 +865,7 @@ export class InstallRecordService {
         ]);
       }
     }
-    return released;
+    return { released, changed };
   }
 
   // Also removes the bundle when no tool is left.
@@ -1121,8 +1123,10 @@ export class InstallRecordService {
 
     const identity = recordIdentityOf(bundleId, input.version);
     const takenOver = new Set(await Promise.all((input.takeOverPaths ?? []).map((taken) => this.toRelative(location.root, taken))));
-    const released = this.releasePaths(target, bundleId, identity, takenOver);
-    const releasedOther = other === undefined ? [] : this.releasePaths(other, bundleId, identity, takenOver);
+    const { released } = this.releasePaths(target, bundleId, identity, takenOver);
+    const { released: releasedOther, changed: releaseChangedOther } = other === undefined
+      ? { released: [], changed: false }
+      : this.releasePaths(other, bundleId, identity, takenOver);
     // Keys of this bundle's earlier entries for the tool, such as a versioned id before an update.
     const replacedKeys = new Set([target, ...(other === undefined ? [] : [other])].flatMap((file) => Object.entries(file.record.bundles)
       .filter(([key, bundle]) => key !== bundleId && Object.hasOwn(bundle.tools, tool) && recordIdentityOf(key, bundle.tools[tool].version) === identity)
@@ -1215,7 +1219,7 @@ export class InstallRecordService {
     this.clearUnknown(target.record, bundleId, identity);
 
     const warnings = [...(await this.save(location, target.record)).warnings];
-    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther.length > 0 || remappedOther || sync.changed.has(other))) {
+    if (other !== undefined && (moved.length > 0 || clearedOther || releaseChangedOther || remappedOther || sync.changed.has(other))) {
       try {
         warnings.push(...(await this.saveOther(other)));
       } catch (cause) {
