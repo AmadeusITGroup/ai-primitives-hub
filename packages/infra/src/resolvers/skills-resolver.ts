@@ -221,10 +221,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
       if (files.some((file) => file.path === 'SKILL.md')) {
         skillId = candidate;
         entries = files;
-        // Hashed as the local skills adapter hashes it: the top-level files, read as text.
-        const text = new TextDecoder('utf-8', { ignoreBOM: true });
-        contentHash = localSkillContentHash(files.filter((file) => !file.path.includes('/'))
-          .map((file) => ({ name: file.path, content: text.decode(file.bytes) })));
+        contentHash = await localSkillHashOf(this.opts.fs, skillRoot);
         break;
       }
     }
@@ -456,6 +453,29 @@ const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> 
   };
   await walk(dir, '');
   return files;
+};
+
+/**
+ * A local skill's content hash, read as the local skills adapter reads it:
+ * every top-level entry that is not a folder, links included, as text. An
+ * entry that cannot be read as a file, such as a link to a folder, is left
+ * out; the adapter does not list such a skill at all.
+ * @param fs Filesystem port.
+ * @param skillRoot Absolute skill folder.
+ */
+const localSkillHashOf = async (fs: FileSystem, skillRoot: string): Promise<string> => {
+  const files: { name: string; content: string }[] = [];
+  for (const entry of await fs.readDirEntries(skillRoot)) {
+    if (entry.isDirectory) {
+      continue;
+    }
+    try {
+      files.push({ name: entry.name, content: await fs.readFile(path.join(skillRoot, entry.name)) });
+    } catch {
+      // Not readable as a file.
+    }
+  }
+  return localSkillContentHash(files);
 };
 
 // Source ids stay built from the root as configured, so they do not change with path decoding.
