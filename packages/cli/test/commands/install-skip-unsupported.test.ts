@@ -318,6 +318,15 @@ describe('install --skip-unsupported', () => {
       expect(await listFiles(kiroDir)).toEqual(['steering/hello.prompt.md']);
     });
 
+    it('install --dry-run leaves out the recorded items without the flag, as the install does', async () => {
+      expect((await install()).exitCode).toBe(0);
+
+      const preview = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '--dry-run', '-o', 'json']);
+
+      expect(preview.exitCode, preview.stdout).toBe(0);
+      expect(parseJson<{ skipped: unknown[] }>(preview.stdout).data.skipped).toEqual([HOOK_SKIP]);
+    });
+
     it('update installs a new version leaving out the same items', async () => {
       expect((await install()).exitCode).toBe(0);
       publish('1.1.0');

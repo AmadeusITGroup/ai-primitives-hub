@@ -455,16 +455,22 @@ async function planDryRunInstall(
   const writer = createWriterFactory(ctx, opts)(target);
   const skipUnsupported = opts.skipUnsupported === true;
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported, conflictPolicy });
+  // The choices the install applies: files the user kept in place (unless --force), and items skipped before.
+  const declined = new Set((force ? [] : await declinedDestinations(recorded, bundleId, manifest.version, target.type))
+    .map((file) => path.resolve(file.path)));
+  const skippedBefore = new Set(await recordedSkips(recorded, bundleId, manifest.version, target.type));
   // In the order the install checks them: two items on one file, then files in the way.
   if (!skipUnsupported && plan.collisions.length > 0) {
     throw new TargetWriteCollisionError(plan.collisions);
   }
-  if (plan.conflicts.length > 0) {
-    throw new TargetWriteConflictError(plan.conflicts);
+  const conflicts = plan.conflicts.filter((conflict) => !declined.has(path.resolve(conflict.path)));
+  if (conflicts.length > 0) {
+    throw new TargetWriteConflictError(conflicts);
   }
-  const planned = plan.destinations ?? [];
-  if (plan.skipped.length > 0 && (!skipUnsupported || planned.length === 0)) {
-    throw new TargetWriteRejectedError(plan.skipped);
+  const planned = (plan.destinations ?? []).filter((destination) => !declined.has(path.resolve(destination)));
+  const unexpected = skipUnsupported ? plan.skipped : plan.skipped.filter((bundlePath) => !skippedBefore.has(bundlePath));
+  if (plan.skipped.length > 0 && ((!skipUnsupported && unexpected.length > 0) || planned.length === 0)) {
+    throw new TargetWriteRejectedError(skipUnsupported ? plan.skipped : unexpected);
   }
   return { files: planned, skipped: unsupportedContent(target, plan.skipped), overwritten: overwrittenOutput(plan.overwritten) };
 }

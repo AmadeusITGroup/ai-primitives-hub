@@ -103,6 +103,14 @@ describe('declined files', () => {
     expect((await entry()).declined).toEqual([{ path: PROMPT }]);
   });
 
+  it('install --dry-run leaves a declined file out, as the install does', async () => {
+    const result = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--dry-run', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect((JSON.parse(result.stdout) as { data: { files: string[] } }).data.files).not.toContain(prompt());
+    expect(await readFile(prompt(), 'utf8')).toBe('# Mine\n');
+  });
+
   it('--force replaces a declined file and clears the choice', async () => {
     const result = await run(['install', 'local-foo', '--from', bundleDir, '--target', 'repo-vscode', '--force', '-o', 'json']);
 
