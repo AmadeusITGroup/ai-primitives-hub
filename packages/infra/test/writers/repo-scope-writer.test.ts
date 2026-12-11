@@ -603,7 +603,11 @@ prompts:
     const plan = await writer.preflight(files);
     const result = await writer.write(files);
 
-    expect(plan).toEqual({ writable: ['skills/team-a/checks/SKILL.md'], skipped: ['skills/team-b/checks/SKILL.md'] });
+    expect(plan).toEqual({
+      writable: ['skills/team-a/checks/SKILL.md'],
+      skipped: ['skills/team-b/checks/SKILL.md'],
+      destinations: [path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md')]
+    });
     expect(result.skipped).toEqual(['skills/team-b/checks/SKILL.md']);
     expect(result.installedPaths).toEqual({ 'skills/team-a/checks/SKILL.md': 'skills/checks/SKILL.md' });
     expect(await fs.readFile(path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md'))).toBe('# A');
@@ -627,7 +631,11 @@ prompts:
     const plan = await writer.preflight(files);
     const result = await writer.write(files);
 
-    expect(plan).toEqual({ writable: ['skills/team-b/checks/SKILL.md'], skipped: ['skills/team-a/checks/SKILL.md'] });
+    expect(plan).toEqual({
+      writable: ['skills/team-b/checks/SKILL.md'],
+      skipped: ['skills/team-a/checks/SKILL.md'],
+      destinations: [path.join(WORKSPACE_ROOT, '.github', 'skills', 'checks', 'SKILL.md')]
+    });
     expect(result.installedPaths).toEqual({ 'skills/team-b/checks/SKILL.md': 'skills/checks/SKILL.md' });
   });
 

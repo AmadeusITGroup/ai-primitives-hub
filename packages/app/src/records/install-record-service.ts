@@ -58,6 +58,8 @@ import {
   writeMcpServers,
 } from './mcp-servers';
 import {
+  type ChangedRecordedFile,
+  findChangedFiles,
   findModifiedFiles,
 } from './modified-files';
 import {
@@ -206,6 +208,8 @@ export interface StatusRow {
   needsReinstall: boolean;
   /** The shared hub the entry's source came from, when recorded. */
   hubId?: string;
+  /** With `checkFiles`: the entry's files that are missing or edited, sorted; absent when none. */
+  changedFiles?: ChangedRecordedFile[];
 }
 
 /** One tool entry of a bundle, with the record file holding it. */
@@ -1475,26 +1479,33 @@ export class InstallRecordService {
    * One status row per (bundle, tool) entry of the given record files, sorted.
    * An entry in both repository files at one root is listed once.
    * @param locations - Record files to list.
+   * @param options
+   * @param options.checkFiles
    * @throws {RegistryError} Any `RECORD.*` error from loading a file.
    */
-  public async listEntries(locations: readonly RecordLocation[]): Promise<StatusRow[]> {
+  public async listEntries(locations: readonly RecordLocation[], options: { checkFiles?: boolean } = {}): Promise<StatusRow[]> {
     const sources = new Map<string, InstallRecord['sources']>();
     for (const location of locations) {
       sources.set(location.path, (await this.store.load(location)).record.sources);
     }
-    const rows: StatusRow[] = (await this.listToolEntries(locations)).map(({ location, bundleId, tool, entry }) => {
+    const rows: StatusRow[] = [];
+    for (const { location, bundleId, tool, entry } of await this.listToolEntries(locations)) {
       const recorded = sources.get(location.path);
       const hubId = recorded !== undefined && Object.hasOwn(recorded, entry.sourceId) ? recorded[entry.sourceId].hubId : undefined;
-      return {
+      const changedFiles = options.checkFiles === true
+        ? await findChangedFiles(this.fs, location.root, entry.files)
+        : [];
+      rows.push({
         bundleId,
         tool,
         level: location.level,
         version: entry.version,
         record: location.path,
         needsReinstall: tool === UNKNOWN_TOOL_NAME || entry.needsReinstall === true,
-        ...(typeof hubId === 'string' && hubId !== '' ? { hubId } : {})
-      };
-    });
+        ...(typeof hubId === 'string' && hubId !== '' ? { hubId } : {}),
+        ...(changedFiles.length === 0 ? {} : { changedFiles })
+      });
+    }
     return rows.toSorted((left, right) =>
       compareCodeUnits(left.bundleId, right.bundleId) || compareCodeUnits(left.tool, right.tool) || compareCodeUnits(left.record, right.record));
   }

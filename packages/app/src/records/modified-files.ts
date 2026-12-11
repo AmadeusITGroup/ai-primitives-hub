@@ -46,21 +46,55 @@ const contentFile = async (fs: RecordFs, leaf: string): Promise<string | undefin
   return resolved !== undefined && (await fs.lstat(resolved))?.kind === 'file' ? resolved : undefined;
 };
 
-const isModified = async (fs: RecordFs, root: string, file: RecordedFileCheck): Promise<boolean> => {
+/** A recorded file whose bytes are no longer the ones installed. */
+export interface ChangedRecordedFile {
+  /** Path relative to the root, forward slashes. */
+  path: string;
+  /** `missing` when no file is there, `modified` when its bytes differ or cannot be checked. */
+  state: 'missing' | 'modified';
+}
+
+const fileState = async (fs: RecordFs, root: string, file: RecordedFileCheck): Promise<ChangedRecordedFile['state'] | undefined> => {
   const target = await resolveDeleteTarget(fs, root, file.path);
-  if (target.status !== 'delete' || file.checksum === undefined) {
-    return true;
+  if (target.status !== 'delete') {
+    return target.status === 'missing' ? 'missing' : 'modified';
   }
   const content = await contentFile(fs, target.absolute);
   if (content === undefined) {
-    return true;
+    return (await fs.lstat(target.absolute)) === undefined ? 'missing' : 'modified';
+  }
+  if (file.checksum === undefined) {
+    return 'modified';
   }
   try {
-    return (await fs.hashFile(content)) !== toRecordChecksum(file.checksum);
+    return (await fs.hashFile(content)) === toRecordChecksum(file.checksum) ? undefined : 'modified';
   } catch {
     // A file that cannot be read cannot be shown to be unchanged: keep it.
-    return true;
+    return 'modified';
   }
+};
+
+const isModified = async (fs: RecordFs, root: string, file: RecordedFileCheck): Promise<boolean> =>
+  await fileState(fs, root, file) !== undefined;
+
+/**
+ * The recorded files that are missing or changed since the install, sorted by path.
+ * @param fs - Filesystem port.
+ * @param root - Root the paths are relative to.
+ * @param files - Recorded files with their checksums.
+ */
+export const findChangedFiles = async (fs: RecordFs, root: string, files: readonly RecordedFileCheck[]): Promise<ChangedRecordedFile[]> => {
+  const changed = new Map<string, ChangedRecordedFile['state']>();
+  for (const file of files) {
+    if (!changed.has(file.path)) {
+      const state = await fileState(fs, root, file);
+      if (state !== undefined) {
+        changed.set(file.path, state);
+      }
+    }
+  }
+  return [...changed].map(([changedPath, state]) => ({ path: changedPath, state }))
+    .toSorted((left, right) => (left.path < right.path ? -1 : (left.path > right.path ? 1 : 0)));
 };
 
 /**
