@@ -716,8 +716,10 @@ export class BundleInstaller {
       modified: prepared.modified
     }));
     this.logWarnings(warnings);
+    // A file the user chose to keep is not this install's, but retiring the profile's copy must not delete it.
+    const kept = (destinations?.declined ?? []).map((item) => item.path);
     for (const id of prepared.profileEntryIds) {
-      await this.retireProfileEntry(id, root);
+      await this.retireProfileEntry(id, root, kept);
     }
     // The profile's unsync reads its bundle cache, so the old versions' caches go last.
     for (const id of new Set([...prepared.replacedBundleIds, ...prepared.profileEntryIds])) {
