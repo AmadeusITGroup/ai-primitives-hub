@@ -14,9 +14,10 @@
         },
         "skipPaths": ["deployment-manifest.yml", "README.md"],
         "mcpConfig": {
-          "path": "${vscodeUserDir}/mcp.json",
-          "serversKey": "servers",
-          "supportsInputs": true
+          "path": "${copilotHome}/mcp-config.json",
+          "serversKey": "mcpServers",
+          "copilotNative": true,
+          "envPlaceholderStyle": "bare"
         }
       },
       "repository": {
@@ -32,9 +33,10 @@
         },
         "skipPaths": ["deployment-manifest.yml", "README.md"],
         "mcpConfig": {
-          "path": "${workspaceRoot}/.vscode/mcp.json",
-          "serversKey": "servers",
-          "supportsInputs": true
+          "path": "${workspaceRoot}/.mcp.json",
+          "serversKey": "mcpServers",
+          "copilotNative": true,
+          "envPlaceholderStyle": "bare"
         }
       }
     },
@@ -52,9 +54,10 @@
         },
         "skipPaths": ["deployment-manifest.yml", "README.md"],
         "mcpConfig": {
-          "path": "${vscodeUserDir}/mcp.json",
-          "serversKey": "servers",
-          "supportsInputs": true
+          "path": "${copilotHome}/mcp-config.json",
+          "serversKey": "mcpServers",
+          "copilotNative": true,
+          "envPlaceholderStyle": "bare"
         }
       },
       "repository": {
@@ -70,9 +73,10 @@
         },
         "skipPaths": ["deployment-manifest.yml", "README.md"],
         "mcpConfig": {
-          "path": "${workspaceRoot}/.vscode/mcp.json",
-          "serversKey": "servers",
-          "supportsInputs": true
+          "path": "${workspaceRoot}/.mcp.json",
+          "serversKey": "mcpServers",
+          "copilotNative": true,
+          "envPlaceholderStyle": "bare"
         }
       }
     },

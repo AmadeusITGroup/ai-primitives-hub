@@ -37,7 +37,7 @@ function findCode(env) {
  * @param {{ collections: string, fixtureSrc: string }} built
  */
 async function runNative(campaign, phase, exe, built) {
-  const root = fs.mkdtempSync(path.join(campaign, `native-${phase.replace(':', '-')}-`));
+  const root = fs.mkdtempSync(path.join(campaign, 'native-'));
   const home = path.join(root, 'home');
   const ws = path.join(root, 'workspace');
   for (const d of [home, path.join(ws, '.git'), path.join(root, 'tmp'), path.join(root, 'vscode-user-data', 'User'), path.join(root, 'vscode-extensions')]) {
@@ -89,7 +89,9 @@ async function runNative(campaign, phase, exe, built) {
 async function main() {
   const mode = process.env.APH_NESTED_MODE ?? 'all';
   const phases = (process.env.APH_NESTED_PHASES ?? DEFAULT_PHASES).split(',');
-  const campaign = fs.mkdtempSync(path.join(os.tmpdir(), 'aph-nested-skills-'));
+  // macOS's default temp path leaves too little room for VS Code's Unix socket.
+  const tempDir = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
+  const campaign = fs.mkdtempSync(path.join(tempDir, 'aph-nested-skills-'));
   const built = buildBundles(campaign);
   built.fixtureSrc = path.join(campaign, 'fixture-src');
   const report = { campaign, cli: [], native: [] };

@@ -88,7 +88,10 @@ function assertSkills(root, collections, label) {
 function buildBundles(dir) {
   const src = path.join(dir, 'fixture-src');
   fs.cpSync(FIXTURE, src, { recursive: true });
-  const git = (...args) => cp.execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: src, stdio: 'pipe' });
+  const hooks = path.join(dir, 'fixture-hooks');
+  fs.mkdirSync(hooks);
+  // Fixture commits must not execute hooks inherited from the developer's Git configuration.
+  const git = (...args) => cp.execFileSync('git', ['-c', `core.hooksPath=${hooks}`, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: src, stdio: 'pipe' });
   git('init', '-q');
   git('add', '-A');
   git('commit', '-qm', 'fixture');

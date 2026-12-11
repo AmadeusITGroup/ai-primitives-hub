@@ -133,7 +133,9 @@ See [Validating Collections](./validation.md#plugin-manifests) for the full list
 
 ## MCP Input Definitions
 
-Use `mcp.inputs` to declare secrets or user-configurable values. VS Code will prompt the user when the server starts. Inputs are referenced in server configuration using `${input:id}`.
+`mcp.inputs` and `${input:id}` are for legacy VS Code Local configurations. The native Copilot harness does not prompt for these values, and AI Primitives Hub warns and skips servers that require them. For portable authentication, use a server-supported OAuth flow or declare `${env:VAR}` in the bundle and have the user set the variable on the host running Copilot. AI Primitives Hub writes the reference as `${VAR}` without resolving it.
+
+Native Copilot also does not support the per-server `disabled` field. A server marked `disabled: true` is installed enabled by default, with a warning that the bundle recommends disabling it; users can then disable it in Copilot CLI or VS Code.
 
 | Field | Required | Description |
 |-------|----------|-------------|
@@ -144,13 +146,13 @@ Use `mcp.inputs` to declare secrets or user-configurable values. VS Code will pr
 | `default` | — | Pre-filled value |
 | `options` | — | List of choices for `pickString` |
 
-**Install behaviour**: inputs from `mcp.inputs` are merged into `.vscode/mcp.json`. Existing inputs with the same `id` are preserved — they are never overwritten.
+**Legacy install behaviour**: on layouts with input support, inputs are merged into the MCP config and existing IDs are preserved.
 
-**Uninstall behaviour**: when a bundle is uninstalled, inputs that are no longer referenced by any remaining MCP server are automatically removed from `mcp.json`.
+**Legacy uninstall behaviour**: inputs no remaining server references are removed from the MCP config.
 
 ## MCP Server Duplicate Detection
 
-When multiple collections define the same MCP server, AI Primitives Hub automatically detects and manages duplicates to prevent conflicts in VS Code's `mcp.json`.
+AI Primitives Hub can manage duplicate user-scope servers on editor layouts that support a per-server `disabled` flag. For the native VS Code Copilot harness, review and manage enablement in Copilot instead.
 
 ## Documentation
 

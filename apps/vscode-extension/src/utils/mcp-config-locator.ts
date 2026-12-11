@@ -5,6 +5,7 @@ import type {
   McpConfigScope,
 } from '@ai-primitives-hub/app';
 import {
+  resolveCopilotHome,
   resolveMcpLayoutConfig,
 } from '@ai-primitives-hub/app';
 import type {
@@ -45,8 +46,10 @@ export interface McpConfigLocation {
   exists: boolean;
   /** JSON root key holding the server map for this IDE and scope. */
   serversKey: McpServersKey;
-  /** Whether the host resolves `${input:id}` placeholders. VS Code Copilot only. */
+  /** Whether the host resolves `${input:id}` placeholders. */
   supportsInputs: boolean;
+  /** Whether the file is read directly by the Copilot harness. */
+  copilotNative?: boolean;
   /** Syntax the host resolves `${env:VAR}` placeholders in at runtime. */
   envPlaceholderStyle: McpEnvPlaceholderStyle;
 }
@@ -89,28 +92,7 @@ export class McpConfigLocator {
     }
   }
 
-  /**
-   * Value for the `${vscodeUserDir}` token: the VS Code user data `User` directory.
-   *
-   * Prefers `context.globalStorageUri`, which is authoritative — it reflects
-   * portable installs, `--user-data-dir` overrides and remote/WSL sessions, none
-   * of which a static template could express. Falls back to the per-platform
-   * convention when no extension context is available (unit tests, CLI use).
-   *
-   * KNOWN LIMITATION — this always resolves to the **default profile**.
-   * `globalStorageUri` is not profile-scoped, so a non-default profile's
-   * `<userDataDir>/User/profiles/<id>/mcp.json` is never targeted: a user-scope
-   * install made while a non-default profile is active writes a file that
-   * profile does not read. Repository scope is unaffected.
-   *
-   * Not fixable with the current API — both requests for a way to resolve the
-   * active profile were closed as not planned:
-   * - https://github.com/microsoft/vscode/issues/160466 (profile-aware globalStorageUri)
-   * - https://github.com/microsoft/vscode/issues/211890 (Profiles API)
-   *
-   * Confining this to a single token keeps the fix a one-function change if
-   * VS Code ever ships an API. See docs/contributor-guide/architecture/mcp-integration.md.
-   */
+  /** Legacy `${vscodeUserDir}` token for editor-managed layouts; not profile-scoped. */
   private static getVsCodeUserDir(): string {
     if (this.context?.globalStorageUri) {
       // globalStorageUri points to .../User/globalStorage/publisher.name — go up two levels.
@@ -191,10 +173,12 @@ export class McpConfigLocator {
     }
     // Only the tokens a template may legitimately use are supplied; anything else
     // throws UnresolvedPathTokenError rather than reaching the filesystem.
+    const home = os.homedir();
     const configPath = path.normalize(resolveMcpConfigPath(mcpLayout, {
-      HOME: os.homedir(),
-      USERPROFILE: os.homedir(),
+      HOME: home,
+      USERPROFILE: home,
       workspaceRoot,
+      copilotHome: resolveCopilotHome(home, process.env.COPILOT_HOME),
       vscodeUserDir: this.getVsCodeUserDir()
     }));
     return {
@@ -203,6 +187,7 @@ export class McpConfigLocator {
       exists: fs.existsSync(configPath),
       serversKey: mcpLayout.serversKey,
       supportsInputs: mcpLayout.supportsInputs ?? false,
+      copilotNative: mcpLayout.copilotNative ?? false,
       envPlaceholderStyle: mcpLayout.envPlaceholderStyle ?? 'prefixed'
     };
   }
