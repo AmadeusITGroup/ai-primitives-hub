@@ -29,6 +29,7 @@ import {
   KIND_TO_ROUTE_KEY,
   resolveLayout,
   resolveUserHome,
+  TargetWriteCollisionError,
   TransformerRegistry,
 } from '@ai-primitives-hub/app';
 import {
@@ -44,6 +45,7 @@ import type {
   InstallDestinationOwner,
   Target,
   TargetType,
+  TargetWriteCollision,
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import * as vscode from 'vscode';
@@ -737,6 +739,7 @@ export class UserScopeService implements IScopeService {
    * @param choices.declinedPaths - To leave as they are.
    * @param choices.owned - The replaced entry's unchanged files.
    * @returns The conflicts, one per destination.
+   * @throws {TargetWriteCollisionError} When two prompt files of the bundle would be one file, as the CLI refuses them (#779).
    */
   public async planConflicts(
     bundleId: string,
@@ -751,12 +754,23 @@ export class UserScopeService implements IScopeService {
     const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
     const decided = new Set([...choices.forcePaths, ...choices.declinedPaths, ...(choices.owned ?? [])].map((decidedPath) => path.resolve(decidedPath)));
     const conflicts = new Map<string, InstallDestinationConflict>();
+    // The item each destination is for: a second item on one would silently replace the first.
+    const claimed = new Map<string, string>();
+    const collisions: TargetWriteCollision[] = [];
     for (const promptDef of manifest.prompts ?? []) {
       if (promptDef.type === 'skill') {
         continue;
       }
       const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
       const target = copilotFile === undefined ? undefined : path.resolve(copilotFile.targetPath);
+      if (target !== undefined) {
+        const earlier = claimed.get(target);
+        if (earlier !== undefined && earlier !== promptDef.file) {
+          collisions.push({ file: promptDef.file, withFile: earlier, destination: target });
+          continue;
+        }
+        claimed.set(target, promptDef.file);
+      }
       if (target === undefined || decided.has(target) || conflicts.has(target)) {
         continue;
       }
@@ -767,6 +781,9 @@ export class UserScopeService implements IScopeService {
       } else if (existing.exists && !existing.isSymbolicLink) {
         conflicts.set(target, { path: target, reason: 'unrecorded-file' });
       }
+    }
+    if (collisions.length > 0) {
+      throw new TargetWriteCollisionError(collisions);
     }
     return [...conflicts.values()];
   }
