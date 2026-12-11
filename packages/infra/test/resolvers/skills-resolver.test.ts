@@ -309,6 +309,18 @@ describe('LocalSkillsBundleResolver', () => {
     expect(after.resolver).not.toBe(before.resolver);
   });
 
+  it('resolves a requested content version only while the skill still has that content', async () => {
+    const fs = makeFs();
+    const resolver = new LocalSkillsBundleResolver({ rootPath: '/repo', fs });
+    const current = (await resolver.resolve({ bundleId: 'my-skill', bundleVersion: 'latest' }))?.ref.bundleVersion as string;
+
+    const pinned = await resolver.resolve({ bundleId: 'my-skill', bundleVersion: current });
+    fs.seed('/repo/skills/my-skill/SKILL.md', '---\nname: My Skill\n---\n# Changed');
+
+    expect(pinned?.ref.bundleVersion).toBe(current);
+    await expect(resolver.resolve({ bundleId: 'my-skill', bundleVersion: current })).rejects.toThrow(`skill my-skill has changed since version ${current}`);
+  });
+
   it('versions a skill with binary and BOM-prefixed files as the local source adapter does (#771)', async () => {
     const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skills-version-'));
     try {
