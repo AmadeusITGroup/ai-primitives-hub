@@ -16,6 +16,9 @@ import {
   unpinHubIndex,
 } from '../../src/search/hub-index-pull';
 import {
+  encodeVector,
+} from '../../src/search/vector-codec';
+import {
   AppStoragePrimitiveIndexStore,
   XdgAppStorage,
 } from '../../src/storage';
@@ -23,17 +26,24 @@ import {
 const MODEL = '@ternlight/mini@0.1.1';
 const sha = (v: Buffer | string): string => createHash('sha256').update(v).digest('hex');
 
-async function publish(dir: string, generation: string, title = 'Hello', model = MODEL): Promise<{ manifest: Record<string, unknown>; bytes: Buffer }> {
+async function publish(dir: string, generation: string, title = 'Hello', model = MODEL, changes: Record<string, unknown> = {}): Promise<{ manifest: Record<string, unknown>; bytes: Buffer }> {
   const digest = `sha256:${sha(`${title}|${model}`)}`;
   const sourceRevision = `hub-index-${digest}`;
+  const vector = encodeVector(new Float32Array(384).fill(0.1), 'i8-base64');
   const index = {
     schemaVersion: 2,
     vectorEncoding: 'i8-base64',
     hubId: 'Owner/hub',
     sourceRevision,
     searchProfileId: 'ternlight-dual-v1',
-    embeddingsMeta: { provider: 'ternlight', dim: 384, model },
-    primitives: [{ id: 'p1', title }]
+    embeddingsMeta: { provider: 'ternlight', dim: 384, model, embeddingStrategy: 'dual' },
+    primitives: [{
+      id: 'p1', title, kind: 'prompt', description: '', tags: [], bodyPreview: '', path: 'hello.prompt.md',
+      contentHash: sha(title),
+      bundle: { sourceId: 's', sourceType: 'github', bundleId: 'hello', bundleVersion: '1.0.0', installed: false },
+      embeddings: { metadata: vector, body: vector }
+    }],
+    ...changes
   };
   const bytes = Buffer.from(JSON.stringify(index));
   const manifest = {
@@ -115,6 +125,17 @@ describe('pullHubIndex', () => {
     await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('Hello', 'Hellp'));
     await expect(pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL })).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' });
     expect(await store.findLatestIndexPath('hub', 'ternlight-dual-v1')).toBeUndefined();
+  });
+
+  it.each([
+    { vectorEncoding: 'unknown' },
+    { embeddingsMeta: { provider: 'ternlight', dim: 1, model: MODEL, embeddingStrategy: 'dual' } }
+  ])('retains the healthy pin on a checksum-valid but unusable publication: %j', async (changes) => {
+    await publish(pub, '2026-01-01T00:00:00Z');
+    const healthy = await pullHubIndex({ from: pub, store, localModel: MODEL });
+    await publish(pub, '2026-02-01T00:00:00Z', 'Broken', MODEL, changes);
+    await expect(pullHubIndex({ from: pub, store, localModel: MODEL })).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' });
+    expect(await store.findPinnedIndexPath(healthy.hubId, healthy.manifest.searchProfileId)).toBe(healthy.path);
   });
 
   it('refuses a rollback unless allowed', async () => {

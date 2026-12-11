@@ -862,6 +862,25 @@ export class PrimitiveIndex {
     return this.meta.sourceRevisions ? { ...this.meta.sourceRevisions } : undefined;
   }
 
+  /** Read search metadata without serializing primitives or embedding vectors. */
+  public getSearchMetadata(): {
+    hubId?: string;
+    sourceRevision?: string;
+    searchProfileId?: string;
+    embeddingsMeta?: IndexEmbeddingsMeta;
+  } {
+    const { hubId, sourceRevision, searchProfileId, embeddingsMeta } = this.meta;
+    return { hubId, sourceRevision, searchProfileId, embeddingsMeta: embeddingsMeta && { ...embeddingsMeta } };
+  }
+
+  /** Verify that every record can be ranked using the expected embedding streams. */
+  public hasCompleteEmbeddings(streams: readonly string[], dimension: number): boolean {
+    return this.records.every((record) => streams.every((stream) => {
+      const vector = record.embeddings?.[stream];
+      return vector?.length === dimension && vector.every(Number.isFinite);
+    }));
+  }
+
   /**
    * Get a primitive by its ID.
    * @param primitiveId Primitive ID.

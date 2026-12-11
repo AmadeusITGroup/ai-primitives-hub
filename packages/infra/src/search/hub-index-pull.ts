@@ -24,13 +24,18 @@ import type {
   AppStoragePrimitiveIndexStore,
   PublishedIndexEntry,
 } from '../storage/primitive-index-store';
+import {
+  TernlightEmbeddingProvider,
+} from './embedding/ternlight-embedding-provider';
+import {
+  PrimitiveIndex,
+} from './primitive-index';
 
 export const HUB_INDEX_KIND = 'ai-primitives-hub/hub-index';
 export const HUB_INDEX_SCHEMA = 1;
 /** Tag prefix of GitHub releases that carry a Hub index publication. */
 export const HUB_INDEX_RELEASE_PREFIX = 'hub-index-';
 const KNOWN_PROFILES = new Set(['bm25-v1', 'ternlight-single-v1', 'ternlight-dual-v1']);
-const SUPPORTED_INDEX_SCHEMAS = new Set([1, 2]);
 const MAX_INDEX_BYTES = 256 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 120_000;
 const MANIFEST_FILE = 'manifest.json';
@@ -348,25 +353,34 @@ function checkIndex(bytes: Buffer, manifest: HubIndexManifest, localModel: strin
   if (sha256(bytes) !== manifest.file.sha256) {
     throw new HubIndexPullError('INTEGRITY_FAILED', 'SHA-256 mismatch: the index does not match its manifest');
   }
-  let index: {
-    schemaVersion?: unknown; primitives?: unknown; hubId?: unknown; sourceRevision?: unknown;
-    searchProfileId?: unknown; embeddingsMeta?: { model?: unknown } | null;
-  };
+  let index: PrimitiveIndex;
   try {
-    index = JSON.parse(bytes.toString('utf8')) as typeof index;
-  } catch {
-    throw new HubIndexPullError('INTEGRITY_FAILED', 'The index is not valid JSON');
+    index = PrimitiveIndex.fromJSON(JSON.parse(bytes.toString('utf8')));
+  } catch (error) {
+    throw new HubIndexPullError('INTEGRITY_FAILED', `Cannot load the published primitive index: ${(error as Error).message}`);
   }
-  if (!SUPPORTED_INDEX_SCHEMAS.has(index.schemaVersion as number) || !Array.isArray(index.primitives)) {
-    throw new HubIndexPullError('INTEGRITY_FAILED', `Not a supported primitive index (schemaVersion ${String(index.schemaVersion)})`);
-  }
-  const profile = (index.searchProfileId as string | undefined) ?? 'bm25-v1';
-  if (index.hubId !== manifest.hubId || index.sourceRevision !== manifest.sourceRevision || profile !== manifest.searchProfileId) {
+  const { hubId, sourceRevision, searchProfileId, embeddingsMeta } = index.getSearchMetadata();
+  const profile = searchProfileId ?? 'bm25-v1';
+  if (hubId !== manifest.hubId || sourceRevision !== manifest.sourceRevision || profile !== manifest.searchProfileId) {
     throw new HubIndexPullError('INTEGRITY_FAILED', 'The index identity (hubId, sourceRevision, searchProfileId) does not match its manifest');
   }
-  const indexModel = index.embeddingsMeta?.model;
-  if (typeof indexModel === 'string' && localModel && indexModel !== localModel) {
-    throw new HubIndexPullError('MODEL_MISMATCH', `Embedding model mismatch: the index uses ${indexModel}, this client ${localModel}`);
+  if (profile !== 'bm25-v1') {
+    const provider = new TernlightEmbeddingProvider();
+    const model = localModel ?? provider.model;
+    if (embeddingsMeta?.model && embeddingsMeta.model !== model) {
+      throw new HubIndexPullError('MODEL_MISMATCH', `Embedding model mismatch: the index uses ${embeddingsMeta.model}, this client ${model}`);
+    }
+    const strategy = profile === 'ternlight-dual-v1' ? 'dual' : 'single';
+    const streams = strategy === 'dual' ? ['metadata', 'body'] : ['combined'];
+    const declared = manifest.embeddings;
+    if (!embeddingsMeta || !declared || !embeddingsMeta.model
+      || embeddingsMeta.model !== manifestModelName(declared.model)
+      || embeddingsMeta.provider !== declared.provider
+      || embeddingsMeta.dim !== declared.dim || embeddingsMeta.dim !== provider.dim
+      || embeddingsMeta.embeddingStrategy !== strategy
+      || !index.hasCompleteEmbeddings(streams, provider.dim)) {
+      throw new HubIndexPullError('INTEGRITY_FAILED', 'The index embeddings do not match the manifest or search profile');
+    }
   }
 }
 
