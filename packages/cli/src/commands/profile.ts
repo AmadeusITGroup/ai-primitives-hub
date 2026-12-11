@@ -110,6 +110,8 @@ import {
   prepareRecordForTarget,
   prepareRecordSelection,
   prepareUninstallForTarget,
+  recordedSkips,
+  recordedSkipsOf,
   recordHubOf,
   recordRepositoryInstall,
   recordRepositoryUninstall,
@@ -599,12 +601,16 @@ async function activateBundleForTarget(
         ...await declinedDestinations(record, bundleRef.id, manifest.version, target.type),
         ...await stillDeclined(ctx, remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
       ].filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(record, bundleRef.id, manifest.version, target.type);
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      { skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -1282,7 +1288,8 @@ async function installProfileBundles(
           bundle: outcome.bundle,
           mcp: outcome.mcp,
           overwritten: outcome.overwritten,
-          declined: outcome.declinedFiles
+          declined: outcome.declinedFiles,
+          skipped: recordedSkipsOf(outcome.skipped)
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
@@ -1830,6 +1837,7 @@ async function runProfileInstall(
           bundle: outcome.bundle,
           mcp: outcome.mcp,
           overwritten: outcome.overwritten,
+          skipped: recordedSkipsOf(outcome.skipped),
           ...(status === 'unchanged'
             ? { keepFiles: (unchangedFiles ?? await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).keep }
             : {})
