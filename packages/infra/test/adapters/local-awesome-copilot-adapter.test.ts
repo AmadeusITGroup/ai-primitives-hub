@@ -198,6 +198,21 @@ describe('LocalAwesomeCopilotAdapter', () => {
   });
 
   describe('downloadBundle', () => {
+    it('refuses two items that would share a file in the bundle, naming both (#780)', async () => {
+      const fs = new InMemoryFileSystem();
+      fs.seed('/collections-root/collections/my-collection.collection.yml', collectionYaml({
+        items: [{ path: 'prompts/review.md', kind: 'prompt' }, { path: 'instructions/review.md', kind: 'instruction' }]
+      }));
+      fs.seed('/collections-root/prompts/review.md', '# Prompt');
+      fs.seed('/collections-root/instructions/review.md', '# Instruction');
+      const adapter = new LocalAwesomeCopilotAdapter(makeSource(), fs);
+      const [bundle] = await adapter.fetchBundles();
+
+      await expect(adapter.downloadBundle(bundle)).rejects.toThrow(
+        'Collection items "prompts/review.md" and "instructions/review.md" would both be installed from "prompts/review.md".'
+      );
+    });
+
     it('produces a real ZIP archive with prompts/ and a recursively-included skill directory', async () => {
       const fs = new InMemoryFileSystem();
       fs.seed(
