@@ -1,0 +1,556 @@
+{
+  "description": "Gold set for primitive search ranking (#787, #801). Ids are corpus paths without the kind suffix: agents/<name>, instructions/<name>, skills/<name>. A * matches any characters. type K is keyword-style, N natural language.",
+  "corpus": {
+    "repository": "https://github.com/github/awesome-copilot",
+    "commit": "661f6a79af554bc8dde726805b757a35b3a6224a",
+    "folders": [
+      "agents",
+      "instructions",
+      "skills"
+    ]
+  },
+  "queries": [
+    {
+      "id": 1,
+      "type": "K",
+      "query": "pytest coverage",
+      "relevant": [
+        "skills/pytest-coverage"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "N",
+      "query": "improve test coverage for my python project",
+      "relevant": [
+        "skills/pytest-coverage"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "K",
+      "query": "write conventional commit messages",
+      "relevant": [
+        "skills/conventional-commit",
+        "skills/git-commit",
+        "skills/commit-message-storyteller"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "N",
+      "query": "help me craft a good git commit",
+      "relevant": [
+        "skills/conventional-commit",
+        "skills/git-commit",
+        "skills/commit-message-storyteller"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "N",
+      "query": "create a dockerfile with multiple stages",
+      "relevant": [
+        "skills/multi-stage-dockerfile",
+        "instructions/containerization-docker-best-practices"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "K",
+      "query": "containerize my asp.net core app",
+      "relevant": [
+        "skills/containerize-aspnetcore",
+        "skills/containerize-aspnet-framework"
+      ]
+    },
+    {
+      "id": 7,
+      "type": "N",
+      "query": "migrate oracle database to postgres",
+      "relevant": [
+        "agents/oracle-to-postgres-migration-expert",
+        "skills/*oracle-to-postgres*"
+      ]
+    },
+    {
+      "id": 8,
+      "type": "N",
+      "query": "upgrade react 17 app to react 18",
+      "relevant": [
+        "agents/react18-*",
+        "skills/react18-dep-compatibility",
+        "skills/react18-lifecycle-patterns",
+        "skills/react18-batching-patterns"
+      ]
+    },
+    {
+      "id": 9,
+      "type": "N",
+      "query": "replace enzyme tests with react testing library",
+      "relevant": [
+        "skills/react18-enzyme-to-rtl"
+      ]
+    },
+    {
+      "id": 10,
+      "type": "N",
+      "query": "security review of my code for OWASP vulnerabilities",
+      "relevant": [
+        "instructions/security-and-owasp",
+        "skills/security-review",
+        "agents/se-security-reviewer",
+        "agents/sast-sca-security-analyzer",
+        "skills/agent-owasp-compliance"
+      ]
+    },
+    {
+      "id": 11,
+      "type": "K",
+      "query": "threat modeling STRIDE",
+      "relevant": [
+        "skills/threat-model-analyst",
+        "skills/tm7-threat-model"
+      ]
+    },
+    {
+      "id": 12,
+      "type": "N",
+      "query": "find secrets leaked in repository",
+      "relevant": [
+        "skills/secret-scanning"
+      ]
+    },
+    {
+      "id": 13,
+      "type": "K",
+      "query": "terraform azure",
+      "relevant": [
+        "instructions/terraform-azure",
+        "agents/terraform-azure-implement",
+        "agents/terraform-azure-planning",
+        "instructions/generate-modern-terraform-code-for-azure",
+        "agents/azure-verified-modules-terraform",
+        "instructions/azure-verified-modules-terraform"
+      ]
+    },
+    {
+      "id": 14,
+      "type": "N",
+      "query": "write bicep infrastructure as code",
+      "relevant": [
+        "agents/bicep-implement",
+        "agents/bicep-plan",
+        "instructions/bicep-code-best-practices",
+        "agents/azure-verified-modules-bicep",
+        "instructions/azure-verified-modules-bicep",
+        "skills/update-avm-modules-in-bicep"
+      ]
+    },
+    {
+      "id": 15,
+      "type": "K",
+      "query": "kubernetes manifests best practices",
+      "relevant": [
+        "instructions/kubernetes-manifests",
+        "instructions/kubernetes-deployment-best-practices"
+      ]
+    },
+    {
+      "id": 16,
+      "type": "N",
+      "query": "reduce my azure bill",
+      "relevant": [
+        "skills/az-cost-optimize",
+        "skills/azure-pricing"
+      ]
+    },
+    {
+      "id": 17,
+      "type": "N",
+      "query": "lower aws spending",
+      "relevant": [
+        "skills/aws-cost-optimize"
+      ]
+    },
+    {
+      "id": 18,
+      "type": "K",
+      "query": "create architecture decision record",
+      "relevant": [
+        "agents/adr-generator",
+        "skills/create-architectural-decision-record"
+      ]
+    },
+    {
+      "id": 19,
+      "type": "N",
+      "query": "document why we chose this design",
+      "relevant": [
+        "agents/adr-generator",
+        "skills/create-architectural-decision-record"
+      ]
+    },
+    {
+      "id": 20,
+      "type": "N",
+      "query": "generate a README for my project",
+      "relevant": [
+        "skills/create-readme",
+        "skills/readme-blueprint-generator"
+      ]
+    },
+    {
+      "id": 21,
+      "type": "N",
+      "query": "write a product requirements document",
+      "relevant": [
+        "agents/prd",
+        "skills/prd",
+        "skills/breakdown-feature-prd"
+      ]
+    },
+    {
+      "id": 22,
+      "type": "N",
+      "query": "break epic into features and tasks",
+      "relevant": [
+        "skills/breakdown-epic-pm",
+        "skills/breakdown-epic-arch",
+        "skills/breakdown-feature-implementation",
+        "skills/breakdown-plan"
+      ]
+    },
+    {
+      "id": 23,
+      "type": "N",
+      "query": "debug failing CI pipeline",
+      "relevant": [
+        "skills/diagnose-ci-gate",
+        "agents/github-actions-expert",
+        "agents/devops-expert"
+      ]
+    },
+    {
+      "id": 24,
+      "type": "N",
+      "query": "fix flaky cypress tests",
+      "relevant": [
+        "skills/cypress-flake-fixer"
+      ]
+    },
+    {
+      "id": 25,
+      "type": "K",
+      "query": "end to end browser testing with playwright",
+      "relevant": [
+        "agents/playwright-tester",
+        "skills/playwright-generate-test",
+        "instructions/playwright-typescript",
+        "instructions/playwright-python",
+        "instructions/playwright-dotnet",
+        "skills/webapp-testing",
+        "skills/playwright-explore-website"
+      ]
+    },
+    {
+      "id": 26,
+      "type": "K",
+      "query": "accessibility audit WCAG",
+      "relevant": [
+        "agents/accessibility",
+        "instructions/a11y",
+        "agents/accessibility-runtime-tester",
+        "instructions/markdown-accessibility",
+        "agents/markdown-accessibility-assistant"
+      ]
+    },
+    {
+      "id": 27,
+      "type": "N",
+      "query": "make my website usable for screen reader users",
+      "relevant": [
+        "agents/accessibility",
+        "instructions/a11y",
+        "agents/accessibility-runtime-tester"
+      ]
+    },
+    {
+      "id": 28,
+      "type": "N",
+      "query": "postgres query performance tuning",
+      "relevant": [
+        "skills/postgresql-optimization",
+        "agents/postgresql-dba",
+        "skills/sql-optimization"
+      ]
+    },
+    {
+      "id": 29,
+      "type": "N",
+      "query": "speed up slow SQL queries",
+      "relevant": [
+        "skills/sql-optimization",
+        "skills/postgresql-optimization"
+      ]
+    },
+    {
+      "id": 30,
+      "type": "K",
+      "query": "build an MCP server in python",
+      "relevant": [
+        "instructions/python-mcp-server",
+        "skills/python-mcp-server-generator",
+        "agents/python-mcp-expert"
+      ]
+    },
+    {
+      "id": 31,
+      "type": "K",
+      "query": "model context protocol server typescript",
+      "relevant": [
+        "instructions/typescript-mcp-server",
+        "skills/typescript-mcp-server-generator",
+        "agents/typescript-mcp-expert"
+      ]
+    },
+    {
+      "id": 32,
+      "type": "K",
+      "query": "write unit tests with xunit in C#",
+      "relevant": [
+        "skills/csharp-xunit"
+      ]
+    },
+    {
+      "id": 33,
+      "type": "K",
+      "query": "java junit 5 tests",
+      "relevant": [
+        "skills/java-junit",
+        "instructions/java-junit5-assertions"
+      ]
+    },
+    {
+      "id": 34,
+      "type": "K",
+      "query": "test driven development red green refactor",
+      "relevant": [
+        "agents/tdd-red",
+        "agents/tdd-green",
+        "agents/tdd-refactor"
+      ]
+    },
+    {
+      "id": 35,
+      "type": "N",
+      "query": "write the failing test first",
+      "relevant": [
+        "agents/tdd-red"
+      ]
+    },
+    {
+      "id": 36,
+      "type": "K",
+      "query": "incident postmortem",
+      "relevant": [
+        "skills/incident-postmortem"
+      ]
+    },
+    {
+      "id": 37,
+      "type": "N",
+      "query": "write a blameless review after an outage",
+      "relevant": [
+        "skills/incident-postmortem"
+      ]
+    },
+    {
+      "id": 38,
+      "type": "N",
+      "query": "on-call production incident response",
+      "relevant": [
+        "agents/pagerduty-incident-responder",
+        "agents/new-relic-incident-response",
+        "agents/aws-incident-triage",
+        "agents/cloud-saas-outage-triage"
+      ]
+    },
+    {
+      "id": 39,
+      "type": "K",
+      "query": "convert pdf to markdown",
+      "relevant": [
+        "skills/convert-pdf-to-md"
+      ]
+    },
+    {
+      "id": 40,
+      "type": "N",
+      "query": "turn word document into markdown",
+      "relevant": [
+        "skills/convert-word-to-md"
+      ]
+    },
+    {
+      "id": 41,
+      "type": "N",
+      "query": "draw architecture diagram",
+      "relevant": [
+        "skills/draw-io-diagram-generator",
+        "skills/drawio",
+        "skills/excalidraw-diagram-generator",
+        "instructions/draw-io",
+        "skills/plantuml-ascii",
+        "skills/azure-resource-visualizer",
+        "skills/architecture-blueprint-generator"
+      ]
+    },
+    {
+      "id": 42,
+      "type": "N",
+      "query": "refactor long methods to reduce complexity",
+      "relevant": [
+        "skills/refactor-method-complexity-reduce",
+        "skills/refactor",
+        "skills/java-refactoring-extract-method"
+      ]
+    },
+    {
+      "id": 43,
+      "type": "N",
+      "query": "explain the codebase to a new team member",
+      "relevant": [
+        "skills/acquire-codebase-knowledge",
+        "agents/code-tour",
+        "skills/code-tour",
+        "skills/repo-story-time"
+      ]
+    },
+    {
+      "id": 44,
+      "type": "K",
+      "query": "github actions workflow security hardening",
+      "relevant": [
+        "skills/github-actions-hardening",
+        "instructions/github-actions-ci-cd-best-practices",
+        "agents/github-actions-expert"
+      ]
+    },
+    {
+      "id": 45,
+      "type": "K",
+      "query": "spring boot 4 migration",
+      "relevant": [
+        "skills/spring-boot-4-migration",
+        "instructions/springboot-4-migration"
+      ]
+    },
+    {
+      "id": 46,
+      "type": "N",
+      "query": "upgrade .NET framework version",
+      "relevant": [
+        "agents/dotnet-upgrade",
+        "skills/dotnet-upgrade",
+        "instructions/dotnet-upgrade"
+      ]
+    },
+    {
+      "id": 47,
+      "type": "K",
+      "query": "power bi dax formulas",
+      "relevant": [
+        "agents/power-bi-dax-expert",
+        "instructions/power-bi-dax-best-practices",
+        "skills/power-bi-dax-optimization"
+      ]
+    },
+    {
+      "id": 48,
+      "type": "K",
+      "query": "rag vector database",
+      "relevant": [
+        "skills/pinecone-rag",
+        "skills/qdrant-search-quality",
+        "skills/qdrant-clients-sdk",
+        "skills/qdrant-deployment-options",
+        "skills/qdrant-performance-optimization"
+      ]
+    },
+    {
+      "id": 49,
+      "type": "K",
+      "query": "linkedin post",
+      "relevant": [
+        "agents/linkedin-post-writer",
+        "skills/linkedin-post-formatter",
+        "agents/reepl-linkedin"
+      ]
+    },
+    {
+      "id": 50,
+      "type": "N",
+      "query": "evaluate LLM outputs",
+      "relevant": [
+        "skills/agentic-eval",
+        "skills/phoenix-evals",
+        "skills/arize-evaluator",
+        "skills/eval-driven-dev"
+      ]
+    },
+    {
+      "id": 51,
+      "type": "N",
+      "query": "write meeting notes",
+      "relevant": [
+        "skills/meeting-minutes"
+      ]
+    },
+    {
+      "id": 52,
+      "type": "N",
+      "query": "prepare for job interview",
+      "relevant": [
+        "agents/interview-prep",
+        "skills/technical-job-search"
+      ]
+    },
+    {
+      "id": 53,
+      "type": "K",
+      "query": "check row level security in supabase",
+      "relevant": [
+        "skills/supabase-rls-policies"
+      ]
+    },
+    {
+      "id": 54,
+      "type": "N",
+      "query": "make my prompts better",
+      "relevant": [
+        "skills/prompt-optimizer",
+        "skills/boost-prompt",
+        "agents/prompt-engineer",
+        "agents/prompt-builder",
+        "skills/ai-prompt-engineering-safety-review"
+      ]
+    },
+    {
+      "id": 55,
+      "type": "K",
+      "query": "dependabot configuration",
+      "relevant": [
+        "skills/dependabot"
+      ]
+    },
+    {
+      "id": 56,
+      "type": "N",
+      "query": "publish npm package securely",
+      "relevant": [
+        "skills/npm-trusted-publishing"
+      ]
+    }
+  ]
+}
