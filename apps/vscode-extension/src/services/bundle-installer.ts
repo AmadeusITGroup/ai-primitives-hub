@@ -741,8 +741,10 @@ export class BundleInstaller {
       modified: prepared.modified
     }));
     this.logWarnings(warnings);
+    // A file the user chose to keep is not this install's, but retiring the profile's copy must not delete it.
+    const kept = (destinations?.declined ?? []).map((item) => item.path);
     for (const id of prepared.profileEntryIds) {
-      await this.retireProfileEntry(id, root);
+      await this.retireProfileEntry(id, root, kept);
     }
     // The profile's unsync reads its bundle cache, so the old versions' caches go last.
     for (const id of new Set([...prepared.replacedBundleIds, ...prepared.profileEntryIds])) {
@@ -1499,6 +1501,16 @@ export class BundleInstaller {
           installed.recordOrigin = 'install-record';
         }
       } else {
+        // Ask about the files in the way before anything is written, MCP servers included: cancelling then leaves nothing behind.
+        const repoService = repository === undefined ? undefined : this.getRepositoryScopeService();
+        const repositoryDestinations = repository === undefined || repoService === undefined
+          ? undefined
+          : await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
+        const userDestinations = user === undefined ? undefined : await this.chooseUserDestinations(bundle, installDir, user);
+        if (options.scope === 'user' && user === undefined) {
+          // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
+          await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+        }
         // Skills bundles going through repository scope should still skip MCP servers
         if (!isSkillsBundle) {
           installedMcp = await this.installMcpServers(
@@ -1521,18 +1533,17 @@ export class BundleInstaller {
         // Pass commitMode explicitly to syncBundle to avoid timing issues:
         // The installation record hasn't been saved to RegistryStorage yet at this point,
         // so RepositoryScopeService can't look up commitMode from storage.
-        if (repository) {
+        if (repository && repoService !== undefined && repositoryDestinations !== undefined) {
           // Step 11: record the written files in the shared install record.
-          const repoService = this.getRepositoryScopeService();
-          const destinations = await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
+          const destinations = repositoryDestinations;
           await this.removingUnrecordedMcpServersOnFailure(repository.location, installedMcp, async () => {
             const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
             await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
           await this.openMerges(bundle, destinations.merge);
-        } else if (user) {
+        } else if (user && userDestinations !== undefined) {
           // The user record is the store of this install: RegistryStorage is not written.
-          const destinations = await this.chooseUserDestinations(bundle, installDir, user);
+          const destinations = userDestinations;
           await this.removingUnrecordedMcpServersOnFailure(user.location, installedMcp, async () => {
             const written = await this.copilotSync.syncBundle(bundle.id, installDir, {
               commitMode: options.commitMode, owned: user.owned, destinations: destinations.choices
@@ -1542,10 +1553,6 @@ export class BundleInstaller {
           await this.openMerges(bundle, destinations.merge);
           installed.recordOrigin = 'install-record';
         } else {
-          if (options.scope === 'user') {
-            // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
-            await this.copilotSync.assertNoCollisions(bundle.id, installDir);
-          }
           await this.getScopeService(options.scope).syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
         }
         this.logger.debug(`Synced to ${options.scope} scope`);

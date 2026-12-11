@@ -493,6 +493,33 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     copy: true
   });
 
+  test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {
+    await installForProfile();
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Keep Existing' as any);
+    const files = {
+      'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n  - id: profile-hello\n    file: prompts/profile-hello.prompt.md\n    type: prompt\n`,
+      'prompts/profile-hello.prompt.md': '# Profile hello\n'
+    };
+    const bundle = testBundle({
+      id: PROFILE_ID, name: 'Profile', version: '1.0.0', sourceId: `local-${path.basename(bundleDir)}`,
+      manifestUrl: pathToFileURL(path.join(bundleDir, 'deployment-manifest.yml')).href, downloadUrl: pathToFileURL(bundleDir).href
+    });
+
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    for (const [relative, content] of Object.entries(files)) {
+      zip.addFile(relative, Buffer.from(content));
+    }
+
+    await manager.getBundleInstaller().installFromBuffer(bundle, zip.toBuffer(), { scope: 'user' }, 'local');
+
+    const asked = (vscode.window.showWarningMessage as unknown as sinon.SinonStub).getCalls().some((call) => String(call.args[0]).includes('already in place'));
+    assert.ok(asked, 'the user is asked about the profile\'s copy');
+    assert.ok(isOnDisk(userFile(PROFILE_FILE)), `${PROFILE_FILE} kept`);
+    assert.deepStrictEqual(readUserRecord().bundles[PROFILE_ID].tools.vscode.declined, [{ path: PROFILE_FILE }]);
+  });
+
   test('CLI first: the CLI imports the old user lockfile; the extension lists its entries, replaces the unknown entry with this profile\'s entry and uninstalls it', async () => {
     await writeOldLockfile(oldUserLockfile(), { [PROFILE_ID]: { version: '1.0.0' }, 'cli-only': { version: '1.0.0' } });
     await installForProfile();
