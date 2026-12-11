@@ -424,6 +424,20 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
   });
 
+  test('a listed skill whose folder is missing does not block a skill of the same name (#779)', async () => {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    zip.addFile('deployment-manifest.yml', Buffer.from(`id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+      + '  - { id: review, file: skills/one/review/SKILL.md, type: skill }\n'
+      + '  - { id: review-two, file: skills/two/review/SKILL.md, type: skill }\n'));
+    zip.addFile('skills/two/review/SKILL.md', Buffer.from('---\nname: review\n---\n# Two\n'));
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), zip.toBuffer(), { scope: 'user' }, 'local');
+
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/skills/review/SKILL.md'), 'utf8'), '---\nname: review\n---\n# Two\n');
+  });
+
   test('Merge… at user scope keeps the file, records it as declined, and opens it next to the bundle\'s version (#761)', async () => {
     const own = userFile('.copilot/prompts/hello.prompt.md');
     fs.mkdirSync(path.dirname(own), { recursive: true });

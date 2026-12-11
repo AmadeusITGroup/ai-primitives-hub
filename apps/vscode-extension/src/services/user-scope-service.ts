@@ -798,8 +798,11 @@ export class UserScopeService implements IScopeService {
     for (const promptDef of items ?? []) {
       let target: string | undefined;
       if (promptDef.type === 'skill') {
+        // A skill whose folder is missing is skipped by the sync, so it claims nothing.
         const skillName = getSkillName(promptDef.file);
-        target = skillName ? path.join(this.getCopilotSkillsDirectory('user'), skillName) : undefined;
+        const skillDir = skillName ? await resolveExistingPathInside(bundlePath, path.dirname(promptDef.file), true) : undefined;
+        const isDir = skillDir ? (await fs.promises.stat(skillDir)).isDirectory() : false;
+        target = skillName && isDir ? path.join(this.getCopilotSkillsDirectory('user'), skillName) : undefined;
       } else {
         const copilotFile = await this.copilotFileOf(bundleId, bundlePath, promptDef);
         target = copilotFile === undefined ? undefined : path.resolve(copilotFile.targetPath);
