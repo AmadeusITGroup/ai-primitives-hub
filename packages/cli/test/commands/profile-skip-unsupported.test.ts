@@ -224,6 +224,31 @@ profiles:
     expect(await kiroFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
   });
 
+  it('saves a longer skip list from a same-version run, so a replay leaves those items out too (#772)', async () => {
+    await rm(path.join(workspace, 'bundle'), { recursive: true });
+    await useHub({
+      'deployment-manifest.yml': `${MANIFEST}  - id: style\n    name: Style\n    file: instructions/style.instructions.md\n    type: instructions\n`,
+      'prompts/hello.prompt.md': '# Hello\n',
+      'instructions/style.instructions.md': '# Style\n',
+      'hooks/pre-commit.hook.json': '{"hooks":{}}\n'
+    });
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+    const configFile = path.join(repoRoot, 'ai-primitives-hub.yml');
+    const config = load(await readFile(configFile, 'utf8')) as { targets: { allowedKinds?: string[] }[] };
+    for (const target of config.targets) {
+      target.allowedKinds = ['prompt'];
+    }
+    await writeFile(configFile, dump(config));
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+    const record = await readRecord<{ bundles: Record<string, { tools: Record<string, { skipped?: { path: string }[] }> }> }>(repoRoot);
+    await rm(path.join(repoRoot, '.kiro'), { recursive: true });
+
+    const replay = await run(['install', '-o', 'json']);
+
+    expect(record.bundles['sample-mixed'].tools.kiro.skipped?.map((item) => item.path)).toEqual(['hooks/pre-commit.hook.json', 'instructions/style.instructions.md']);
+    expect((JSON.parse(replay.stdout) as { data: { failures: unknown[] } }).data.failures).toEqual([]);
+  });
+
   it('a replay still fails on another item the target cannot hold (#772)', async () => {
     expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
     await writeFile(path.join(workspace, 'bundle', 'hooks', 'post-commit.hook.json'), '{"hooks":{}}\n');
