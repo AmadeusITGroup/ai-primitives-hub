@@ -7,6 +7,7 @@
  * @module registry/validate-hub-config-file
  */
 import type {
+  Bundle,
   FileSystem,
   HubProfileBundle,
   RegistrySource,
@@ -16,15 +17,23 @@ import type {
 import {
   compareVersions,
   extractBundleIdentity,
+  validateManifest,
 } from '@ai-primitives-hub/core';
 import {
   parseHubConfigYaml,
   validateHubConfigDocument,
+  ZipBundleExtractor,
 } from '@ai-primitives-hub/infra';
 import {
   createSourceAdapter,
   type SourceAdapterFactoryDeps,
 } from './create-source-adapter';
+import {
+  findProfileSharedDestinations,
+  type PlannedProfileBundle,
+  type ProfileSharedDestination,
+  sharedDestinationFindings,
+} from './profile-shared-destinations';
 
 export interface HubConfigFileValidationResult extends ValidationResult {
   file: string;
@@ -58,6 +67,8 @@ export interface HubProfileDeepValidationResult {
   profileId: string;
   valid: boolean;
   bundles: HubProfileBundleDeepValidationResult[];
+  /** Files more than one of the profile's bundles install (#760); each is also a warning. */
+  sharedDestinations: ProfileSharedDestination[];
   errors: string[];
   warnings: string[];
 }
@@ -739,10 +750,11 @@ async function validateHubConfigDeep(
       bundlesTotal: references.length
     });
     const bundleResults = references.map((reference) => resolveProfileBundle(entry.id, reference, catalogs.get(reference.source)));
-    const profileResult = {
+    const profileResult: HubProfileDeepValidationResult = {
       profileId: entry.id,
       valid: bundleResults.every((bundle) => bundle.valid),
       bundles: bundleResults,
+      sharedDestinations: [],
       errors: bundleResults.flatMap((bundle) => bundle.errors),
       warnings: bundleResults.flatMap((bundle) => bundle.warnings)
     };
@@ -759,6 +771,7 @@ async function validateHubConfigDeep(
     });
     return profileResult;
   });
+  await checkSharedDestinations(profileResults, catalogs, deps);
 
   const sourceErrors = sourceResults.flatMap((source) => source.errors);
   const profileErrors = profileResults.flatMap((profile) => profile.errors);
@@ -790,4 +803,67 @@ async function validateHubConfigDeep(
     profiles: profileResults,
     bundlesFound
   };
+}
+
+/**
+ * Report, as warnings, the files more than one bundle of a profile installs
+ * (#760). Each resolved bundle is fetched once through its source adapter;
+ * a bundle that cannot be read gets one warning and is left out.
+ * @param profiles - Profile results, changed in place.
+ * @param catalogs - Source catalogs by source id.
+ * @param deps - Source adapter dependencies.
+ */
+async function checkSharedDestinations(
+  profiles: readonly HubProfileDeepValidationResult[],
+  catalogs: ReadonlyMap<string, SourceCatalog>,
+  deps: SourceAdapterFactoryDeps
+): Promise<void> {
+  const listed = new Map<string, Promise<Bundle[]>>();
+  const read = new Map<string, Promise<PlannedProfileBundle>>();
+  const readBundle = (catalog: SourceCatalog, resolved: HubCatalogBundle): Promise<PlannedProfileBundle> => {
+    const key = `${catalog.source.id}\u0000${resolved.id}\u0000${resolved.version}`;
+    let pending = read.get(key);
+    if (pending === undefined) {
+      pending = (async () => {
+        const adapter = createSourceAdapter(catalog.source, deps);
+        let bundles = listed.get(catalog.source.id);
+        if (bundles === undefined) {
+          bundles = adapter.fetchBundles();
+          listed.set(catalog.source.id, bundles);
+        }
+        const all = await bundles;
+        const bundle = all.find((candidate) => candidate.id === resolved.id && candidate.version === resolved.version)
+          ?? all.find((candidate) => candidate.id === resolved.id);
+        if (bundle === undefined) {
+          throw new Error('the source no longer lists it');
+        }
+        const files = await new ZipBundleExtractor().extract(await adapter.downloadBundle(bundle));
+        return { bundleId: resolved.id, files, manifest: validateManifest(files, {}) };
+      })();
+      read.set(key, pending);
+    }
+    return pending;
+  };
+
+  for (const profile of profiles) {
+    const resolved = profile.bundles.filter((bundle) => bundle.resolvedBundle !== undefined);
+    if (resolved.length < 2) {
+      continue;
+    }
+    const planned: PlannedProfileBundle[] = [];
+    for (const bundle of resolved) {
+      const catalog = catalogs.get(bundle.sourceId);
+      if (catalog === undefined || bundle.resolvedBundle === undefined) {
+        continue;
+      }
+      try {
+        planned.push(await readBundle(catalog, bundle.resolvedBundle));
+      } catch (error) {
+        profile.warnings.push(`Profile '${profile.profileId}': could not check which files bundle '${bundle.bundleId}' installs: `
+          + `${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    profile.sharedDestinations = await findProfileSharedDestinations(planned, deps.fs);
+    profile.warnings.push(...sharedDestinationFindings(profile.profileId, profile.sharedDestinations).map((finding) => finding.message));
+  }
 }

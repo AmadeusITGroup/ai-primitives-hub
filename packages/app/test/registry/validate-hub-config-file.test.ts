@@ -15,6 +15,7 @@ import {
   validateHubConfigFile,
 } from '../../src/registry/validate-hub-config-file';
 import type {
+  DeepHubConfigValidationResult,
   HubValidationProgress,
 } from '../../src/registry/validate-hub-config-file';
 import {
@@ -261,5 +262,77 @@ author: Test
         valid: true
       }
     ]);
+  });
+});
+
+describe('validateHubConfigFile: files two bundles of one profile both install (#760)', () => {
+  const hub = (bundles: string[]): string => `version: 1.0.0
+metadata:
+  name: Test Hub
+  description: Test hub
+  maintainer: test
+  updatedAt: '2026-01-01T00:00:00Z'
+sources:
+  - id: local-source
+    name: Local Source
+    type: local
+    url: /registry
+    enabled: true
+    priority: 1
+profiles:
+  - id: team
+    name: Team
+    description: Team profile
+    bundles:
+${bundles.map((id) => `      - id: ${id}\n        version: latest\n        source: local-source\n        required: true`).join('\n')}
+`;
+  const seedBundle = (fs: InMemoryFileSystem, id: string, prompts: Record<string, string>): void => {
+    fs.seed(`/registry/${id}/deployment-manifest.yml`, `id: ${id}
+name: ${id}
+version: 1.0.0
+description: Bundle ${id}
+author: Test
+prompts:
+${Object.keys(prompts).map((name) => `  - id: ${name}\n    name: ${name}\n    file: prompts/${name}.prompt.md\n    type: prompt`).join('\n')}
+`);
+    for (const [name, content] of Object.entries(prompts)) {
+      fs.seed(`/registry/${id}/prompts/${name}.prompt.md`, content);
+    }
+  };
+
+  it('warns, naming the profile, both bundles and the file, and stays valid', async () => {
+    const fs = new InMemoryFileSystem();
+    seedBundle(fs, 'team-a', { review: '# A', own: '# A only' });
+    seedBundle(fs, 'team-b', { review: '# B' });
+    fs.seed('/hub-config.yml', hub(['team-a', 'team-b']));
+
+    const result = await validateHubConfigFile(fs, '/hub-config.yml', { deep: true, sourceAdapterDeps: makeDeepDeps(fs) });
+
+    expect(result.valid).toBe(true);
+    const profile = (result as DeepHubConfigValidationResult).profiles[0];
+    expect(profile.valid).toBe(true);
+    expect(profile.sharedDestinations).toContainEqual({
+      path: '.copilot/prompts/review.prompt.md', targetTypes: ['copilot-cli', 'vscode', 'vscode-insiders'], bundles: ['team-a', 'team-b']
+    });
+    expect(profile.sharedDestinations.every((shared) => shared.path.endsWith('/review.prompt.md'))).toBe(true);
+    expect(profile.warnings).toEqual([
+      "Profile 'team': bundles 'team-a' and 'team-b' both install review.prompt.md on "
+      + `${[...new Set(profile.sharedDestinations.flatMap((shared) => shared.targetTypes))].toSorted().join(', ')} targets; `
+      + 'installing the profile stops on the second one unless it is forced. Change the bundles so each file comes from one of them.'
+    ]);
+    expect(result.warnings).toEqual(profile.warnings);
+  });
+
+  it('says nothing when the bundles of a profile install different files', async () => {
+    const fs = new InMemoryFileSystem();
+    seedBundle(fs, 'team-a', { review: '# A' });
+    seedBundle(fs, 'team-b', { lint: '# B' });
+    fs.seed('/hub-config.yml', hub(['team-a', 'team-b']));
+
+    const result = await validateHubConfigFile(fs, '/hub-config.yml', { deep: true, sourceAdapterDeps: makeDeepDeps(fs) });
+
+    const profile = (result as DeepHubConfigValidationResult).profiles[0];
+    expect(profile.sharedDestinations).toEqual([]);
+    expect(profile.warnings).toEqual([]);
   });
 });
