@@ -26,6 +26,7 @@ View logs: `View → Output → AI Primitives Hub`
 - Check logs for `[ERROR]` messages
 - **Primitive type on a target (CLI)**: Run `ai-primitives-hub doctor diagnostics --primitives --kinds <kind> --targets <target>` to check whether that primitive type installs on that target type. It runs in a throwaway workspace and reports each case as `pass`, `known-gap` or `fail`. See the [Command Reference](../reference/commands.md#doctor-diagnostics-cli).
 - **Install fails with `BUNDLE.UNSUPPORTED_CONTENT` (CLI)**: The target cannot hold part of the bundle, so nothing was installed. Rerun the install with `--skip-unsupported` to install the items the target supports; the skipped ones are listed in the output. See the [Command Reference](../reference/commands.md#bundle-install-cli).
+- **Installed files missing or edited (CLI)**: `ai-primitives-hub status` lists, under each bundle, the files that are missing or edited since the install, and `ai-primitives-hub doctor` reports them in its `installed-files` check. Install the bundle again to restore missing files; add `--force` to replace edited ones, after saving any edits you want to keep. To see what an install would replace before running it, add `--dry-run`. See the [Command Reference](../reference/commands.md#bundle-install-cli).
 
 ### Authentication Fails (404/401)
 

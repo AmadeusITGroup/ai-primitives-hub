@@ -387,6 +387,37 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(after.entries, []);
   });
 
+  test('a file in the way at user scope is shown to the user; a kept file stays as it is and is recorded as declined (#764, #765)', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    // The manager setup stubs warnings already: answer through that stub.
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    ask.resetHistory();
+    ask.resolves('Keep Existing' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.ok(ask.calledOnce, 'the user is asked once');
+    assert.strictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    assert.ok(fs.existsSync(userFile('.copilot/instructions/style.instructions.md')), 'the other file is installed');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
+  });
+
+  test('a file in the way at user scope is replaced when the user replaces it', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Replace All' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.notStrictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.ok(entry.files.some((file: { path: string }) => file.path === '.copilot/prompts/hello.prompt.md'));
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
@@ -405,6 +436,33 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     userFile: userFile(PROFILE_FILE),
     // A copy matching the bundle's content (the symlink fallback), so the file is inside home.
     copy: true
+  });
+
+  test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {
+    await installForProfile();
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Keep Existing' as any);
+    const files = {
+      'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n  - id: profile-hello\n    file: prompts/profile-hello.prompt.md\n    type: prompt\n`,
+      'prompts/profile-hello.prompt.md': '# Profile hello\n'
+    };
+    const bundle = testBundle({
+      id: PROFILE_ID, name: 'Profile', version: '1.0.0', sourceId: `local-${path.basename(bundleDir)}`,
+      manifestUrl: pathToFileURL(path.join(bundleDir, 'deployment-manifest.yml')).href, downloadUrl: pathToFileURL(bundleDir).href
+    });
+
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    for (const [relative, content] of Object.entries(files)) {
+      zip.addFile(relative, Buffer.from(content));
+    }
+
+    await manager.getBundleInstaller().installFromBuffer(bundle, zip.toBuffer(), { scope: 'user' }, 'local');
+
+    const asked = (vscode.window.showWarningMessage as unknown as sinon.SinonStub).getCalls().some((call) => String(call.args[0]).includes('already in place'));
+    assert.ok(asked, 'the user is asked about the profile\'s copy');
+    assert.ok(isOnDisk(userFile(PROFILE_FILE)), `${PROFILE_FILE} kept`);
+    assert.deepStrictEqual(readUserRecord().bundles[PROFILE_ID].tools.vscode.declined, [{ path: PROFILE_FILE }]);
   });
 
   test('CLI first: the CLI imports the old user lockfile; the extension lists its entries, replaces the unknown entry with this profile\'s entry and uninstalls it', async () => {

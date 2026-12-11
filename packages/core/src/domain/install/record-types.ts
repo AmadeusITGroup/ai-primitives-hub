@@ -103,6 +103,19 @@ export interface RecordedMcpServer {
   [key: string]: unknown;
 }
 
+/**
+ * A file a bundle ships but does not install, because the user chose to keep
+ * the file in place: their own, or another bundle's. Install, update and
+ * replay leave it alone until the user replaces it (`--force`).
+ */
+export interface DeclinedFile {
+  /** Path relative to the entry's root, as in `files`. */
+  path: string;
+  /** Bundle whose file is in place; absent for a file no bundle installed. */
+  heldBy?: string;
+  [key: string]: unknown;
+}
+
 /** What one tool has installed for one bundle. */
 export interface ToolEntry {
   version: string;
@@ -119,6 +132,8 @@ export interface ToolEntry {
   needsReinstall?: true;
   /** Files this entry owns, sorted by `path`. */
   files: RecordedFile[];
+  /** Files the bundle ships that the user chose not to install, keeping the file in place; sorted by `path`. */
+  declined?: DeclinedFile[];
   plugins?: RecordedPlugin[];
   mcpServers?: RecordedMcpServer[];
   [key: string]: unknown;

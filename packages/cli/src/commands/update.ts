@@ -29,6 +29,7 @@ import {
   TransformerRegistry,
   upsertBundleEntry,
   upsertSource,
+  writeBundleForInstall,
   writeBundleSafely,
   writeLockfile,
 } from '@ai-primitives-hub/app';
@@ -86,6 +87,8 @@ import {
   type Context,
   createHubManager,
   createLayoutLoader,
+  declinedDestinations,
+  declinedWarnings,
   destinationConflictHint,
   failWith,
   findProjectLockfile,
@@ -933,12 +936,14 @@ async function writeForTarget(
   files: ExtractedFiles,
   manifest: ValidatedManifest,
   exclusion?: RepositoryExclusion,
-  conflictPolicy?: InstallDestinationWritePolicy
-): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; rollback: () => Promise<void> }> {
+  conflictPolicy?: InstallDestinationWritePolicy,
+  declinedPaths: readonly string[] = []
+): Promise<{ written: string[]; overwritten?: InstallDestinationConflict[]; declined: string[]; rollback: () => Promise<void> }> {
   const writer = writerFor(ctx, target, target.scope, target.commitMode ?? 'commit', exclusion);
-  const { result } = await writeBundleSafely(writer, target, files, manifest, conflictPolicy);
+  const { result, declined } = await writeBundleForInstall(writer, target, files, manifest, { conflictPolicy, declinedPaths });
   return {
     written: [...result.written],
+    declined,
     ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
     rollback: async () => {
       if (writer.rollback === undefined) {
@@ -1036,11 +1041,16 @@ async function applyRecordUpdate(
       run.force,
       releasedOwners
     ));
-    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy);
+    // Files the user kept in place are left alone, unless --force replaces them.
+    const declinedFiles = run.force
+      ? []
+      : await declinedDestinations({ service: prepared.service, locations: prepared.selection.locations }, item.bundleId, item.entry.version, tool);
+    const write = await writeForTarget(ctx, target, files, manifest, prepared.exclusion, conflictPolicy, declinedFiles.map((file) => file.path));
     const recordResult = await recordPlannedInstall(
       prepared.service, { ...item, bundleId, tool, location, sourceType: item.source.type }, target, ctx, manifest.version,
       write.written, syncSiblings, { name: manifest.id, files }, mcp, write.rollback, write.overwritten
     );
+    recordResult.warnings.push(...declinedWarnings(write.declined));
     const relinquishedPaths = new Set(recordResult.deletedFiles.map((file) =>
       path.resolve(recordResult.location.root, ...file.split('/'))
     ));

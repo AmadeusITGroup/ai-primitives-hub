@@ -12,6 +12,12 @@
       "instructions/x.instructions.md",
       "powers/stripe/POWER.md",
       "mcp-servers/x.mcp.json"
+    ],
+    "destinations": [
+      "/workspace/.github/skills/foo/SKILL.md",
+      "/workspace/.github/skills/foo/references/ref.md",
+      "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz/SKILL.md"
     ]
   },
   "write": {

@@ -55,7 +55,7 @@ import {
   toRecordSource,
   upsertBundleEntry,
   upsertSource,
-  writeBundleSafely,
+  writeBundleForInstall,
   writeLockfile,
 } from '@ai-primitives-hub/app';
 import {
@@ -89,6 +89,8 @@ import {
   type Context,
   createHttpClientAndTokens,
   createHubManager,
+  declinedDestinations,
+  declinedWarnings,
   DESTINATION_CONFLICT_HINT,
   failWith,
   formatOutput,
@@ -441,6 +443,8 @@ type ActivateBundleOutcome =
     mcp: BundleMcpServers;
     /** Conflicting files the write replaced (`--force`). */
     overwritten?: InstallDestinationConflict[];
+    /** Destinations left in place because the user declined them. */
+    declined: string[];
   }
   | { ok: false; reason: string; conflicts?: InstallDestinationConflict[] };
 
@@ -546,12 +550,14 @@ async function activateBundleForTarget(
       : takingOverOwnedFiles(await installDestinationWritePolicy(
         record.service, record.locations, bundleRef.id, manifest.version, force
       ));
-    const { installableFiles: targetFiles, result } = await writeBundleSafely(
+    // Files the user kept in place are left alone, unless --force replaces them.
+    const declinedFiles = force ? [] : await declinedDestinations(record, bundleRef.id, manifest.version, target.type);
+    const { installableFiles: targetFiles, result, declined } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      conflictPolicy
+      { conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -573,7 +579,8 @@ async function activateBundleForTarget(
       ...(hub === undefined ? {} : { hub }),
       bundle: { name: manifest.id, files },
       mcp,
-      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten })
+      ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
+      declined
     };
   } catch (err) {
     const conflicts = destinationConflictsOf(err);
@@ -1167,6 +1174,7 @@ async function installProfileBundles(
         continue;
       }
       written.push(...outcome.written);
+      report.warnings.push(...declinedWarnings(outcome.declined));
       report.rollbackSnapshots = mergeRollbackSnapshots(
         report.rollbackSnapshots,
         outcome.rollbackSnapshots
@@ -1639,6 +1647,7 @@ async function runProfileInstall(
         failures.push(failureOf(bundleRef.id, target.name, outcome));
         continue;
       }
+      warnings.push(...declinedWarnings(outcome.declined));
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
       let status: InstallStatus = 'new';
       if (before !== undefined) {

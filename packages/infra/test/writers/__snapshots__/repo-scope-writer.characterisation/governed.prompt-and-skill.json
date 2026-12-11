@@ -23,6 +23,13 @@
       "powers/stripe/POWER.md",
       "knowledge/x.md",
       "playbooks/x.md"
+    ],
+    "destinations": [
+      "/workspace/.github/prompts/x.prompt.md",
+      "/workspace/.github/skills/foo/SKILL.md",
+      "/workspace/.github/skills/foo/references/ref.md",
+      "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz-renamed/SKILL.md"
     ]
   },
   "write": {

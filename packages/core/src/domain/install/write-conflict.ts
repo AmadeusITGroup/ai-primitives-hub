@@ -40,6 +40,11 @@ export interface InstallDestinationWritePolicy {
    * stay conflicts.
    */
   takeOverOwned?: boolean;
+  /**
+   * Destinations to replace whatever the conflict, as `force` with
+   * `takeOverOwned` does for every path: files the user chose to replace.
+   */
+  forcePaths?: readonly string[];
   /** Files currently owned by installed bundles at this target level. */
   owners: readonly InstallDestinationOwner[];
   /** Files relinquished by an earlier update in this same record transaction. */
@@ -69,6 +74,7 @@ export class InstallDestinationConflictError extends Error {
  * @param input.bundleIdentity
  * @param input.force
  * @param input.takeOverOwned
+ * @param input.forcePaths
  * @param input.exists
  * @param input.observedChecksum
  * @param input.owners
@@ -81,6 +87,7 @@ export const classifyInstallDestination = (input: {
   bundleIdentity?: string;
   force?: boolean;
   takeOverOwned?: boolean;
+  forcePaths?: readonly string[];
   exists: boolean;
   observedChecksum?: string;
   owners: readonly InstallDestinationOwner[];
@@ -151,10 +158,10 @@ export interface InstallDestinationAssessment {
  */
 export const assessInstallDestinations = (
   conflicts: readonly InstallDestinationConflict[],
-  policy: Pick<InstallDestinationWritePolicy, 'force' | 'takeOverOwned'>
+  policy: Pick<InstallDestinationWritePolicy, 'force' | 'takeOverOwned' | 'forcePaths'>
 ): InstallDestinationAssessment => {
-  const replaces = (conflict: InstallDestinationConflict): boolean => policy.force === true
-    && (conflict.reason !== 'owned-by-another-bundle' || policy.takeOverOwned === true);
+  const replaces = (conflict: InstallDestinationConflict): boolean => policy.forcePaths?.includes(conflict.path) === true
+    || (policy.force === true && (conflict.reason !== 'owned-by-another-bundle' || policy.takeOverOwned === true));
   return {
     conflicts: conflicts.filter((conflict) => !replaces(conflict)),
     overwritten: conflicts.filter((conflict) => replaces(conflict))

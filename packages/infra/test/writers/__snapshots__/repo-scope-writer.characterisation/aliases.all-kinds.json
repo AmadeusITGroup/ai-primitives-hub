@@ -12,6 +12,15 @@
     "skipped": [
       "powers/stripe/POWER.md",
       "mcp-servers/x.mcp.json"
+    ],
+    "destinations": [
+      "/workspace/.github/skills/foo/SKILL.md",
+      "/workspace/.github/skills/foo/references/ref.md",
+      "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz/SKILL.md",
+      "/workspace/.github/agents/x.chatmode.md",
+      "/workspace/.github/agents/x.agent.md",
+      "/workspace/.github/instructions/x.instructions.md"
     ]
   },
   "write": {
