@@ -376,6 +376,29 @@ describe('repository install record', () => {
     expect(change.deletedFiles).toEqual([]);
   });
 
+  describe('skipped items (the user left out what the tool cannot hold, #772)', () => {
+    const skippedOf = (bundleId = BUNDLE): unknown => read(committed).bundles[bundleId].tools.vscode.skipped;
+    const hook = { path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' };
+    const plugin = { path: 'plugins/a/plugin.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' };
+
+    it('records the skipped items, sorted by path', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md'], { skipped: [plugin, hook] });
+
+      expect(skippedOf()).toEqual([hook, plugin]);
+    });
+
+    it('keeps them when a re-record does not mention them, and clears them when it passes none', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md'], { skipped: [hook] });
+
+      await install('vscode', ['.github/prompts/a.prompt.md'], { version: '2.0.0' });
+      const kept = skippedOf();
+      await install('vscode', ['.github/prompts/a.prompt.md'], { version: '3.0.0', skipped: [] });
+
+      expect(kept).toEqual([hook]);
+      expect(skippedOf()).toBeUndefined();
+    });
+  });
+
   describe('declined files (the user kept the file in place, #765)', () => {
     const declinedOf = (location: RecordLocation, bundleId: string, tool = 'vscode'): unknown =>
       read(location).bundles[bundleId].tools[tool].declined;

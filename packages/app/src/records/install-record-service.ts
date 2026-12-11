@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import {
   compareCodeUnits,
   type DeclinedFile,
+  type SkippedItem,
   describeRecordError,
   FORBIDDEN_KEYS,
   type InstallRecord,
@@ -177,6 +178,12 @@ export interface RecordInstallInput {
    * still shows, and are not deleted.
    */
   keepFiles?: readonly string[];
+  /**
+   * Bundle items the user chose to leave out because the tool cannot hold
+   * them (`--skip-unsupported`). Absent keeps the replaced entry's list; an
+   * empty list clears it.
+   */
+  skipped?: readonly SkippedItem[];
 }
 
 /** One sibling entry found by the shared-folder sync. */
@@ -449,6 +456,20 @@ const recordedMcpServerNames = async (store: RecordStore, location: RecordLocati
 };
 
 // One server per file and name, sorted, as prototype-free copies.
+/**
+ * Set an entry's skipped items, one per path, sorted; remove the field when there are none.
+ * @param entry - Tool entry to change.
+ * @param skipped - Items the user chose to leave out.
+ */
+const setSkipped = (entry: ToolEntry, skipped: readonly SkippedItem[]): void => {
+  const byPath = new Map(skipped.map((item) => [item.path, { path: item.path, code: item.code }]));
+  if (byPath.size === 0) {
+    delete entry.skipped;
+    return;
+  }
+  entry.skipped = [...byPath.values()].toSorted((left, right) => compareCodeUnits(left.path, right.path));
+};
+
 /**
  * Set an entry's declined files, one per path (the last one given wins), sorted;
  * remove the field when there are none.
@@ -1169,6 +1190,7 @@ export class InstallRecordService {
       })));
     const writtenPaths = new Set(files.map((file) => file.path));
     setDeclined(entry, declined.filter((item) => !writtenPaths.has(item.path)));
+    setSkipped(entry, input.skipped ?? previous.flatMap((prior) => prior.skipped ?? []));
     if (input.name !== undefined && input.name !== '') {
       target.record.bundles[bundleId].name = recordBundleNameOf(input.name, input.version);
     }
