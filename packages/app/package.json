@@ -32,6 +32,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "generate:rule-catalogue": "node scripts/generate-rule-catalogue.mjs",
+    "bench:search-ranking": "node scripts/search-ranking-bench.mjs",
     "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
