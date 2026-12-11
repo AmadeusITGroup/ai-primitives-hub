@@ -297,7 +297,10 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
     return `${prefix}:${createHash('sha256').update(JSON.stringify(entries)).digest('hex')}`;
   }
 
-  /** Read each bundle while its reference is yielded; the archive is then released. */
+  /**
+   * Read each bundle while its reference is yielded; the archive is then released.
+   * @yields {BundleRef} Reference to the current verified archive.
+   */
   public async* listBundles(): AsyncIterable<BundleRef> {
     const { selected } = await this.getSelection();
     for (const release of selected) {

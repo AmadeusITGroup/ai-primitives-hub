@@ -25,6 +25,8 @@ import {
 
 const MODEL = '@ternlight/mini@0.1.1';
 const sha = (v: Buffer | string): string => createHash('sha256').update(v).digest('hex');
+const isManifestRequest = (input: Parameters<typeof fetch>[0]): boolean =>
+  (typeof input === 'string' ? input : (input instanceof URL ? input.href : input.url)).endsWith('/manifest.json');
 
 async function publish(dir: string, generation: string, title = 'Hello', model = MODEL, changes: Record<string, unknown> = {}): Promise<{ manifest: Record<string, unknown>; bytes: Buffer }> {
   const digest = `sha256:${sha(`${title}|${model}`)}`;
@@ -137,7 +139,7 @@ describe('pullHubIndex', () => {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const fetchImpl: typeof fetch = async (url) => {
-      if (String(url).endsWith('/manifest.json')) {
+      if (isManifestRequest(url)) {
         return Response.json(older.manifest);
       }
       started.resolve();
@@ -237,7 +239,7 @@ describe('pullHubIndex', () => {
     const { manifest, bytes } = await publish(pub, '2026-01-01T00:00:00Z');
     const fetchImpl: typeof fetch = async (url, init) => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer artifact');
-      return String(url).endsWith('/manifest.json') ? Response.json(manifest) : new Response(bytes);
+      return isManifestRequest(url) ? Response.json(manifest) : new Response(bytes);
     };
     const result = await pullHubIndex({
       from: 'https://artifacts.example/index', store, fetchImpl, token: 'artifact',
@@ -255,10 +257,10 @@ describe('pullHubIndex', () => {
   it('cancels a response that exceeds the manifest limit without a content length', async () => {
     let cancelled = false;
     const fetchImpl: typeof fetch = async () => new Response(new ReadableStream({
-      start(controller) {
+      start: (controller) => {
         controller.enqueue(new Uint8Array(1024 * 1024 + 1));
       },
-      cancel() {
+      cancel: () => {
         cancelled = true;
       }
     }));

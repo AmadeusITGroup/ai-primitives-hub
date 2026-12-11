@@ -70,9 +70,44 @@ function indexHubNamespaces(hubId: string, entries: Dirent[]): string[] {
  */
 export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
   private readonly cacheRoot: string;
+  private verifiedPublication?: { file: string; fingerprint: string };
 
   public constructor(storage: Pick<AppStorage, 'getPaths'>) {
     this.cacheRoot = storage.getPaths().cache;
+  }
+
+  private async resolvePublishedIndex(hubId: string, searchProfileId: string, entry: PublishedIndexEntry): Promise<string | undefined> {
+    if (!entry.fileSha256) {
+      return undefined;
+    }
+    const file = this.getPublishedIndexPath(hubId, searchProfileId, entry.fileSha256);
+    const fingerprint = async (): Promise<string> => {
+      const { dev, ino, size, mtimeNs, ctimeNs } = await fs.stat(file, { bigint: true });
+      return [dev, ino, size, mtimeNs, ctimeNs].map(String).join(':');
+    };
+    try {
+      const before = await fingerprint();
+      if (this.verifiedPublication?.file === file && this.verifiedPublication.fingerprint === before) {
+        return file;
+      }
+      const digest = createHash('sha256');
+      for await (const chunk of createReadStream(file)) {
+        if (!Buffer.isBuffer(chunk)) {
+          throw new TypeError('Expected binary index bytes');
+        }
+        digest.update(chunk);
+      }
+      if (digest.digest('hex') !== entry.fileSha256 || await fingerprint() !== before) {
+        return undefined;
+      }
+      this.verifiedPublication = { file, fingerprint: before };
+      return file;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   public getIndexPath(key: PrimitiveIndexKey): string {
@@ -94,7 +129,12 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
     return path.join(this.cacheRoot, 'indexes', safeSegment(hubId), PUBLISHED_STATE_FILENAME);
   }
 
-  /** Published bytes live outside the locally harvested revision namespace. */
+  /**
+   * Published bytes live outside the locally harvested revision namespace.
+   * @param hubId
+   * @param searchProfileId
+   * @param sha256
+   */
   public getPublishedIndexPath(hubId: string, searchProfileId: string, sha256: string): string {
     return path.join(path.dirname(this.getPublishedStatePath(hubId)), '.published',
       safeSegment(searchProfileId), safeSegment(sha256), INDEX_FILENAME);
@@ -145,25 +185,6 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
   public async findPinnedIndexPath(hubId: string, searchProfileId: string): Promise<string | undefined> {
     const entry = (await this.readPublishedState(hubId)).profiles[searchProfileId];
     return entry?.pinned ? this.resolvePublishedIndex(hubId, searchProfileId, entry) : undefined;
-  }
-
-  private async resolvePublishedIndex(hubId: string, searchProfileId: string, entry: PublishedIndexEntry): Promise<string | undefined> {
-    if (!entry.fileSha256) {
-      return undefined;
-    }
-    const file = this.getPublishedIndexPath(hubId, searchProfileId, entry.fileSha256);
-    try {
-      const digest = createHash('sha256');
-      for await (const chunk of createReadStream(file)) {
-        digest.update(chunk);
-      }
-      return digest.digest('hex') === entry.fileSha256 ? file : undefined;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return undefined;
-      }
-      throw error;
-    }
   }
 
   /**

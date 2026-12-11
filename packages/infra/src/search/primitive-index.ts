@@ -873,11 +873,15 @@ export class PrimitiveIndex {
     return { hubId, sourceRevision, searchProfileId, embeddingsMeta: embeddingsMeta && { ...embeddingsMeta } };
   }
 
-  /** Verify that every record can be ranked using the expected embedding streams. */
+  /**
+   * Verify that every record can be ranked using the expected embedding streams.
+   * @param streams
+   * @param dimension
+   */
   public hasCompleteEmbeddings(streams: readonly string[], dimension: number): boolean {
     return this.records.every((record) => streams.every((stream) => {
       const vector = record.embeddings?.[stream];
-      return vector?.length === dimension && vector.every(Number.isFinite);
+      return vector?.length === dimension && vector.every((component) => Number.isFinite(component));
     }));
   }
 

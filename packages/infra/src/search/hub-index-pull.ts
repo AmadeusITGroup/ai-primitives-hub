@@ -202,12 +202,16 @@ async function readBody(response: Response, label: string, maxBytes: number): Pr
   let length = 0;
   try {
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      length += chunk.value.byteLength;
+      const value: unknown = chunk.value;
+      if (!(value instanceof Uint8Array)) {
+        throw new HubIndexPullError('FETCH_FAILED', `GET ${label} did not return binary data`);
+      }
+      length += value.byteLength;
       if (length > maxBytes) {
         await reader.cancel();
         throw new HubIndexPullError('FETCH_FAILED', `${label} is larger than ${String(maxBytes)} bytes`);
       }
-      chunks.push(chunk.value);
+      chunks.push(value);
     }
     return Buffer.concat(chunks, length);
   } finally {
@@ -319,7 +323,7 @@ async function writeAtomic(file: string, content: Buffer | string): Promise<void
 async function withPublicationLock<T>(statePath: string, update: () => Promise<T>): Promise<T> {
   const lock = `${statePath}.lock`;
   await fs.mkdir(path.dirname(lock), { recursive: true });
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + 5000;
   for (;;) {
     try {
       await fs.mkdir(lock);
