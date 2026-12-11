@@ -57,3 +57,25 @@ export const declinedDestinationsOf = (
       ...(item.heldBy === undefined ? {} : { heldBy: item.heldBy })
     })));
 };
+
+/**
+ * The bundle paths a bundle's entries for one tool skipped because the tool
+ * cannot hold them (#772), under its key or another key of the same identity.
+ * @param entries - The level's tool entries.
+ * @param bundleId - Bundle being installed.
+ * @param version - Its version.
+ * @param tool - The target's type.
+ * @returns Bundle-relative paths, sorted, without duplicates.
+ */
+export const skippedItemsOf = (
+  entries: readonly LocatedToolEntry[],
+  bundleId: string,
+  version: string,
+  tool: string
+): string[] => {
+  const identity = recordIdentityOf(bundleId, version);
+  return [...new Set(entries
+    .filter((located) => located.tool === tool
+      && (located.bundleId === bundleId || recordIdentityOf(located.bundleId, located.entry.version) === identity))
+    .flatMap(({ entry }) => (entry.skipped ?? []).map((item) => item.path)))].toSorted();
+};
