@@ -33,6 +33,7 @@ import {
 } from '@ai-primitives-hub/app';
 import {
   type ExtractedFiles,
+  type FileStat,
   type InstallDestinationConflict,
   type InstallDestinationWritePolicy,
   isRecordError,
@@ -40,6 +41,9 @@ import {
   type TargetType,
   type TargetWriteSnapshot,
 } from '@ai-primitives-hub/core';
+import {
+  NodeFileSystem,
+} from '@ai-primitives-hub/infra';
 import * as yaml from 'js-yaml';
 import {
   RegistryStorage,
@@ -80,7 +84,6 @@ import {
 const readFile = promisify(fs.readFile);
 const writeFile = promisify(fs.writeFile);
 const readdir = promisify(fs.readdir);
-const unlink = promisify(fs.unlink);
 const rm = promisify(fs.rm);
 
 /**
@@ -90,6 +93,8 @@ const rm = promisify(fs.rm);
  * instead of duplicating it.
  */
 class NodeWriterFs implements WriterFs {
+  private readonly nodeFs = new NodeFileSystem();
+
   public async writeFile(p: string, contents: string): Promise<void> {
     await writeFile(p, contents, 'utf8');
   }
@@ -113,6 +118,15 @@ class NodeWriterFs implements WriterFs {
 
   public exists(p: string): Promise<boolean> {
     return Promise.resolve(fs.existsSync(p));
+  }
+
+  // The mode a rollback puts back on a replaced file.
+  public stat(p: string): Promise<FileStat> {
+    return this.nodeFs.stat(p);
+  }
+
+  public setExecutable(p: string, executable: boolean): Promise<void> {
+    return this.nodeFs.setExecutable(p, executable);
   }
 }
 
@@ -289,16 +303,19 @@ export class RepositoryScopeService implements IScopeService {
         this.logger.debug(`[RepositoryScopeService] Kept ${placement.item.file} in place, as the user chose`);
         continue;
       }
+      const skillDir = placement.item.type === 'skill'
+        ? path.join(this.workspaceRoot, this.getTargetDirectory('skill'), placement.item.id)
+        : undefined;
+      const createdSkillDir = skillDir !== undefined && !fs.existsSync(skillDir);
       const result = await writer.writeManifestItems(target, files, [placement.item], policy);
       tracker.snapshots.push(...(result.rollbackSnapshots ?? []));
       if (result.written.length === 0) {
         this.logger.warn(`[RepositoryScopeService] Failed to place ${placement.item.file}`);
         continue;
       }
-      // A skill folder is removed whole on rollback only when this install wrote all of it:
-      // with a file the user kept there, only the files written are rolled back.
-      if (placement.item.type === 'skill' && files.size === placement.files.size) {
-        tracker.skillDirs.push(path.join(this.workspaceRoot, this.getTargetDirectory('skill'), placement.item.id));
+      // Rollback removes a skill folder only when this install created it, and only once it is empty.
+      if (createdSkillDir) {
+        tracker.skillDirs.push(skillDir);
       }
       tracker.relativePaths.push(...result.written.map((p) => this.getRelativePath(p)));
       tracker.absolutePaths.push(...result.written);
@@ -412,54 +429,47 @@ export class RepositoryScopeService implements IScopeService {
   }
 
   /**
-   * Rollback installation by removing all tracked files and directories
+   * Roll back an installation file by file: remove the files it wrote, put back
+   * the ones it replaced with their execute bit, then remove the skill folders it
+   * created once nothing is left in them.
    * @param tracker
    */
   private async rollbackInstallation(tracker: InstallationTracker): Promise<void> {
     this.logger.error(`[RepositoryScopeService] Installation failed, rolling back...`);
 
-    // Rollback skill directories first
+    const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
+    try {
+      await writer.rollback(this.getTarget(), tracker.absolutePaths, tracker.snapshots);
+    } catch (error) {
+      this.logger.warn(`[RepositoryScopeService] Rollback was incomplete: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     for (const skillDir of tracker.skillDirs) {
       try {
-        if (fs.existsSync(skillDir)) {
-          await rm(skillDir, { recursive: true, force: true });
-          this.logger.debug(`[RepositoryScopeService] Rolled back skill directory: ${skillDir}`);
-        }
+        await this.removeEmptyDirectories(skillDir);
       } catch {
         this.logger.warn(`[RepositoryScopeService] Failed to rollback skill directory: ${skillDir}`);
       }
     }
+  }
 
-    // Rollback individual files (skip those in skill directories)
-    for (const absolutePath of tracker.absolutePaths) {
-      const isInSkillDir = tracker.skillDirs.some((dir) => absolutePath.startsWith(dir));
-      if (isInSkillDir) {
-        continue;
-      }
-
-      try {
-        if (fs.existsSync(absolutePath)) {
-          await unlink(absolutePath);
-          this.logger.debug(`[RepositoryScopeService] Rolled back: ${absolutePath}`);
-        }
-      } catch {
-        this.logger.warn(`[RepositoryScopeService] Failed to rollback file: ${absolutePath}`);
-      }
+  /**
+   * Remove a directory and its subdirectories that hold no file.
+   * @param dir - Directory to clear.
+   * @returns Whether the directory was removed.
+   */
+  private async removeEmptyDirectories(dir: string): Promise<boolean> {
+    if (!fs.existsSync(dir)) {
+      return true;
     }
-
-    // Put back the files the user chose to replace.
-    for (const snapshot of tracker.snapshots) {
-      if (snapshot.bytes === null) {
-        continue;
-      }
-      try {
-        await fs.promises.mkdir(path.dirname(snapshot.path), { recursive: true });
-        await fs.promises.writeFile(snapshot.path, snapshot.bytes);
-        this.logger.debug(`[RepositoryScopeService] Restored: ${snapshot.path}`);
-      } catch {
-        this.logger.warn(`[RepositoryScopeService] Failed to restore file: ${snapshot.path}`);
-      }
+    let empty = true;
+    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+      empty = entry.isDirectory() && await this.removeEmptyDirectories(path.join(dir, entry.name)) && empty;
     }
+    if (empty) {
+      await fs.promises.rmdir(dir);
+    }
+    return empty;
   }
 
   /**

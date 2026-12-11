@@ -455,6 +455,71 @@ suite('RepositoryScopeService', () => {
       assert.strictEqual(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'), '# My skill');
       assert.strictEqual(fs.existsSync(path.join(skillDir, 'notes.md')), false);
     });
+
+    const skillThenBlockedPrompt = (skillFiles: Record<string, string>): string => {
+      const bundlePath = path.join(tempDir, 'bundles', 'skill-bundle');
+      fs.mkdirSync(path.join(bundlePath, 'skills', 'my-skill'), { recursive: true });
+      fs.mkdirSync(path.join(bundlePath, 'prompts'), { recursive: true });
+      for (const [name, content] of Object.entries(skillFiles)) {
+        fs.writeFileSync(path.join(bundlePath, 'skills', 'my-skill', name), content);
+      }
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'other.prompt.md'), '# Other');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), [
+        'id: skill-bundle',
+        'version: "1.0.0"',
+        'prompts:',
+        '  - {id: my-skill, name: My Skill, file: skills/my-skill/SKILL.md, type: skill}',
+        '  - {id: other, name: Other, file: prompts/other.prompt.md, type: prompt}'
+      ].join('\n'));
+      // The prompt is in the way and undecided, so the write stops after the skill was written.
+      fs.mkdirSync(path.join(workspaceRoot, '.github', 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(workspaceRoot, '.github', 'prompts', 'other.prompt.md'), '# My other');
+      return bundlePath;
+    };
+
+    test('a failed install keeps a file in the skill folder that is not in the bundle', async () => {
+      const bundlePath = skillThenBlockedPrompt({ 'SKILL.md': '# Bundle skill' });
+      const skillDir = path.join(workspaceRoot, '.github', 'skills', 'my-skill');
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, 'local.md'), '# Mine');
+
+      await assert.rejects(service.syncBundle('skill-bundle', bundlePath, {
+        destinations: { bundleId: 'skill-bundle', version: '1.0.0', forcePaths: [], declinedPaths: [] }
+      }));
+
+      assert.strictEqual(fs.readFileSync(path.join(skillDir, 'local.md'), 'utf8'), '# Mine');
+      assert.strictEqual(fs.existsSync(path.join(skillDir, 'SKILL.md')), false);
+    });
+
+    test('a failed install removes the skill folder it created', async () => {
+      const bundlePath = skillThenBlockedPrompt({ 'SKILL.md': '# Bundle skill', 'notes.md': '# Notes' });
+
+      await assert.rejects(service.syncBundle('skill-bundle', bundlePath, {
+        destinations: { bundleId: 'skill-bundle', version: '1.0.0', forcePaths: [], declinedPaths: [] }
+      }));
+
+      assert.strictEqual(fs.existsSync(path.join(workspaceRoot, '.github', 'skills', 'my-skill')), false);
+    });
+
+    test('a failed install puts back a replaced file of a skill with its execute bit', function () {
+      if (process.platform === 'win32') {
+        this.skip();
+      }
+      const bundlePath = skillThenBlockedPrompt({ 'SKILL.md': '# Bundle skill', 'run.sh': 'echo bundle' });
+      const skillDir = path.join(workspaceRoot, '.github', 'skills', 'my-skill');
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, 'run.sh'), 'echo mine');
+      fs.chmodSync(path.join(skillDir, 'run.sh'), 0o755);
+
+      return assert.rejects(service.syncBundle('skill-bundle', bundlePath, {
+        destinations: { bundleId: 'skill-bundle', version: '1.0.0', forcePaths: [path.join(skillDir, 'run.sh')], declinedPaths: [] }
+      })).then(() => {
+        assert.strictEqual(fs.readFileSync(path.join(skillDir, 'run.sh'), 'utf8'), 'echo mine');
+        // eslint-disable-next-line no-bitwise -- read the owner execute bit
+        assert.strictEqual(fs.statSync(path.join(skillDir, 'run.sh')).mode & 0o100, 0o100);
+        assert.strictEqual(fs.existsSync(path.join(skillDir, 'SKILL.md')), false);
+      });
+    });
   });
 
   suite('syncBundle - Git Exclude Management', () => {
