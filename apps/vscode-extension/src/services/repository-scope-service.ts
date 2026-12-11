@@ -20,6 +20,7 @@ import {
   promisify,
 } from 'node:util';
 import {
+  assertNoCollisions,
   type DeclinedDestination,
   declinedDestinationsOf,
   destinationOwnersOf,
@@ -864,6 +865,14 @@ export class RepositoryScopeService implements IScopeService {
     const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
     const policy = await this.writePolicy(bundleId, version, choices.forcePaths, choices.replaces);
     const declined = new Set(choices.declinedPaths.map((declinedPath) => path.resolve(declinedPath)));
+    // Two items on one file are refused for the whole manifest first, as the CLI refuses them (#779).
+    const placements = (await Promise.all((manifest.prompts || []).map((promptDef) => this.placementOf(bundlePath, promptDef))))
+      .filter((placement): placement is ItemPlacement => placement !== undefined);
+    assertNoCollisions(await writer.preflightManifestItems(
+      target,
+      new Map(placements.flatMap((placement) => [...placement.files])),
+      placements.map((placement) => placement.item)
+    ));
     const conflicts = new Map<string, InstallDestinationConflict & { source?: string }>();
     for (const promptDef of manifest.prompts || []) {
       const placement = await this.placementOf(bundlePath, promptDef);

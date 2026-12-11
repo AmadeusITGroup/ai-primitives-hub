@@ -368,6 +368,26 @@ suite('RepositoryScopeService', () => {
       }]);
     });
 
+    test('planConflicts refuses two items that would be one file, naming both (#779)', async () => {
+      const bundlePath = path.join(tempDir, 'bundles', 'dup-bundle');
+      fs.mkdirSync(path.join(bundlePath, 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'first.md'), '# First');
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'second.md'), '# Second');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), [
+        'id: dup-bundle',
+        'version: "1.0.0"',
+        'prompts:',
+        '  - {id: hello, name: A, file: prompts/first.md, type: prompt}',
+        '  - {id: hello.prompt, name: B, file: prompts/second.md, type: prompt}'
+      ].join('\n'));
+
+      await assert.rejects(
+        service.planConflicts('dup-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] }),
+        (error: Error & { code?: string }) => error.code === 'BUNDLE.MANIFEST_INVALID'
+          && error.message.includes('items "prompts/first.md" and "prompts/second.md" would both be installed as prompts/hello.prompt.md')
+      );
+    });
+
     test('planConflicts leaves out destinations already decided', async () => {
       const bundlePath = bundleWithPrompt();
       writeOwn();
