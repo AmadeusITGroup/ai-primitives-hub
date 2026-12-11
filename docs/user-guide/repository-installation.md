@@ -213,7 +213,7 @@ If multiple team members install bundles simultaneously, merge `ai-primitives-hu
 
 ### Files in the way of an install in VS Code
 
-When a bundle you install or update in VS Code would write a file that is already there, and that file was not installed by this bundle (you wrote it, or another bundle installed it), the extension asks before writing anything. The dialog lists each file and why it is in the way. Choose **Replace All**, **Keep Existing**, or **Choose…** to pick the files to replace; **Cancel** installs nothing.
+When a bundle you install or update in VS Code would write a file that is already there, and that file was not installed by this bundle (you wrote it, or another bundle installed it), the extension asks before writing anything. The dialog lists each file and why it is in the way. Choose **Replace All**, **Keep Existing**, **Merge…**, or **Choose…** to pick the files to replace; **Cancel** installs nothing. **Merge…** keeps your files, as **Keep Existing** does, and after the install opens each one next to the bundle's version, so you can copy what you want into yours; what you save is what stays. There is no common earlier version to compare against, so the view shows the two files side by side.
 
 Your answer is remembered in the install record: a file you keep is listed as declined for that bundle, so later installs and updates of the bundle leave it alone without asking, from VS Code and from the command line. To take the bundle's version later, run `ai-primitives-hub install <bundle> --force`. A file you replace that another bundle installed now belongs to the bundle you installed; if you uninstall that bundle later, the command line says which bundle also ships the file, so you can install it again.
 
