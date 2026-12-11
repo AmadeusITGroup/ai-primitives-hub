@@ -1513,6 +1513,14 @@ async function addedRecordedFiles(
   };
 }
 
+/**
+ * Whether two lists hold the same paths, in any order.
+ * @param left - Paths.
+ * @param right - Paths.
+ */
+const sameItems = (left: readonly string[], right: readonly string[]): boolean =>
+  new Set(left).size === new Set(right).size && right.every((item) => left.includes(item));
+
 /** How a bundle's install changed a target: new to it, another version, or the same. */
 type InstallStatus = 'new' | 'updated' | 'unchanged';
 
@@ -1810,7 +1818,9 @@ async function runProfileInstall(
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0
-        || (unchangedFiles = await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).adds)) {
+        || (unchangedFiles = await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).adds
+        // A run that skips other items than the entry lists saves the new list, so replay leaves out the same ones (#772).
+        || !sameItems(await recordedSkips(record, bundleRef.id, outcome.entry.version, target.type), outcome.skipped.map((item) => item.path)))) {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
         // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
