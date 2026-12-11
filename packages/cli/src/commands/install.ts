@@ -136,6 +136,8 @@ import {
   prepareRecordSelection,
   prepareUninstallForTarget,
   readTargetsSafely,
+  recordedSkips,
+  recordedSkipsOf,
   recordHubOf,
   recordOutputFields,
   recordPlannedInstall,
@@ -1295,6 +1297,8 @@ async function performLocalInstall(
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
     const declinedFiles = opts.force === true ? [] : await declinedDestinations(prepared, manifest.id, manifest.version, effectiveTarget.type);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(prepared, manifest.id, manifest.version, effectiveTarget.type);
     const mcp = bundleMcpOf(manifest, ctx.env);
     await checkRepositoryInstallMcp(prepared, { bundleId: manifest.id, version: manifest.version, tool: effectiveTarget.type, mcp });
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
@@ -1304,7 +1308,9 @@ async function performLocalInstall(
       effectiveTarget,
       files,
       manifest,
-      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
 
     const localSourceId = `local-${path.basename(opts.from as string)}`;
@@ -1321,7 +1327,8 @@ async function performLocalInstall(
       bundle: { name: manifest.id, files },
       mcp,
       overwritten: result.overwritten,
-      declined: declinedFiles.filter((file) => declined.includes(file.path))
+      declined: declinedFiles.filter((file) => declined.includes(file.path)),
+      skipped: recordedSkipsOf(skipped)
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
@@ -1637,9 +1644,11 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
       const declinedFiles = opts.force === true
         ? []
         : await declinedDestinations({ service, locations: selection.locations }, bundleId, manifest.version, item.tool);
-      const { result, declined } = await writeBundleForInstall(writer, target, files, manifest, {
+      const { result, declined, skipped } = await writeBundleForInstall(writer, target, files, manifest, {
         conflictPolicy,
-        declinedPaths: declinedFiles.map((file) => file.path)
+        declinedPaths: declinedFiles.map((file) => file.path),
+        // Items the user skipped at install are left out again (#772).
+        recordedSkips: await recordedSkips({ service, locations: selection.locations }, bundleId, manifest.version, item.tool)
       });
       keptDeclined.push(...declined);
       written = [...result.written];
@@ -1651,7 +1660,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
           }
           await writer.rollback(target, result.written, result.rollbackSnapshots);
           rollbackCompleted = true;
-        }, result.overwritten
+        }, result.overwritten, recordedSkipsOf(skipped)
       ));
       data.replayed.push({ bundleId, tool, version: manifest.version, target: target.name });
       if (result.overwritten !== undefined) {
@@ -1896,6 +1905,8 @@ async function performRemoteInstall(
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
     const declinedFiles = opts.force === true ? [] : await declinedDestinations(prepared, lockKey, manifest.version, effectiveTarget.type);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(prepared, lockKey, manifest.version, effectiveTarget.type);
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
     const writer = writerFactory(effectiveTarget);
     const { installableFiles: targetFiles, result, skipped, declined } = await writeBundleForInstall(
@@ -1903,7 +1914,9 @@ async function performRemoteInstall(
       effectiveTarget,
       files,
       manifest,
-      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
     // The old lockfile never kept a branch.
     const { branch: _branch, ...sourceDetails } = toLockfileSourceEntry(recordSource);
@@ -1920,7 +1933,8 @@ async function performRemoteInstall(
       bundle: { name: manifest.id, files },
       mcp,
       overwritten: result.overwritten,
-      declined: declinedFiles.filter((file) => declined.includes(file.path))
+      declined: declinedFiles.filter((file) => declined.includes(file.path)),
+      skipped: recordedSkipsOf(skipped)
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
