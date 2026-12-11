@@ -618,6 +618,48 @@ mcpServers:
       assert.strictEqual(fs.existsSync(path.join(tempDir, '.vscode', 'mcp.json')), false, 'no MCP configuration is written');
     });
 
+    test('keeps the installed MCP servers when the user cancels an update', async () => {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zipOf = (version: string, extra: string[]): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: ${version}
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+${['hello', ...extra].map((id) => `  - id: ${id}\n    name: ${id}\n    file: prompts/${id}.prompt.md\n    type: prompt`).join('\n')}
+mcpServers:
+  gateway:
+    type: http
+    url: https://example.invalid/mcp
+`));
+        for (const id of ['hello', ...extra]) {
+          zip.addFile(`prompts/${id}.prompt.md`, Buffer.from(`# ${id} from bundle\n`));
+        }
+        return zip.toBuffer();
+      };
+      const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
+      const installed = await installer.installFromBuffer(promptBundle, zipOf('1.0.0', []), options, 'github');
+      const mcpConfig = path.join(tempDir, '.vscode', 'mcp.json');
+      const before = fs.readFileSync(mcpConfig, 'utf8');
+      // As an install from before the install record left them: listed in the tracking file.
+      const managedServers = Object.fromEntries(Object.keys((JSON.parse(before) as { servers: Record<string, unknown> }).servers)
+        .map((name) => [name, { bundleId: installed.bundleId, bundleVersion: '1.0.0', originalName: 'gateway', installedAt: '', scope: 'workspace' }]));
+      fs.writeFileSync(path.join(tempDir, '.vscode', 'prompt-registry-mcp-tracking.json'), JSON.stringify({ managedServers, lastUpdated: '', version: '1.0.0' }));
+      fs.writeFileSync(path.join(tempDir, '.github', 'prompts', 'other.prompt.md'), '# Mine\n');
+      ask.resolves(undefined);
+
+      await assert.rejects(
+        installer.update(installed, { ...promptBundle, id: 'test-owner-test-repo-sample-prompts-2.0.0', version: '2.0.0' }, zipOf('2.0.0', ['other']), 'github'),
+        /Installation cancelled/
+      );
+
+      assert.strictEqual(fs.readFileSync(mcpConfig, 'utf8'), before, 'the MCP configuration is unchanged');
+    });
+
     test('does not ask again for a file the bundle declined earlier', async () => {
       const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
       await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
