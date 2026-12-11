@@ -857,7 +857,8 @@ export class InstallRecordService {
         released.push(...taken.map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
         entry.files = entry.files.filter((recorded) => !paths.has(recorded.path));
         setDeclined(entry, [
-          ...(entry.declined ?? []).filter((declined) => !paths.has(declined.path)),
+          // A file this entry gave up earlier stays declined, now held by the bundle that takes it.
+          ...(entry.declined ?? []).map((declined) => paths.has(declined.path) ? { path: declined.path, heldBy: bundleId } : declined),
           ...taken.map((recorded) => ({ path: recorded.path, heldBy: bundleId }))
         ]);
       }
