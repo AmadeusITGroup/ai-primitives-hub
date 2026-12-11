@@ -590,6 +590,34 @@ prompts:
       assert.strictEqual(fs.existsSync(path.join(tempDir, 'ai-primitives-hub.lock.json')), false);
     });
 
+    test('writes no MCP server when the user cancels', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+      const AdmZip = require('adm-zip');
+      const zip = new AdmZip();
+      zip.addFile('deployment-manifest.yml', Buffer.from(`
+id: sample-prompts
+version: 1.0.0
+name: Sample Prompts
+description: Test
+author: test
+prompts:
+  - id: hello
+    name: Hello
+    file: prompts/hello.prompt.md
+    type: prompt
+mcpServers:
+  gateway:
+    type: http
+    url: https://example.invalid/mcp
+`));
+      zip.addFile('prompts/hello.prompt.md', Buffer.from('# From bundle\n'));
+
+      await assert.rejects(installer.installFromBuffer(promptBundle, zip.toBuffer(), options, 'github'), /Installation cancelled/);
+
+      assert.strictEqual(fs.existsSync(path.join(tempDir, '.vscode', 'mcp.json')), false, 'no MCP configuration is written');
+    });
+
     test('does not ask again for a file the bundle declined earlier', async () => {
       const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Keep Existing' as any);
       await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');

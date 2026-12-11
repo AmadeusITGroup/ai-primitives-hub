@@ -1474,6 +1474,12 @@ export class BundleInstaller {
           installed.recordOrigin = 'install-record';
         }
       } else {
+        // Ask about the files in the way before anything is written, MCP servers included: cancelling then leaves nothing behind.
+        const repoService = repository === undefined ? undefined : this.getRepositoryScopeService();
+        const repositoryDestinations = repository === undefined || repoService === undefined
+          ? undefined
+          : await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
+        const userDestinations = user === undefined ? undefined : await this.chooseUserDestinations(bundle, installDir, user);
         // Skills bundles going through repository scope should still skip MCP servers
         if (!isSkillsBundle) {
           installedMcp = await this.installMcpServers(
@@ -1496,17 +1502,16 @@ export class BundleInstaller {
         // Pass commitMode explicitly to syncBundle to avoid timing issues:
         // The installation record hasn't been saved to RegistryStorage yet at this point,
         // so RepositoryScopeService can't look up commitMode from storage.
-        if (repository) {
+        if (repository && repoService !== undefined && repositoryDestinations !== undefined) {
           // Step 11: record the written files in the shared install record.
-          const repoService = this.getRepositoryScopeService();
-          const destinations = await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
+          const destinations = repositoryDestinations;
           await this.removingUnrecordedMcpServersOnFailure(repository.location, installedMcp, async () => {
             const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
             await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
-        } else if (user) {
+        } else if (user && userDestinations !== undefined) {
           // The user record is the store of this install: RegistryStorage is not written.
-          const destinations = await this.chooseUserDestinations(bundle, installDir, user);
+          const destinations = userDestinations;
           await this.removingUnrecordedMcpServersOnFailure(user.location, installedMcp, async () => {
             const written = await this.copilotSync.syncBundle(bundle.id, installDir, {
               commitMode: options.commitMode, owned: user.owned, destinations: destinations.choices
