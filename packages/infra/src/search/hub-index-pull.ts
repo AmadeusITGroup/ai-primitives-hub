@@ -32,6 +32,7 @@ export const HUB_INDEX_RELEASE_PREFIX = 'hub-index-';
 const KNOWN_PROFILES = new Set(['bm25-v1', 'ternlight-single-v1', 'ternlight-dual-v1']);
 const SUPPORTED_INDEX_SCHEMAS = new Set([1, 2]);
 const MAX_INDEX_BYTES = 256 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 120_000;
 const MANIFEST_FILE = 'manifest.json';
 
 /** Publication manifest written next to a published index. */
@@ -74,7 +75,10 @@ export interface HubIndexPullOptions {
   /** Canonical hub namespace to install under; defaults to the manifest hubId. */
   hubId?: string;
   store: AppStoragePrimitiveIndexStore;
+  /** Credential for downloading from the requested artifact source only. */
   token?: string;
+  /** GitHub credential for attestation verification only. */
+  attestationToken?: string;
   /** Embedding model the local client embeds queries with, e.g. `@ternlight/mini@0.1.1`. */
   localModel?: string;
   /** Verify the manifest's build provenance with `gh attestation verify --repo <repo>`. */
@@ -173,17 +177,33 @@ export function validateHubIndexManifest(manifest: unknown): asserts manifest is
 
 async function readBody(response: Response, label: string, maxBytes: number): Promise<Buffer> {
   if (!response.ok) {
+    await response.body?.cancel();
     throw new HubIndexPullError('FETCH_FAILED', `GET ${label} failed: HTTP ${String(response.status)}`);
   }
   const declared = Number(response.headers.get('content-length') ?? 0);
   if (declared > maxBytes) {
+    await response.body?.cancel();
     throw new HubIndexPullError('FETCH_FAILED', `${label} is larger than ${String(maxBytes)} bytes`);
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) {
-    throw new HubIndexPullError('FETCH_FAILED', `${label} is larger than ${String(maxBytes)} bytes`);
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return Buffer.alloc(0);
   }
-  return bytes;
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      length += chunk.value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel();
+        throw new HubIndexPullError('FETCH_FAILED', `${label} is larger than ${String(maxBytes)} bytes`);
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, length);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function githubLocation(spec: string, opts: HubIndexPullOptions, fetchImpl: typeof fetch): Promise<Location> {
@@ -230,7 +250,10 @@ async function githubLocation(spec: string, opts: HubIndexPullOptions, fetchImpl
 }
 
 async function resolveLocation(opts: HubIndexPullOptions): Promise<Location> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchImpl: typeof fetch = (input, init) => (opts.fetchImpl ?? fetch)(input, {
+    ...init,
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+  });
   const { from } = opts;
   if (from.startsWith('github:')) {
     return githubLocation(from, opts, fetchImpl);
@@ -293,7 +316,7 @@ async function verifyAttestation(bytes: Buffer, repo: string, opts: HubIndexPull
   try {
     await fs.writeFile(file, bytes);
     await opts.processExecutor.execFile('gh', ['attestation', 'verify', file, '--repo', repo], {
-      env: opts.token ? { GH_TOKEN: opts.token } : {},
+      env: opts.attestationToken ? { GH_TOKEN: opts.attestationToken } : {},
       timeoutMs: 120_000
     });
   } catch (error) {

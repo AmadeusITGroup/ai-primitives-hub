@@ -176,4 +176,39 @@ describe('pullHubIndex', () => {
     })).rejects.toMatchObject({ code: 'ATTESTATION_FAILED' });
     expect(await store.findLatestIndexPath('hub2', 'ternlight-dual-v1')).toBeUndefined();
   });
+
+  it('uses separate credentials for HTTPS downloads and GitHub attestation', async () => {
+    const { manifest, bytes } = await publish(pub, '2026-01-01T00:00:00Z');
+    const fetchImpl: typeof fetch = async (url, init) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer artifact');
+      return String(url).endsWith('/manifest.json') ? Response.json(manifest) : new Response(bytes);
+    };
+    const result = await pullHubIndex({
+      from: 'https://artifacts.example/index', store, fetchImpl, token: 'artifact',
+      verifyAttestationRepo: 'Owner/hub', attestationToken: 'github',
+      processExecutor: {
+        execFile: async (_file, _args, options) => {
+          expect(options?.env?.GH_TOKEN).toBe('github');
+          return { stdout: '', stderr: '' };
+        }
+      }
+    });
+    expect(result.attestationVerified).toBe(true);
+  });
+
+  it('cancels a response that exceeds the manifest limit without a content length', async () => {
+    let cancelled = false;
+    const fetchImpl: typeof fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+      },
+      cancel() {
+        cancelled = true;
+      }
+    }));
+    await expect(pullHubIndex({
+      from: 'https://artifacts.example/index', store, fetchImpl
+    })).rejects.toMatchObject({ code: 'FETCH_FAILED' });
+    expect(cancelled).toBe(true);
+  }, 1000);
 });

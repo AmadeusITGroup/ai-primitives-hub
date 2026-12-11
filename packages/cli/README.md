@@ -19,8 +19,9 @@ for its relationship with the extension and shared packages.
 
 `index pull --from github:OWNER/REPOSITORY` manually installs a published
 index into the active Hub's cache. It also accepts a local directory or HTTPS
-base URL; use `--token-env NAME` for a credential and
-`--verify-attestation OWNER/REPOSITORY` to require GitHub provenance.
+base URL; use `--token-env NAME` for the download credential and
+`--verify-attestation OWNER/REPOSITORY` to require GitHub provenance. For HTTPS
+and local sources, attestation uses the configured GitHub credentials separately.
 Run the command again to check for a newer publication.
 
 The index is pinned by default, so it takes precedence over locally harvested

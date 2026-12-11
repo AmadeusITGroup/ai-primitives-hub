@@ -131,18 +131,20 @@ export class IndexPullCommand extends Command {
       }));
     }
 
-    let token = this.tokenEnv === undefined ? undefined : ctx.env[this.tokenEnv];
-    if (token === undefined && (this.from.startsWith('github:') || this.verifyAttestation !== undefined)) {
-      token = (await resolveGithubToken({}, createTokenResolver(ctx.env))).token;
-    }
-
     let result: HubIndexPullResult;
     try {
+      const githubSource = this.from.startsWith('github:');
+      const explicitToken = this.tokenEnv === undefined ? undefined : ctx.env[this.tokenEnv];
+      const githubToken = (githubSource && explicitToken === undefined)
+        || (!githubSource && this.verifyAttestation !== undefined)
+        ? (await resolveGithubToken({}, createTokenResolver(ctx.env))).token
+        : undefined;
       result = await pullHubIndex({
         from: this.from,
         hubId,
         store,
-        token,
+        token: explicitToken ?? (githubSource ? githubToken : undefined),
+        attestationToken: (githubSource ? explicitToken : undefined) ?? githubToken,
         localModel: TERNLIGHT_MODEL,
         verifyAttestationRepo: this.verifyAttestation,
         processExecutor: new NodeProcessExecutor(),
