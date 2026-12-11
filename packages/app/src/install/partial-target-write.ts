@@ -63,6 +63,34 @@ export interface BundleInstallWrite extends BundleTargetWrite {
 }
 
 /**
+ * The warning for an install that placed nothing (#778): no file written,
+ * none left out as unsupported or kept by the user's choice, and no MCP
+ * server. The install still succeeds; the warning says the bundle has
+ * nothing for the target, which otherwise looks like a successful install.
+ * @param bundle - Bundle installed.
+ * @param bundle.id - Its id.
+ * @param bundle.version - Its version.
+ * @param target - Target name.
+ * @param outcome - What the write did.
+ * @param outcome.written - Files written.
+ * @param outcome.skipped - Content left out as unsupported.
+ * @param outcome.declined - Files kept in place by the user's choice.
+ * @param hasMcpServers - Whether the bundle declares MCP servers, which the install writes.
+ * @returns The warning, or undefined when the install placed something.
+ */
+export const nothingPlacedWarning = (
+  bundle: { id: string; version: string },
+  target: string,
+  outcome: { written: readonly string[]; skipped: readonly unknown[]; declined: readonly string[] },
+  hasMcpServers: boolean
+): string | undefined => {
+  if (outcome.written.length > 0 || outcome.skipped.length > 0 || outcome.declined.length > 0 || hasMcpServers) {
+    return undefined;
+  }
+  return `${bundle.id}@${bundle.version} placed no file on target "${target}": the bundle has no file this target installs. Check its deployment-manifest.yml.`;
+};
+
+/**
  * Options for {@link writeBundleForInstall}.
  */
 export interface WriteBundleForInstallOptions {
