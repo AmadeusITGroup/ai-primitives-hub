@@ -581,6 +581,22 @@ prompts:
       assert.strictEqual(recordedEntry().declined, undefined);
     });
 
+    test('Merge… keeps the file, records the choice, and opens it next to the bundle\'s version (#761)', async () => {
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Merge…' as any);
+      const execute = sandbox.stub(vscode.commands, 'executeCommand').resolves(undefined);
+
+      await installer.installFromBuffer(promptBundle, bundleZip(), options, 'github');
+
+      assert.strictEqual(fs.readFileSync(prompt(), 'utf8'), '# Mine\n');
+      assert.deepStrictEqual(recordedEntry().declined, [{ path: '.github/prompts/hello.prompt.md' }]);
+      const diff = execute.getCalls().find((call) => call.args[0] === 'vscode.diff');
+      assert.ok(diff, 'a diff is opened');
+      const [, left, right, title] = diff.args as [string, vscode.Uri, vscode.Uri, string];
+      assert.strictEqual(fs.readFileSync(left.fsPath, 'utf8'), '# From bundle\n', 'the bundle\'s version on the left');
+      assert.strictEqual(path.resolve(right.fsPath), path.resolve(prompt()), 'the user\'s file on the right');
+      assert.ok(title.includes('hello.prompt.md'));
+    });
+
     test('writes nothing when the user cancels', async () => {
       sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
 
