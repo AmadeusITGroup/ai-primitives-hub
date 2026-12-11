@@ -188,6 +188,9 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
             path: toPosix(snapshot.path)
           }))
         };
+        // preflight and write agree on what is placed, kind aliases included (#774)
+        expect(preflight.destinations?.toSorted()).toEqual(write.written.toSorted());
+        expect(preflight.writable.toSorted()).toEqual(result.writtenBundlePaths?.toSorted());
         const disk = await listFiles(fs, WORKSPACE_ROOT);
         await expect(`${JSON.stringify({ preflight, write, disk }, null, 2)}\n`).toMatchFileSnapshot(
           `./__snapshots__/repo-scope-writer.characterisation/${manifestName}.${allowedName}.json`
