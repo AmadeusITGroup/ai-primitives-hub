@@ -390,6 +390,24 @@ describe('writeBundleForInstall (declinedPaths)', () => {
     expect(fs.list(kiroDir)).toEqual([]);
   });
 
+  it('places the other files of a skill whose SKILL.md is declined in the skill\'s folder', async () => {
+    const fs = new ListingFileSystem();
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: renamed-skill\n')],
+      ['skills/source/SKILL.md', text('# Skill')],
+      ['skills/source/references/notes.md', text('# Notes')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'renamed-skill', version: '1.0.0', name: 'Renamed', prompts: [{ id: 'renamed', name: 'Renamed', file: 'skills/source/SKILL.md', type: 'skill' }]
+    };
+
+    await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      declinedPaths: [localPath(kiroDir, 'skills', 'renamed', 'SKILL.md')]
+    });
+
+    expect(fs.list(kiroDir)).toEqual(['skills/renamed/references/notes.md']);
+  });
+
   it('still checks the content the target cannot hold when every destination is declined', async () => {
     const declinedPaths = [localPath(kiroDir, 'steering', 'a.prompt.md')];
     const write = (options: { skipUnsupported?: boolean }): ReturnType<typeof writeBundleForInstall> => writeBundleForInstall(
