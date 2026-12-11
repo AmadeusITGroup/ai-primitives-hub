@@ -140,12 +140,15 @@ const createFixture = (): { tempRoot: string; root: string; bundleDir: string } 
   return { tempRoot, root, bundleDir };
 };
 
-/** Zip the fixture bundle folder, as a source adapter hands it to the installer. */
-const bundleZip = (): Buffer => {
+/**
+ * Zip the fixture bundle folder, as a source adapter hands it to the installer.
+ * @param files - Bundle files; the fixture bundle's by default.
+ */
+const bundleZip = (files: Record<string, string> = BUNDLE_FILES): Buffer => {
   // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
   const AdmZip = require('adm-zip');
   const zip = new AdmZip();
-  for (const [relative, content] of Object.entries(BUNDLE_FILES)) {
+  for (const [relative, content] of Object.entries(files)) {
     zip.addFile(relative, Buffer.from(content));
   }
   return zip.toBuffer();
@@ -490,6 +493,24 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
 
     assert.ok(ask.calledOnce, 'the user is asked');
     assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Hello Prompt\n');
+  });
+
+  test('two prompts that would be one file at user scope fail the install before anything is written (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: hello, file: prompts/first.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/second.md, type: prompt }\n',
+      'prompts/first.md': '# First\n',
+      'prompts/second.md': '# Second\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('items "prompts/first.md" and "prompts/second.md" would both be installed as')
+        && error.message.includes('hello.prompt.md')
+    );
+    assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
+    assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
   });
 
   /** A bundle this profile installed at user scope before the shared user record. */
