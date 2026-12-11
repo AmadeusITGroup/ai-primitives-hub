@@ -37,7 +37,6 @@ import {
   classifyInstallDestination,
   getSkillName,
   InstallDestinationConflictError,
-  isPrimitiveKind,
   normalizePrimitiveKind,
   verifyWrittenBytes,
 } from '@ai-primitives-hub/core';
@@ -222,7 +221,7 @@ export class RepositoryScopeWriter {
     skillDirsToRemove: string[]
   ): void {
     for (const p of items) {
-      if (p.type.toLowerCase() === 'skill') {
+      if (normalizePrimitiveKind(p.type) === 'skill') {
         const sourceSkillId = this.extractDirectoryId(p.file, 'skills');
         const targetSkillId = p.id ?? sourceSkillId;
         const skillDir = path.join(this.workspaceRoot, '.github', `skills/${targetSkillId}`);
@@ -308,9 +307,8 @@ export class RepositoryScopeWriter {
         skipped.push(p.file);
         continue;
       }
-      const declared = p.type.toLowerCase();
-      if (isPrimitiveKind(declared) && categoryOf(declared) === 'directory') {
-        const subdirectory = this.getSubdirectory(declared);
+      if (kind !== null && categoryOf(kind) === 'directory') {
+        const subdirectory = this.getSubdirectory(kind);
         const destination = subdirectory === null ? null : this.directoryItemTarget(p, subdirectory);
         const sourcePrefix = `${path.posix.dirname(p.file)}/`;
         const hasFiles = [...files.keys()].some((file) => file.startsWith(sourcePrefix));
