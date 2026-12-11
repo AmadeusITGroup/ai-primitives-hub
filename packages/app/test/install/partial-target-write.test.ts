@@ -470,3 +470,28 @@ describe('two manifest items on one file (#779)', () => {
     expect(plan.collisions).toEqual([{ file: 'instructions/second.md', withFile: 'instructions/first.md', destination: 'steering/rules.instructions.md' }]);
   });
 });
+
+describe('writeBundleForInstall (recordedSkips, #772)', () => {
+  it('leaves out the items skipped earlier without skipUnsupported, and writes the rest', async () => {
+    const fs = new ListingFileSystem();
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest(), {
+      recordedSkips: ['hooks/pre-commit.hook.json']
+    });
+
+    expect(fs.list(kiroDir)).toEqual(['steering/a.prompt.md']);
+    expect(outcome.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: kiroReason }]);
+  });
+
+  it('fails, writing nothing, on content the target cannot hold that was not skipped earlier', async () => {
+    const fs = new ListingFileSystem();
+
+    const failure = writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest(), {
+      recordedSkips: ['hooks/other.hook.json']
+    });
+
+    await expect(failure).rejects.toThrow('target cannot install bundle content: hooks/pre-commit.hook.json');
+    await expect(failure).rejects.toBeInstanceOf(TargetWriteRejectedError);
+    expect(fs.list(kiroDir)).toEqual([]);
+  });
+});

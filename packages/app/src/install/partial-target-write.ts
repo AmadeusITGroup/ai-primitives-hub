@@ -108,6 +108,13 @@ export interface WriteBundleForInstallOptions {
    * there is not a conflict.
    */
   declinedPaths?: readonly string[];
+  /**
+   * Bundle paths the user chose to skip in an earlier install, as the record
+   * lists them (#772). Without `skipUnsupported` they are left out as the
+   * flag would leave them out; other content the target cannot hold still
+   * fails the install, with nothing written.
+   */
+  recordedSkips?: readonly string[];
 }
 
 /** A writer result plus every bundle path skipped by preflight or write. */
@@ -136,7 +143,8 @@ interface SkippingWrite {
  * @param options Install options.
  * @returns The installable files, the writer result and the skipped content.
  * @throws {TargetWriteRejectedError} When content cannot be placed (default)
- *   or when nothing can be placed (`skipUnsupported`).
+ *   or when nothing can be placed (`skipUnsupported`); with `recordedSkips`,
+ *   when content not in the list cannot be placed.
  */
 export async function writeBundleForInstall(
   writer: TargetWriter,
@@ -145,6 +153,15 @@ export async function writeBundleForInstall(
   manifest: ValidatedManifest,
   options: WriteBundleForInstallOptions = {}
 ): Promise<BundleInstallWrite> {
+  if (options.skipUnsupported !== true && (options.recordedSkips?.length ?? 0) > 0) {
+    const recorded = new Set(options.recordedSkips);
+    const skipPlan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
+    const unexpected = skipPlan.skipped.filter((bundlePath) => !recorded.has(bundlePath));
+    if (unexpected.length > 0) {
+      throw new TargetWriteRejectedError(unexpected);
+    }
+    return writeBundleForInstall(writer, target, files, manifest, { ...options, skipUnsupported: true, recordedSkips: undefined });
+  }
   if ((options.declinedPaths?.length ?? 0) === 0) {
     return { ...(await writeKept(writer, target, files, manifest, options)), declined: [] };
   }
