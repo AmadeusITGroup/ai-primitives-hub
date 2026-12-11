@@ -437,6 +437,18 @@ describe('repository install record', () => {
       expect(declinedOf(committed, 'team-a')).toEqual([{ path: shared, heldBy: 'acme-tools-2.0.0' }]);
     });
 
+    it('saves the moved holder key in the other repository record too', async () => {
+      const shared = '.github/agents/shared.agent.md';
+      await install('vscode', [shared], { bundleId: 'team-a', location: localOnly });
+      await install('vscode', [shared], {
+        bundleId: 'acme-tools-1.0.0', version: '1.0.0', takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+
+      await install('vscode', [shared], { bundleId: 'acme-tools-2.0.0', version: '2.0.0' });
+
+      expect(declinedOf(localOnly, 'team-a')).toEqual([{ path: shared, heldBy: 'acme-tools-2.0.0' }]);
+    });
+
     it('uninstalling the bundle that took a file reports the earlier owner and clears its declined file (#767)', async () => {
       await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a' });
       await install('vscode', ['.github/agents/shared.agent.md'], {
