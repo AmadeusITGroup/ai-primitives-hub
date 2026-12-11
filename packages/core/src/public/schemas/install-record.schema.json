@@ -156,6 +156,13 @@
             "$ref": "#/definitions/declinedFile"
           }
         },
+        "skipped": {
+          "type": "array",
+          "description": "Bundle items the user chose to leave out because the tool cannot hold them (--skip-unsupported), sorted by path",
+          "items": {
+            "$ref": "#/definitions/skippedItem"
+          }
+        },
         "integrity": {
           "type": "string",
           "description": "sha256: of the downloaded bundle content: each bundle path with its file's sha256, sorted",
@@ -199,6 +206,27 @@
           "type": "string",
           "minLength": 1,
           "description": "Bundle whose file is in place; absent for a file no bundle installed, such as the user's own"
+        }
+      }
+    },
+    "skippedItem": {
+      "type": "object",
+      "description": "One bundle item the user chose to leave out",
+      "required": [
+        "path",
+        "code"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Bundle-relative path of the item",
+          "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$)).+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why it was left out, such as BUNDLE.UNSUPPORTED_CONTENT"
         }
       }
     },

@@ -84,7 +84,15 @@ describe('RecordSchemaValidator', () => {
     expect(() => new RecordSchemaValidator().validate(parsed, 'ai-primitives-hub.user.lock.json')).not.toThrow();
   });
 
+  it('accepts the items an entry skipped, with why (#772)', () => {
+    const parsed = recordWith({ skipped: [{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }] });
+
+    expect(() => new RecordSchemaValidator().validate(parsed, 'ai-primitives-hub.user.lock.json')).not.toThrow();
+  });
+
   it.each([
+    ['a skipped item without a code', { skipped: [{ path: 'hooks/a.json' }] }, {}],
+    ['a skipped item outside the bundle', { skipped: [{ path: '../a.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }] }, {}],
     ['a declined file without a path', { declined: [{ heldBy: 'team-tools' }] }, {}],
     ['a declined file outside the root', { declined: [{ path: '../b.md' }] }, {}],
     ['an integrity that is not sha256', { integrity: 'md5:abc' }, {}],
