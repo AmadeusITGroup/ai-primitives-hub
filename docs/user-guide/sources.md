@@ -31,7 +31,7 @@ Raw-byte packaging also applies to files included by `local`, `local-skills`, `l
 
 ### Skills sources in the CLI
 
-The CLI installs a skill from a `skills` or `local-skills` source by its folder name (`install my-skill --source <source-id>`) or by the bundle id the hub lists (`skills-<owner>-<repo>-<skill>` or `local-skills-<folder>-<skill>`); `profile install`, `profile activate` and record replay do the same. The whole skill folder, binary files included, is installed under the target's `skills/<skill>/` folder. A folder without `SKILL.md` is not a skill. A `skills` source is read from its `config.branch`, or from the repository's default branch when none is set.
+The CLI installs a skill from a `skills` or `local-skills` source by its folder name (`install my-skill --source <source-id>`) or by the bundle id the hub lists (`skills-<owner>-<repo>-<skill>` or `local-skills-<folder>-<skill>`); `profile install`, `profile activate` and record replay do the same. The whole skill folder, binary files included, is installed under the target's `skills/<skill>/` folder. A folder without `SKILL.md` is not a skill. A `skills` source is read from its `config.branch`, or from the repository's default branch when none is set. A skill is recorded at the same content version the extension shows (`hash:<sha>`), so `ai-primitives-hub update` installs a skill that changed in its `skills` or `local-skills` source. For a `local-skills` source, that version covers only the files at the top of the skill folder, as in the extension. Skills recorded at `0.0.0` by earlier CLI versions are installed again once by the next `update`.
 
 ### Artifactory sources
 
