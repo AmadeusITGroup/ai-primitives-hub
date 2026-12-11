@@ -25,6 +25,7 @@ import {
   vi,
 } from 'vitest';
 import {
+  nothingPlacedWarning,
   planBundleWrite,
   writeBundleForInstall,
 } from '../../src/install/partial-target-write';
@@ -599,5 +600,25 @@ describe('writeBundleForInstall (declinedPaths)', () => {
     const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), itemBundle(), itemManifest());
 
     expect(plan.writable[plan.destinations?.indexOf(rules) ?? -1]).toBe('instructions/rules.instructions.md');
+  });
+});
+
+describe('nothingPlacedWarning (#778)', () => {
+  const bundle = { id: 'empty-bundle', version: '1.0.0' };
+  const placed = { written: [] as string[], skipped: [] as { path: string }[], declined: [] as string[] };
+
+  it('warns when the install placed no file, left nothing out and wrote no MCP server', () => {
+    expect(nothingPlacedWarning(bundle, 'ws', placed, false)).toBe(
+      'empty-bundle@1.0.0 placed no file on target "ws": the bundle has no file this target installs. Check its deployment-manifest.yml.'
+    );
+  });
+
+  it.each([
+    ['wrote a file', { ...placed, written: ['/workspace/.github/prompts/a.prompt.md'] }, false],
+    ['left content out as unsupported', { ...placed, skipped: [{ path: 'hooks/a.json' }] }, false],
+    ['kept every file in place by the user\'s choice', { ...placed, declined: ['/workspace/.github/prompts/a.prompt.md'] }, false],
+    ['wrote MCP servers only', placed, true]
+  ])('says nothing when the install %s', (_label, outcome, hasMcpServers) => {
+    expect(nothingPlacedWarning(bundle, 'ws', outcome, hasMcpServers)).toBeUndefined();
   });
 });
