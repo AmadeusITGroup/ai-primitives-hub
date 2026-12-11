@@ -42,6 +42,7 @@ export type {
 } from './target-write';
 
 export {
+  nothingPlacedWarning,
   planBundleWrite,
   unsupportedContent,
   writeBundleForInstall,
