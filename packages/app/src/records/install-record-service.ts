@@ -1159,11 +1159,13 @@ export class InstallRecordService {
     const moved = other === undefined ? [] : this.removeSameIdentity(other.record, bundleId, identity, tool);
     previous.push(...moved);
     // Files other entries declined in favour of an earlier key are now held by this key.
+    let remappedOther = false;
     for (const file of [target, ...(other === undefined ? [] : [other])]) {
       for (const bundle of Object.values(file.record.bundles)) {
         for (const otherEntry of Object.values(bundle.tools)) {
           if (otherEntry.declined?.some((item) => item.heldBy !== undefined && replacedKeys.has(item.heldBy)) === true) {
             setDeclined(otherEntry, otherEntry.declined.map((item) => item.heldBy !== undefined && replacedKeys.has(item.heldBy) ? { ...item, heldBy: bundleId } : item));
+            remappedOther ||= file === other;
           }
         }
       }
@@ -1251,7 +1253,7 @@ export class InstallRecordService {
     this.clearUnknown(target.record, bundleId, identity);
 
     const warnings = [...(await this.save(location, target.record)).warnings];
-    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther.length > 0 || sync.changed.has(other))) {
+    if (other !== undefined && (moved.length > 0 || clearedOther || releasedOther.length > 0 || remappedOther || sync.changed.has(other))) {
       try {
         warnings.push(...(await this.saveOther(other)));
       } catch (cause) {
