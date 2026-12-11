@@ -355,6 +355,7 @@ const skillIdCandidates = (bundleId: string, adapterPrefix: string): string[] =>
  * @param sourceType `skills` or `local-skills`.
  * @param sourceId Id of the source the skill came from.
  * @returns Installable, or null when the folder has no `SKILL.md`, so it is not a skill.
+ * @throws {Error} When `spec.bundleVersion` is a `hash:` version other than the skill's content.
  */
 const skillInstallable = (
   spec: BundleSpec,
@@ -373,6 +374,10 @@ const skillInstallable = (
   const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
     ? `hash:${contentHash}`
     : spec.bundleVersion;
+  // A content version names exact content: a skill that changed since is not that version.
+  if (version.startsWith('hash:') && version !== `hash:${contentHash}`) {
+    throw new Error(`skill ${skillId} has changed since version ${version}; its content is now hash:${contentHash}`);
+  }
   const description = meta.description.length > 0 ? { description: meta.description } : {};
   const manifest = {
     id: spec.bundleId,
