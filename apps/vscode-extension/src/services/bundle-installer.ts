@@ -1542,6 +1542,10 @@ export class BundleInstaller {
             await this.restoreCacheFiles(replacedInCache);
             throw error;
           });
+        if (options.scope === 'user' && user === undefined) {
+          // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
+          await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+        }
         if (inPlace?.replacedMcpServersOf !== undefined) {
           await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
         }

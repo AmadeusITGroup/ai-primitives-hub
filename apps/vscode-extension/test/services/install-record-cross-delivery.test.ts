@@ -408,6 +408,22 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
   });
 
+  test('two skills in folders of one name fail a user-scope install before anything is written (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: review, file: skills/one/review/SKILL.md, type: skill }\n'
+        + '  - { id: review-two, file: skills/two/review/SKILL.md, type: skill }\n',
+      'skills/one/review/SKILL.md': '---\nname: review\n---\n# One\n',
+      'skills/two/review/SKILL.md': '---\nname: review\n---\n# Two\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('items "skills/one/review/SKILL.md" and "skills/two/review/SKILL.md" would both be installed as')
+    );
+    assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
+  });
+
   test('Merge… at user scope keeps the file, records it as declined, and opens it next to the bundle\'s version (#761)', async () => {
     const own = userFile('.copilot/prompts/hello.prompt.md');
     fs.mkdirSync(path.dirname(own), { recursive: true });
