@@ -327,6 +327,26 @@ describe('install --skip-unsupported', () => {
       expect(parseJson<{ skipped: unknown[] }>(preview.stdout).data.skipped).toEqual([HOOK_SKIP]);
     });
 
+    it('install --dry-run agrees with the install when every other file is declined', async () => {
+      expect((await install()).exitCode).toBe(0);
+      // The user kept their own version of the one file the target can hold.
+      const recordFile = userRecordPath(env());
+      const record = JSON.parse(await readFile(recordFile, 'utf8')) as {
+        bundles: Record<string, { tools: { kiro: { files: { path: string }[]; declined?: { path: string }[] } } }>;
+      };
+      const entry = Object.values(record.bundles)[0].tools.kiro;
+      entry.declined = entry.files.map((file) => ({ path: file.path }));
+      entry.files = [];
+      await writeFile(recordFile, JSON.stringify(record, null, 2));
+
+      const preview = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '--dry-run', '-o', 'json']);
+      const installed = await run(['install', '--from', bundleDir, '--target', 'kiro-ide', '-o', 'json']);
+
+      expect(installed.exitCode, installed.stdout).toBe(0);
+      expect(preview.exitCode, preview.stdout).toBe(0);
+      expect(parseJson<{ files: string[] }>(preview.stdout).data.files).toEqual([]);
+    });
+
     it('update installs a new version leaving out the same items', async () => {
       expect((await install()).exitCode).toBe(0);
       publish('1.1.0');

@@ -468,9 +468,15 @@ async function planDryRunInstall(
     throw new TargetWriteConflictError(conflicts);
   }
   const planned = (plan.destinations ?? []).filter((destination) => !declined.has(path.resolve(destination)));
-  const unexpected = skipUnsupported ? plan.skipped : plan.skipped.filter((bundlePath) => !skippedBefore.has(bundlePath));
-  if (plan.skipped.length > 0 && ((!skipUnsupported && unexpected.length > 0) || planned.length === 0)) {
-    throw new TargetWriteRejectedError(skipUnsupported ? plan.skipped : unexpected);
+  if (!skipUnsupported) {
+    const unexpected = plan.skipped.filter((bundlePath) => !skippedBefore.has(bundlePath));
+    if (unexpected.length > 0) {
+      throw new TargetWriteRejectedError(unexpected);
+    }
+  }
+  // Nothing the target can hold is refused; files that are all declined are not.
+  if (plan.skipped.length > 0 && (plan.destinations ?? []).length === 0) {
+    throw new TargetWriteRejectedError(plan.skipped);
   }
   return { files: planned, skipped: unsupportedContent(target, plan.skipped), overwritten: overwrittenOutput(plan.overwritten) };
 }
