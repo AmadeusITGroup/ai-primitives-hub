@@ -25,6 +25,7 @@ import {
 import {
   rollbackAfterFailure,
 } from '@ai-primitives-hub/infra';
+import * as yaml from 'js-yaml';
 import {
   FileTreeTargetWriter,
   type ManifestPlacementItem,
@@ -124,7 +125,7 @@ export async function writeBundleForInstall(
   const destinations = plan.destinations ?? [];
   const leftOut = new Set(plan.writable.filter((_bundlePath, index) => declinedSet.has(path.resolve(destinations[index] ?? ''))));
   const declined = destinations.filter((destination) => declinedSet.has(path.resolve(destination))).toSorted();
-  const kept: ExtractedFiles = new Map([...files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
+  const { files: kept, manifest: keptManifest } = withoutBundlePaths(files, manifest, leftOut);
   if (plan.writable.every((bundlePath) => leftOut.has(bundlePath))) {
     return {
       installableFiles: getInstallableBundleFiles(kept, manifest),
@@ -133,8 +134,50 @@ export async function writeBundleForInstall(
       declined
     };
   }
-  return { ...(await writeKept(writer, target, kept, manifest, options)), declined };
+  return { ...(await writeKept(writer, target, kept, keptManifest, options)), declined };
 }
+
+// Manifest lists whose entries name a bundle file, in both manifest formats.
+const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills'] as const;
+
+/**
+ * The bundle without some of its files, and without the manifest items those
+ * files are: a writer that reads the manifest, from the validated object or
+ * from `deployment-manifest.yml`, would otherwise report a listed item with
+ * no file as content it cannot place.
+ * @param files - Bundle files.
+ * @param manifest - Validated manifest.
+ * @param leftOut - Bundle paths to leave out.
+ * @returns The files and manifest without them.
+ */
+const withoutBundlePaths = (
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  leftOut: ReadonlySet<string>
+): { files: ExtractedFiles; manifest: ValidatedManifest } => {
+  if (leftOut.size === 0) {
+    return { files, manifest };
+  }
+  const kept = new Map([...files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
+  const keepEntry = (entry: unknown): boolean => {
+    if (entry === null || typeof entry !== 'object') {
+      return true;
+    }
+    const { file, path: itemPath } = entry as { file?: unknown; path?: unknown };
+    const named = typeof file === 'string' ? file : itemPath;
+    return typeof named !== 'string' || !leftOut.has(named);
+  };
+  const filterLists = (value: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(value)
+    .map(([key, list]) => [key, (ITEM_LISTS as readonly string[]).includes(key) && Array.isArray(list) ? list.filter((entry) => keepEntry(entry)) : list]));
+  const raw = files.get('deployment-manifest.yml');
+  if (raw !== undefined) {
+    const parsed = yaml.load(new TextDecoder().decode(raw));
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      kept.set('deployment-manifest.yml', new TextEncoder().encode(yaml.dump(filterLists(parsed as Record<string, unknown>))));
+    }
+  }
+  return { files: kept, manifest: filterLists(manifest as unknown as Record<string, unknown>) as unknown as ValidatedManifest };
+};
 
 /**
  * {@link writeBundleForInstall} once the declined files are left out.
