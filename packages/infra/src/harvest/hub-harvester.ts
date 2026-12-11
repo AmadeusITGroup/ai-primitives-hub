@@ -603,8 +603,10 @@ async function harvestHubWithAuth(
     searchProfileId
   };
   const resolvedOutFile = opts.outFile ?? opts.indexStore?.getIndexPath(indexKey) ?? outFile;
-  if (opts.dryRun !== true) {
+  if (opts.dryRun !== true && !(opts.contentState === 'released' && result.error > 0)) {
     await writeIndexWithIntegrity(result.index, resolvedOutFile, env);
+  } else if (opts.dryRun !== true) {
+    opts.onLog?.(`not writing ${resolvedOutFile}: the released harvest is incomplete`);
   }
 
   const stats = result.index.stats();
@@ -1223,25 +1225,24 @@ export class HubHarvester {
     for (const entry of ignored.filter((e) => e.reason !== 'superseded')) {
       this.opts.onLog?.(`source ${spec.id}: ignoring release ${entry.tag}: ${entry.reason}`);
     }
-    const refs = await this.collectRefs(provider);
     const produced: Primitive[] = [];
-    await this.harvestBatches(provider, refs, spec.id, revision, log, produced, 1, true);
-    if (this.opts.allVersions) {
-      for (const primitive of produced) {
-        primitive.id = `${primitive.id}@${encodeURIComponent(primitive.bundle.bundleVersion)}`;
+    const bundles: HarvestedBundle[] = [];
+    for await (const ref of provider.listBundles()) {
+      const start = produced.length;
+      const count = await this.harvestBatches(provider, [ref], spec.id, revision, log, produced, 1, true);
+      if (this.opts.allVersions) {
+        for (let i = start; i < produced.length; i += 1) {
+          produced[i].id = `${produced[i].id}@${encodeURIComponent(ref.bundleVersion)}`;
+        }
       }
+      bundles.push({ bundleId: ref.bundleId, bundleVersion: ref.bundleVersion, primitives: count, provenance: ref.provenance });
     }
     out.push(...produced);
     await log.recordDone({
       sourceId: spec.id, bundleId, commitSha: revision,
       primitives: 0, ms: Date.now() - startedRepo
     });
-    return refs.map((ref) => ({
-      bundleId: ref.bundleId,
-      bundleVersion: ref.bundleVersion,
-      primitives: produced.filter((p) => p.bundle.bundleId === ref.bundleId && p.bundle.bundleVersion === ref.bundleVersion).length,
-      provenance: ref.provenance
-    }));
+    return bundles;
   }
 
   private async harvestPluginSource(

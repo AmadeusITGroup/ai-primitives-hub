@@ -659,6 +659,37 @@ items:
   });
 
   describe('harvestHub pipeline', () => {
+    it('retains the previous released index when a candidate manifest cannot be inspected', async () => {
+      const client = new FakeGitHubApi();
+      client.seedJson('/repos/owner/repo/releases?per_page=100&page=1', [{
+        id: 1, tag_name: 'generic-release', draft: false, prerelease: false,
+        assets: [
+          { id: 10, name: 'deployment-manifest.yml', size: 10 },
+          { id: 11, name: 'pack.bundle.zip', size: 10 }
+        ]
+      }]);
+      const outFile = path.join(tmp, 'published-index.json');
+      fs.writeFileSync(outFile, 'previous-index');
+
+      const result = await harvestHub({
+        noHubConfig: true,
+        extraSources: ['id=repo,type=github,url=https://github.com/owner/repo'],
+        contentState: 'released',
+        allVersions: true,
+        outFile,
+        progressFile: path.join(tmp, 'progress.jsonl'),
+        cacheDir: path.join(tmp, 'cache'),
+        githubApi: client,
+        explicitToken: 'test-token'
+      });
+
+      expect(result.sourceCoverage[0]).toMatchObject({
+        state: 'failed',
+        message: expect.stringContaining('generic-release')
+      });
+      expect(fs.readFileSync(outFile, 'utf8')).toBe('previous-index');
+    });
+
     it('throws when hubRepo is required but missing', async () => {
       await expect(harvestHub({})).rejects.toThrow('hubRepo is required');
     });

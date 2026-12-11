@@ -159,12 +159,22 @@ describe('GitHubReleaseBundleProvider', () => {
     client.seedJson(`${RELEASES}&page=1`, [release(client, { tag: 'release-2026-01', version: '3.0.0' })]);
     const provider = new GitHubReleaseBundleProvider({ spec, client });
 
-    const [ref] = await listAll(provider);
-    const prims = await harvestBundle(provider, ref as Parameters<typeof harvestBundle>[1]);
-
-    expect(ref.bundleVersion).toBe('3.0.0');
-    expect(prims.map((p) => `${p.kind}:${p.path}`)).toEqual(['prompt:prompts/hello.prompt.md']);
-    expect(prims[0].bundle.provenance?.archive.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const iter = provider.listBundles()[Symbol.asyncIterator]();
+    const first = await iter.next();
+    expect(first.done).toBe(false);
+    if (first.done) {
+      throw new Error('Expected a released bundle');
+    }
+    const ref = first.value;
+    try {
+      const prims = await harvestBundle(provider, ref);
+      expect(ref.bundleVersion).toBe('3.0.0');
+      expect(prims.map((p) => `${p.kind}:${p.path}`)).toEqual(['prompt:prompts/hello.prompt.md']);
+      expect(prims[0].bundle.provenance?.archive.sha256).toMatch(/^[0-9a-f]{64}$/);
+    } finally {
+      await iter.return?.();
+    }
+    await expect(provider.readManifest(ref)).rejects.toThrow('not active');
   });
 
   it('fails when the archive does not match the published digest', async () => {

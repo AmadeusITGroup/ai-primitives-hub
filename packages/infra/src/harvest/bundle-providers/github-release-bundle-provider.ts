@@ -107,7 +107,6 @@ const MANIFEST_NAMES = new Set(['deployment-manifest.yml', 'deployment-manifest.
 const TAG_PATTERN = /^([A-Za-z0-9._-]+)-v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)$/;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
-const DOWNLOAD_CONCURRENCY = 4;
 
 function isArchiveName(name: string): boolean {
   return name.toLowerCase().endsWith('.zip');
@@ -262,8 +261,7 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
   private readonly limits: ReleaseArchiveLimits;
   private readonly extractor: BundleExtractor;
   private selection: Promise<{ selected: SelectedRelease[]; ignored: IgnoredRelease[] }> | undefined;
-  private readonly loaded = new Map<string, Promise<LoadedBundle>>();
-  private readonly refs = new Map<string, BundleRef>();
+  private readonly loaded = new Map<BundleRef, LoadedBundle>();
 
   public constructor(private readonly opts: GitHubReleaseBundleProviderOpts) {
     this.limits = { ...DEFAULT_RELEASE_ARCHIVE_LIMITS, ...opts.limits };
@@ -299,20 +297,23 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
     return `${prefix}:${createHash('sha256').update(JSON.stringify(entries)).digest('hex')}`;
   }
 
+  /** Read each bundle while its reference is yielded; the archive is then released. */
   public async* listBundles(): AsyncIterable<BundleRef> {
     const { selected } = await this.getSelection();
-    // Download and verify up front: provenance carries the verified digest.
-    for (let i = 0; i < selected.length; i += DOWNLOAD_CONCURRENCY) {
-      const batch = selected.slice(i, i + DOWNLOAD_CONCURRENCY);
-      const refs = await Promise.all(batch.map((s) => this.refFor(s)));
-      for (const ref of refs) {
+    for (const release of selected) {
+      const { sha256, loaded } = await this.download(release);
+      const ref = this.refFor(release, sha256);
+      this.loaded.set(ref, loaded);
+      try {
         yield ref;
+      } finally {
+        this.loaded.delete(ref);
       }
     }
   }
 
   public async readManifest(ref: BundleRef): Promise<BundleManifest> {
-    return (await this.loadedFor(ref)).manifest;
+    return this.loadedFor(ref).manifest;
   }
 
   public async readFile(ref: BundleRef, relPath: string): Promise<string> {
@@ -320,7 +321,7 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
     if (normalized === undefined) {
       throw new Error(`Refusing to read unsafe bundle path: ${relPath}`);
     }
-    const bytes = (await this.loadedFor(ref)).files.get(normalized);
+    const bytes = this.loadedFor(ref).files.get(normalized);
     if (bytes === undefined) {
       throw new Error(`Bundle ${ref.bundleId}@${ref.bundleVersion} has no file ${relPath}`);
     }
@@ -331,27 +332,16 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
     return `${this.opts.spec.owner}-${this.opts.spec.repo}-${collectionId}`;
   }
 
-  private async loadedFor(ref: BundleRef): Promise<LoadedBundle> {
-    const pending = this.loaded.get(`${ref.bundleId}\u0000${ref.bundleVersion}`);
-    if (pending === undefined) {
-      throw new Error(`Bundle ${ref.bundleId}@${ref.bundleVersion} was not listed by source ${this.opts.spec.id}`);
+  private loadedFor(ref: BundleRef): LoadedBundle {
+    const loaded = this.loaded.get(ref);
+    if (loaded === undefined) {
+      throw new Error(`Bundle ${ref.bundleId}@${ref.bundleVersion} is not active in source ${this.opts.spec.id}`);
     }
-    return pending;
+    return loaded;
   }
 
-  private async refFor(selected: SelectedRelease): Promise<BundleRef> {
+  private refFor(selected: SelectedRelease, sha256: string): BundleRef {
     const bundleId = this.bundleIdFor(selected.collectionId);
-    const key = `${bundleId}\u0000${selected.version}`;
-    const existing = this.refs.get(key);
-    if (existing) {
-      return existing;
-    }
-    const download = this.download(selected);
-    const loaded = download.then((d) => d.loaded);
-    // Failures surface through `await download` below; avoid a second unhandled rejection.
-    loaded.catch(() => undefined);
-    this.loaded.set(key, loaded);
-    const { sha256 } = await download;
     const provenance: BundleReleaseProvenance = {
       kind: 'github-release',
       repository: `${this.opts.spec.owner}/${this.opts.spec.repo}`,
@@ -368,7 +358,7 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
       },
       manifestAssetId: selected.manifestAsset.id
     };
-    const ref: BundleRef = {
+    return {
       sourceId: this.opts.spec.id,
       sourceType: this.opts.spec.type,
       bundleId,
@@ -376,8 +366,6 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
       installed: false,
       provenance
     };
-    this.refs.set(key, ref);
-    return ref;
   }
 
   private async download(selected: SelectedRelease): Promise<{ sha256: string; loaded: LoadedBundle }> {
@@ -462,18 +450,18 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
       const manifests = release.assets.filter((a) => MANIFEST_NAMES.has(a.name));
       const archives = release.assets.filter((a) => isArchiveName(a.name));
       if (manifests.length !== 1 || archives.length !== 1) {
-        ignored.push({
-          tag: release.tag_name,
-          reason: `expected one deployment manifest and one ZIP asset, found ${String(manifests.length)} and ${String(archives.length)}`
-        });
+        if (manifests.length > 0 || TAG_PATTERN.test(release.tag_name)
+          || archives.some((asset) => asset.name.endsWith('.bundle.zip'))) {
+          throw new Error(`Release ${release.tag_name}: expected one deployment manifest and one ZIP asset, found ${String(manifests.length)} and ${String(archives.length)}`);
+        }
+        ignored.push({ tag: release.tag_name, reason: 'not a bundle release' });
         continue;
       }
       let identity: { collectionId: string; version: string };
       try {
         identity = await this.identify(release, manifests[0]);
       } catch (error) {
-        ignored.push({ tag: release.tag_name, reason: error instanceof Error ? error.message : String(error) });
-        continue;
+        throw new Error(`Cannot identify release ${release.tag_name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
       const candidate: SelectedRelease = { ...identity, release, manifestAsset: manifests[0], archiveAsset: archives[0] };
       if (this.opts.allVersions) {
@@ -496,6 +484,9 @@ export class GitHubReleaseBundleProvider implements BundleProvider {
     }
     const selected = [...(this.opts.allVersions ? versions : latest).values()].toSorted((a, b) =>
       a.collectionId.localeCompare(b.collectionId) || a.version.localeCompare(b.version));
+    if (this.opts.allVersions && selected.length === 0) {
+      throw new Error(`No eligible bundle releases in ${this.opts.spec.owner}/${this.opts.spec.repo}`);
+    }
     return { selected, ignored };
   }
 }
