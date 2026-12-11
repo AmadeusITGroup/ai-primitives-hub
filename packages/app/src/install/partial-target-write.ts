@@ -127,10 +127,14 @@ export async function writeBundleForInstall(
   const declined = destinations.filter((destination) => declinedSet.has(path.resolve(destination))).toSorted();
   const { files: kept, manifest: keptManifest } = withoutBundlePaths(files, manifest, leftOut);
   if (plan.writable.every((bundlePath) => leftOut.has(bundlePath))) {
+    // Nothing left to write, but content the target cannot hold is still refused, or skipped with the flag.
+    if (plan.skipped.length > 0 && options.skipUnsupported !== true) {
+      throw new TargetWriteRejectedError(plan.skipped);
+    }
     return {
       installableFiles: getInstallableBundleFiles(kept, manifest),
-      result: { written: [], skipped: [], writtenBundlePaths: [], installedPaths: {}, rollbackSnapshots: [] },
-      skipped: [],
+      result: { written: [], skipped: plan.skipped, writtenBundlePaths: [], installedPaths: {}, rollbackSnapshots: [] },
+      skipped: unsupportedContent(target, plan.skipped),
       declined
     };
   }

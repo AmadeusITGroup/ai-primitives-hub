@@ -390,6 +390,19 @@ describe('writeBundleForInstall (declinedPaths)', () => {
     expect(fs.list(kiroDir)).toEqual([]);
   });
 
+  it('still checks the content the target cannot hold when every destination is declined', async () => {
+    const declinedPaths = [localPath(kiroDir, 'steering', 'a.prompt.md')];
+    const write = (options: { skipUnsupported?: boolean }): ReturnType<typeof writeBundleForInstall> => writeBundleForInstall(
+      new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest(), { ...options, declinedPaths }
+    );
+
+    await expect(write({})).rejects.toBeInstanceOf(TargetWriteRejectedError);
+    const skipping = await write({ skipUnsupported: true });
+
+    expect(skipping.declined).toEqual(declinedPaths);
+    expect(skipping.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: kiroReason }]);
+  });
+
   it('plans the writable bundle path of each destination', async () => {
     const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), itemBundle(), itemManifest());
 
