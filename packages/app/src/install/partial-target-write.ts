@@ -169,7 +169,12 @@ const withoutBundlePaths = (
     }
     const { file, path: itemPath } = entry as { file?: unknown; path?: unknown };
     const named = typeof file === 'string' ? file : itemPath;
-    return typeof named !== 'string' || !leftOut.has(named);
+    if (typeof named !== 'string' || !leftOut.has(named)) {
+      return true;
+    }
+    // A skill whose other files are still written keeps its item, so they land in its folder.
+    const prefix = skillSourcePrefix(named);
+    return prefix !== null && [...kept.keys()].some((bundlePath) => bundlePath.startsWith(prefix));
   };
   const filterLists = (value: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(value)
     .map(([key, list]) => [key, (ITEM_LISTS as readonly string[]).includes(key) && Array.isArray(list) ? list.filter((entry) => keepEntry(entry)) : list]));
