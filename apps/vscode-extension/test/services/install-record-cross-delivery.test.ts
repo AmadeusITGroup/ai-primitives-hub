@@ -408,6 +408,24 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
   });
 
+  test('Merge… at user scope keeps the file, records it as declined, and opens it next to the bundle\'s version (#761)', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Merge…' as any);
+    const execute = sandbox.stub(vscode.commands, 'executeCommand').resolves(undefined);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.strictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
+    const diff = execute.getCalls().find((call) => call.args[0] === 'vscode.diff');
+    assert.ok(diff, 'a diff is opened');
+    assert.strictEqual(fs.readFileSync((diff.args[1] as vscode.Uri).fsPath, 'utf8'), BUNDLE_FILES['prompts/hello.prompt.md']);
+    assert.strictEqual(path.resolve((diff.args[2] as vscode.Uri).fsPath), path.resolve(own));
+  });
+
   test('a file in the way at user scope is replaced when the user replaces it', async () => {
     const own = userFile('.copilot/prompts/hello.prompt.md');
     fs.mkdirSync(path.dirname(own), { recursive: true });

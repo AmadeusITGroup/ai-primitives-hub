@@ -746,14 +746,14 @@ export class UserScopeService implements IScopeService {
     bundlePath: string,
     owners: readonly InstallDestinationOwner[],
     choices: { forcePaths: readonly string[]; declinedPaths: readonly string[]; owned?: ReadonlySet<string> }
-  ): Promise<InstallDestinationConflict[]> {
+  ): Promise<(InstallDestinationConflict & { source?: string })[]> {
     const manifestPath = await resolveExistingPathInside(bundlePath, 'deployment-manifest.yml');
     if (!manifestPath) {
       return [];
     }
     const manifest = yaml.load(await readFile(manifestPath, 'utf8')) as DeploymentManifest;
     const decided = new Set([...choices.forcePaths, ...choices.declinedPaths, ...(choices.owned ?? [])].map((decidedPath) => path.resolve(decidedPath)));
-    const conflicts = new Map<string, InstallDestinationConflict>();
+    const conflicts = new Map<string, InstallDestinationConflict & { source?: string }>();
     // The item each destination is for: a second item on one would silently replace the first.
     const claimed = new Map<string, string>();
     const collisions: TargetWriteCollision[] = [];
@@ -776,10 +776,12 @@ export class UserScopeService implements IScopeService {
       }
       const existing = await checkPathExists(target);
       const owner = owners.find((candidate) => path.resolve(candidate.path) === target);
+      // The bundle's own file goes with each conflict, so the user can compare the two (#761).
+      const source = copilotFile?.sourcePath;
       if (owner !== undefined && existing.exists) {
-        conflicts.set(target, { path: target, reason: 'owned-by-another-bundle', ownerBundleId: owner.bundleId });
+        conflicts.set(target, { path: target, reason: 'owned-by-another-bundle', ownerBundleId: owner.bundleId, source });
       } else if (existing.exists && !existing.isSymbolicLink) {
-        conflicts.set(target, { path: target, reason: 'unrecorded-file' });
+        conflicts.set(target, { path: target, reason: 'unrecorded-file', source });
       }
     }
     if (collisions.length > 0) {

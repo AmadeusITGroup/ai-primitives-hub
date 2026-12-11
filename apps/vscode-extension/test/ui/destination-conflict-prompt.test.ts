@@ -55,6 +55,16 @@ suite('chooseDestinationConflicts', () => {
     assert.strictEqual((pick.firstCall.args[1] as vscode.QuickPickOptions).ignoreFocusOut, true, 'switching away does not cancel');
   });
 
+  test('Merge… keeps every file and asks to open each next to the bundle\'s version (#761)', async () => {
+    const ask = sandbox.stub(vscode.window, 'showWarningMessage').resolves('Merge…' as any);
+
+    const choice = await chooseDestinationConflicts('Team B', conflicts, root);
+
+    assert.deepStrictEqual(choice, { replace: [], keep: [...conflicts], merge: [...conflicts] });
+    assert.deepStrictEqual(ask.firstCall.args.slice(2), ['Replace All', 'Keep Existing', 'Merge…', 'Choose…']);
+    assert.ok((ask.firstCall.args[1] as { detail: string }).detail.includes('Merge keeps yours and opens it next to the bundle\'s version'));
+  });
+
   test('closing the pick list cancels', async () => {
     sandbox.stub(vscode.window, 'showWarningMessage').resolves('Choose…' as any);
     sandbox.stub(vscode.window, 'showQuickPick').resolves(undefined);

@@ -3,8 +3,9 @@
  *
  * The Hub cannot know which version of a file the user's tools should load,
  * so it shows each file with the reason it is in the way and lets the user
- * replace it with the bundle's version or keep it as it is. The installer
- * records the answer, so the same question is not asked again.
+ * replace it with the bundle's version, keep it as it is, or keep it and merge
+ * the bundle's version into it by hand. The installer records the answer, so
+ * the same question is not asked again.
  */
 import * as path from 'node:path';
 import type {
@@ -13,15 +14,18 @@ import type {
 import * as vscode from 'vscode';
 
 /** The user's answer, conflict by conflict. */
-export interface DestinationConflictChoice {
+export interface DestinationConflictChoice<T extends InstallDestinationConflict = InstallDestinationConflict> {
   /** Files to replace with the bundle's version. */
-  replace: InstallDestinationConflict[];
+  replace: T[];
   /** Files to keep as they are. */
-  keep: InstallDestinationConflict[];
+  keep: T[];
+  /** Kept files to open next to the bundle's version after the install, to merge by hand (#761); each is in `keep` too. */
+  merge?: T[];
 }
 
 export const REPLACE_ALL = 'Replace All';
 export const KEEP_ALL = 'Keep Existing';
+export const MERGE = 'Merge…';
 export const CHOOSE = 'Choose…';
 
 /**
@@ -49,11 +53,11 @@ export const conflictReasonText = (conflict: InstallDestinationConflict): string
  * @param root - Folder the paths are shown relative to.
  * @returns The answer, or `undefined` when the user cancels.
  */
-export async function chooseDestinationConflicts(
+export async function chooseDestinationConflicts<T extends InstallDestinationConflict>(
   bundleName: string,
-  conflicts: readonly InstallDestinationConflict[],
+  conflicts: readonly T[],
   root: string
-): Promise<DestinationConflictChoice | undefined> {
+): Promise<DestinationConflictChoice<T> | undefined> {
   const shown = (conflict: InstallDestinationConflict): string => path.relative(root, conflict.path).split(path.sep).join('/');
   const count = conflicts.length === 1 ? 'A file' : `${conflicts.length} files`;
   const answer = await vscode.window.showWarningMessage(
@@ -64,10 +68,12 @@ export async function chooseDestinationConflicts(
         + (conflicts.length === 1
           ? '\n\nReplace it with the bundle\'s version, or keep it as it is.'
           : '\n\nReplace them with the bundle\'s version, or keep them as they are.')
+        + ' Merge keeps yours and opens it next to the bundle\'s version, to copy what you want into it.'
         + ' The choice is remembered for this bundle.'
     },
     REPLACE_ALL,
     KEEP_ALL,
+    MERGE,
     CHOOSE
   );
   if (answer === REPLACE_ALL) {
@@ -75,6 +81,9 @@ export async function chooseDestinationConflicts(
   }
   if (answer === KEEP_ALL) {
     return { replace: [], keep: [...conflicts] };
+  }
+  if (answer === MERGE) {
+    return { replace: [], keep: [...conflicts], merge: [...conflicts] };
   }
   if (answer !== CHOOSE) {
     return undefined;

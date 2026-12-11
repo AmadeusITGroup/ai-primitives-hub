@@ -353,7 +353,8 @@ suite('RepositoryScopeService', () => {
 
       const conflicts = await service.planConflicts('test-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] });
 
-      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'unrecorded-file' }]);
+      // With the bundle's own file, to compare the two (#761).
+      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'unrecorded-file', source: path.join(bundlePath, 'test.prompt.md') }]);
     });
 
     test('planConflicts reports a file another bundle owns, with its owner', async () => {
@@ -362,7 +363,9 @@ suite('RepositoryScopeService', () => {
 
       const conflicts = await service.planConflicts('test-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] });
 
-      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'owned-by-another-bundle', ownerBundleId: 'other-bundle' }]);
+      assert.deepStrictEqual(conflicts, [{
+        path: promptPath(), reason: 'owned-by-another-bundle', ownerBundleId: 'other-bundle', source: path.join(bundlePath, 'test.prompt.md')
+      }]);
     });
 
     test('planConflicts leaves out destinations already decided', async () => {

@@ -852,7 +852,7 @@ export class RepositoryScopeService implements IScopeService {
     version: string,
     bundlePath: string,
     choices: { forcePaths: readonly string[]; declinedPaths: readonly string[]; replaces?: readonly string[] }
-  ): Promise<InstallDestinationConflict[]> {
+  ): Promise<(InstallDestinationConflict & { source?: string })[]> {
     const manifestPath = path.join(bundlePath, 'deployment-manifest.yml');
     if (!fs.existsSync(manifestPath)) {
       return [];
@@ -862,7 +862,7 @@ export class RepositoryScopeService implements IScopeService {
     const writer = new FileTreeTargetWriter({ fs: new NodeWriterFs(), env: process.env });
     const policy = await this.writePolicy(bundleId, version, choices.forcePaths, choices.replaces);
     const declined = new Set(choices.declinedPaths.map((declinedPath) => path.resolve(declinedPath)));
-    const conflicts = new Map<string, InstallDestinationConflict>();
+    const conflicts = new Map<string, InstallDestinationConflict & { source?: string }>();
     for (const promptDef of manifest.prompts || []) {
       const placement = await this.placementOf(bundlePath, promptDef);
       if (placement === undefined) {
@@ -871,7 +871,10 @@ export class RepositoryScopeService implements IScopeService {
       const plan = await writer.preflightManifestItems(target, placement.files, [placement.item], policy);
       for (const conflict of plan.conflicts ?? []) {
         if (!declined.has(path.resolve(conflict.path)) && !conflicts.has(conflict.path)) {
-          conflicts.set(conflict.path, conflict);
+          // The bundle's own file for the destination, so the user can compare the two (#761).
+          const index = (plan.destinations ?? []).findIndex((destination) => path.resolve(destination) === path.resolve(conflict.path));
+          const bundleFile = plan.writable[index];
+          conflicts.set(conflict.path, bundleFile === undefined ? conflict : { ...conflict, source: path.join(bundlePath, ...bundleFile.split('/')) });
         }
       }
     }

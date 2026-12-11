@@ -217,6 +217,8 @@ interface HostInstallToRecord {
 interface RepositoryDestinations {
   choices: DestinationChoices;
   record: Pick<HostInstallToRecord, 'declined' | 'takeOverPaths'>;
+  /** Kept files to open next to the bundle's version once installed (#761). */
+  merge: { path: string; source: string }[];
 }
 
 /**
@@ -326,12 +328,12 @@ export class BundleInstaller {
    */
   private async askDestinations(
     bundle: Bundle,
-    conflicts: readonly InstallDestinationConflict[],
+    conflicts: readonly (InstallDestinationConflict & { source?: string })[],
     root: string,
     forcePaths: readonly string[],
     earlier: readonly DeclinedDestination[]
   ): Promise<RepositoryDestinations> {
-    let choice: DestinationConflictChoice = { replace: [], keep: [] };
+    let choice: DestinationConflictChoice<InstallDestinationConflict & { source?: string }> = { replace: [], keep: [] };
     if (conflicts.length > 0) {
       const answer = await chooseDestinationConflicts(bundle.name, conflicts, root);
       if (answer === undefined) {
@@ -353,8 +355,31 @@ export class BundleInstaller {
       record: {
         declined: [...earlier, ...kept],
         takeOverPaths: choice.replace.filter((conflict) => conflict.reason === 'owned-by-another-bundle').map((conflict) => conflict.path)
-      }
+      },
+      merge: (choice.merge ?? []).flatMap((conflict) => conflict.source === undefined ? [] : [{ path: conflict.path, source: conflict.source }])
     };
+  }
+
+  /**
+   * Open each kept file the user chose to merge next to the bundle's version
+   * of it (#761): the bundle's file on the left, theirs on the right, where
+   * they copy what they want. The install keeps their file either way.
+   * @param bundle - Bundle installed.
+   * @param merge - Kept files and the bundle's file for each.
+   */
+  private async openMerges(bundle: Bundle, merge: readonly { path: string; source: string }[]): Promise<void> {
+    for (const file of merge) {
+      try {
+        await vscode.commands.executeCommand(
+          'vscode.diff',
+          vscode.Uri.file(file.source),
+          vscode.Uri.file(file.path),
+          `${path.basename(file.path)}: ${bundle.name} ↔ yours`
+        );
+      } catch (error) {
+        this.logger.warn(`Could not open ${file.path} next to the version from ${bundle.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   /** The repository scope service for the open workspace, wired to the shared record. */
@@ -1504,6 +1529,7 @@ export class BundleInstaller {
             const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
             await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
+          await this.openMerges(bundle, destinations.merge);
         } else if (user) {
           // The user record is the store of this install: RegistryStorage is not written.
           const destinations = await this.chooseUserDestinations(bundle, installDir, user);
@@ -1513,6 +1539,7 @@ export class BundleInstaller {
             });
             await this.recordUserInstall(bundle, user, written, contentOf(), destinations.record);
           });
+          await this.openMerges(bundle, destinations.merge);
           installed.recordOrigin = 'install-record';
         } else {
           await this.getScopeService(options.scope).syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
