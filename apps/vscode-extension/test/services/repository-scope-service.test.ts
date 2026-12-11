@@ -426,6 +426,35 @@ suite('RepositoryScopeService', () => {
       assert.strictEqual(fs.readFileSync(promptPath(), 'utf8'), '# Mine');
       assert.strictEqual(fs.readFileSync(path.join(workspaceRoot, '.github', 'prompts', 'other.prompt.md'), 'utf8'), '# My other');
     });
+
+    test('a failed install keeps a kept file of a skill, and removes only what it wrote there', async () => {
+      const bundlePath = path.join(tempDir, 'bundles', 'skill-bundle');
+      fs.mkdirSync(path.join(bundlePath, 'skills', 'my-skill'), { recursive: true });
+      fs.mkdirSync(path.join(bundlePath, 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(bundlePath, 'skills', 'my-skill', 'SKILL.md'), '# Bundle skill');
+      fs.writeFileSync(path.join(bundlePath, 'skills', 'my-skill', 'notes.md'), '# Notes');
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'other.prompt.md'), '# Other');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), [
+        'id: skill-bundle',
+        'version: "1.0.0"',
+        'prompts:',
+        '  - {id: my-skill, name: My Skill, file: skills/my-skill/SKILL.md, type: skill}',
+        '  - {id: other, name: Other, file: prompts/other.prompt.md, type: prompt}'
+      ].join('\n'));
+      const skillDir = path.join(workspaceRoot, '.github', 'skills', 'my-skill');
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# My skill');
+      // The prompt is in the way and undecided, so the write stops after the skill's other file was written.
+      fs.mkdirSync(path.join(workspaceRoot, '.github', 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(workspaceRoot, '.github', 'prompts', 'other.prompt.md'), '# My other');
+
+      await assert.rejects(service.syncBundle('skill-bundle', bundlePath, {
+        destinations: { bundleId: 'skill-bundle', version: '1.0.0', forcePaths: [], declinedPaths: [path.join(skillDir, 'SKILL.md')] }
+      }));
+
+      assert.strictEqual(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'), '# My skill');
+      assert.strictEqual(fs.existsSync(path.join(skillDir, 'notes.md')), false);
+    });
   });
 
   suite('syncBundle - Git Exclude Management', () => {
