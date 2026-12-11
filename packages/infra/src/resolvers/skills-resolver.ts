@@ -46,6 +46,12 @@ import {
   resolveLocalPath,
 } from '../adapters/local-path';
 import {
+  localSkillContentHash,
+} from '../adapters/local-skills-adapter';
+import {
+  skillContentHash,
+} from '../adapters/skills-adapter';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -55,6 +61,8 @@ interface ContentsEntry {
   path: string;
   type: 'file' | 'dir' | 'symlink' | 'submodule';
   download_url?: string | null;
+  /** Git blob sha of a file. */
+  sha?: string;
   url: string;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
@@ -132,6 +140,8 @@ export class SkillsBundleResolver implements BundleResolver {
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const [owner, repo] = this.opts.repoSlug.split('/');
     const entries: ZipEntry[] = [];
+    // Repository path and blob sha of each file, which the skills adapter hashes for the version.
+    const hashed: { path: string; sha?: string }[] = [];
     let foundAny = false;
     const walk = async (dir: string, prefix: string): Promise<void> => {
       const items = await this.fetchContents(dir);
@@ -146,6 +156,7 @@ export class SkillsBundleResolver implements BundleResolver {
           const bytes = await this.fetchBytes(item.download_url);
           if (bytes !== null) {
             entries.push({ path: localPath, bytes });
+            hashed.push({ path: item.path, sha: item.sha });
             foundAny = true;
           }
         }
@@ -155,6 +166,7 @@ export class SkillsBundleResolver implements BundleResolver {
     let skillId: string | undefined;
     for (const candidate of skillIdCandidates(spec.bundleId, `skills-${owner}-${repo}-`)) {
       entries.length = 0;
+      hashed.length = 0;
       foundAny = false;
       await walk(`${skillsPath}/${candidate}`, '');
       if (entries.some((entry) => entry.path === 'SKILL.md')) {
@@ -165,7 +177,9 @@ export class SkillsBundleResolver implements BundleResolver {
     if (!foundAny || skillId === undefined) {
       return null;
     }
-    return skillInstallable(spec, skillId, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
+    return skillInstallable(
+      spec, skillId, entries, skillContentHash(hashed), 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`)
+    );
   }
 }
 
@@ -200,16 +214,21 @@ export class LocalSkillsBundleResolver implements BundleResolver {
     // A candidate is a skill only when the files it packs have a SKILL.md at the root.
     let skillId = spec.bundleId;
     let entries: ZipEntry[] = [];
+    let contentHash = '';
     for (const candidate of candidates) {
       const skillRoot = path.join(root, skillsPath, candidate);
       const files = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
       if (files.some((file) => file.path === 'SKILL.md')) {
         skillId = candidate;
         entries = files;
+        // Hashed as the local skills adapter hashes it: the top-level files, read as text.
+        const text = new TextDecoder('utf-8', { ignoreBOM: true });
+        contentHash = localSkillContentHash(files.filter((file) => !file.path.includes('/'))
+          .map((file) => ({ name: file.path, content: text.decode(file.bytes) })));
         break;
       }
     }
-    return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
+    return skillInstallable(spec, skillId, entries, contentHash, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
 
@@ -332,6 +351,7 @@ const skillIdCandidates = (bundleId: string, adapterPrefix: string): string[] =>
  * @param spec Requested bundle; its id becomes the manifest id.
  * @param skillId Skill folder name.
  * @param files The skill folder's files, relative to the folder.
+ * @param contentHash The skill's content hash, as its source adapter computes it; `latest` resolves to `hash:<contentHash>`.
  * @param sourceType `skills` or `local-skills`.
  * @param sourceId Id of the source the skill came from.
  * @returns Installable, or null when the folder has no `SKILL.md`, so it is not a skill.
@@ -340,6 +360,7 @@ const skillInstallable = (
   spec: BundleSpec,
   skillId: string,
   files: readonly ZipEntry[],
+  contentHash: string,
   sourceType: 'skills' | 'local-skills',
   sourceId: string
 ): Installable | null => {
@@ -350,7 +371,7 @@ const skillInstallable = (
   const meta = parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
   const name = meta.name.length > 0 ? meta.name : skillId;
   const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-    ? '0.0.0'
+    ? `hash:${contentHash}`
     : spec.bundleVersion;
   const description = meta.description.length > 0 ? { description: meta.description } : {};
   const manifest = {
