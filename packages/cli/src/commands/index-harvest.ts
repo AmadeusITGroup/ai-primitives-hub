@@ -324,9 +324,19 @@ export class IndexHarvestCommand extends Command {
       return failWith(ctx, fmt, 'index.harvest', buildHarvestError(cause));
     }
 
+    const failed = result.totals.error > 0;
+    const incompleteRelease = failed && pipelineOpts.contentState === 'released';
     formatOutput({
-      ctx, command: 'index.harvest', output: fmt, status: 'ok',
+      ctx, command: 'index.harvest', output: fmt, status: failed ? 'error' : 'ok',
       data: result,
+      errors: failed
+        ? [{
+          code: 'INDEX.HARVEST_INCOMPLETE',
+          message: incompleteRelease
+            ? 'The released harvest is incomplete; the index was not written. See source coverage for details.'
+            : 'One or more sources failed to harvest. See source coverage for details.'
+        }]
+        : undefined,
       textRenderer: (r) =>
         `done=${String(r.totals.done)} `
         + `error=${String(r.totals.error)} `
@@ -336,6 +346,6 @@ export class IndexHarvestCommand extends Command {
         + `totalMs=${String(r.totals.totalMs)}\n`
     });
 
-    return result.totals.error > 0 ? 1 : 0;
+    return failed ? 1 : 0;
   }
 }
