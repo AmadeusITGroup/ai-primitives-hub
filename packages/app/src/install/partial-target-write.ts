@@ -13,6 +13,7 @@ import type {
   InstallDestinationConflict,
   InstallDestinationWritePolicy,
   Target,
+  TargetWriteCollision,
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
@@ -432,6 +433,8 @@ export interface BundleWritePlan {
    * in the way before content the target cannot hold.
    */
   firstStop?: 'conflict' | 'unsupported';
+  /** Items on a destination another item takes: the install fails on them (`BUNDLE.MANIFEST_INVALID`); `skipUnsupported` skips them. */
+  collisions: TargetWriteCollision[];
 }
 
 /**
@@ -480,6 +483,7 @@ export async function planBundleWrite(
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),
     overwritten: plans.flatMap((plan) => plan.overwritten ?? []),
+    collisions: plans.flatMap((plan) => plan.collisions ?? []),
     ...(firstStop === undefined ? {} : { firstStop })
   };
 }
