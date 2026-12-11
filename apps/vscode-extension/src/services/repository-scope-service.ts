@@ -295,7 +295,9 @@ export class RepositoryScopeService implements IScopeService {
         this.logger.warn(`[RepositoryScopeService] Failed to place ${placement.item.file}`);
         continue;
       }
-      if (placement.item.type === 'skill') {
+      // A skill folder is removed whole on rollback only when this install wrote all of it:
+      // with a file the user kept there, only the files written are rolled back.
+      if (placement.item.type === 'skill' && files.size === placement.files.size) {
         tracker.skillDirs.push(path.join(this.workspaceRoot, this.getTargetDirectory('skill'), placement.item.id));
       }
       tracker.relativePaths.push(...result.written.map((p) => this.getRelativePath(p)));
