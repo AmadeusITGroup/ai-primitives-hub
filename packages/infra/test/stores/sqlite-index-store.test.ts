@@ -1,0 +1,90 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  DatabaseSync,
+} from 'node:sqlite';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
+import {
+  harvest,
+} from '../../src/harvest/harvester';
+import {
+  TernlightEmbeddingProvider,
+} from '../../src/search/embedding/ternlight-embedding-provider';
+import {
+  PrimitiveIndex,
+} from '../../src/search/primitive-index';
+import {
+  loadIndexSqlite,
+  saveIndexSqlite,
+} from '../../src/stores/sqlite-index-store';
+import {
+  createFixtureBundles,
+  FakeBundleProvider,
+} from '../fixtures/primitive-index';
+
+describe('sqlite index store', () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'primitive-index-sqlite-'));
+    file = path.join(dir, 'primitive-index.v2.sqlite');
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('round-trips an i8 dual-embedding index to the same persisted document', async () => {
+    const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
+    const idx = await PrimitiveIndex.buildFromPrimitives(prims, {
+      embeddings: new TernlightEmbeddingProvider(), embeddingStrategy: 'dual', vectorEncoding: 'i8',
+      hubId: 'hub-a', sourceRevision: 'rev-1', sourceRevisions: { 'source-a': 'sha-a' }
+    });
+    const prim = idx.all()[0];
+    const shortlist = idx.createShortlist('persisted');
+    idx.addToShortlist(shortlist.id, prim.id);
+
+    saveIndexSqlite(idx, file);
+    const loaded = loadIndexSqlite(file);
+
+    // toEqual: undefined-valued fields are never persisted by either store.
+    expect(loaded.toJSON()).toEqual(idx.toJSON());
+    expect(loaded.search({ q: 'rust', limit: 5 }).hits.map((h) => h.primitive.id))
+      .toStrictEqual(idx.search({ q: 'rust', limit: 5 }).hits.map((h) => h.primitive.id));
+  });
+
+  it('round-trips a schema-1 index without embeddings', async () => {
+    const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
+    const idx = PrimitiveIndex.fromPrimitives(prims);
+
+    saveIndexSqlite(idx, file);
+
+    expect(loadIndexSqlite(file).toJSON()).toEqual(idx.toJSON());
+  });
+
+  it('replaces an existing file atomically without leaving temporary files', async () => {
+    const idx = PrimitiveIndex.fromPrimitives(await harvest(new FakeBundleProvider(createFixtureBundles())));
+
+    saveIndexSqlite(idx, file);
+    saveIndexSqlite(idx, file);
+
+    expect(loadIndexSqlite(file).stats().primitives).toBe(idx.stats().primitives);
+    expect(fs.readdirSync(dir)).toStrictEqual([path.basename(file)]);
+  });
+
+  it('rejects a database that is not a primitive index', () => {
+    const db = new DatabaseSync(file);
+    db.exec('CREATE TABLE unrelated (x INTEGER)');
+    db.close();
+
+    expect(() => loadIndexSqlite(file)).toThrow(/not a primitive-index SQLite file/);
+  });
+});
