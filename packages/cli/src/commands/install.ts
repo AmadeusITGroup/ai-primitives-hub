@@ -45,6 +45,7 @@ import {
   writeLockfile,
 } from '@ai-primitives-hub/app';
 import type {
+  BundleRef,
   BundleResolver,
   GitHubApi,
   GitHubRepositoryTarget,
@@ -84,6 +85,7 @@ import {
   type RepositoryCommitMode,
   RepositoryScopeWriter,
   RepositoryScopeWriterAdapter,
+  resolveIndexedRelease,
   SourceDispatcher,
   StaticTokenProvider,
   ZipBundleExtractor,
@@ -352,6 +354,7 @@ export interface InstallOptions {
    * If provided, SourceDispatcher will select the appropriate resolver.
    */
   sourceConfig?: RegistrySource;
+  indexedRelease?: BundleRef;
   /**
    * `owner/repo` of a GitHub source resolved from `--source`. When set,
    * the remote install checks the bundle id against the manifest with the
@@ -1656,7 +1659,11 @@ async function performRemoteInstall(
 ): Promise<number> {
   try {
     const effectiveTarget = resolveEffectiveTarget(ctx, target, opts);
-    const spec = parseBundleSpec(opts.bundle as string);
+    const indexed = opts.indexedRelease;
+    const indexedArtifact = indexed ? resolveIndexedRelease(indexed, opts.sourceConfig) : undefined;
+    const spec = indexed
+      ? { bundleId: indexed.bundleId, bundleVersion: indexed.bundleVersion, sourceId: undefined }
+      : parseBundleSpec(opts.bundle as string);
     const repoSlug = opts.source ?? spec.sourceId;
     if (repoSlug === undefined || repoSlug.length === 0) {
       throw new RegistryError({
@@ -1718,7 +1725,7 @@ async function performRemoteInstall(
     }
     const extractor = new ZipBundleExtractor();
 
-    const installable = await resolver.resolve(spec);
+    const installable = indexedArtifact ?? await resolver.resolve(spec);
     if (installable === null) {
       throw new RegistryError({
         code: 'BUNDLE.NOT_FOUND',
@@ -1736,7 +1743,7 @@ async function performRemoteInstall(
     const manifest = validateManifest(files, {
       expectedId: isArtifactory
         ? installable.ref.bundleId
-        : (opts.sourceConfig === undefined || opts.sourceRepoSlug !== undefined ? spec.bundleId : undefined),
+        : (indexed || opts.sourceConfig === undefined || opts.sourceRepoSlug !== undefined ? spec.bundleId : undefined),
       sourceRepoSlug,
       expectedVersion: isArtifactory ? installable.ref.bundleVersion : (spec.bundleVersion === 'latest' ? undefined : spec.bundleVersion)
     });
@@ -1891,6 +1898,7 @@ async function performRemoteInstall(
  * @param http HTTP client.
  * @param tokens Token provider.
  * @param fmt Output format.
+ * @param indexedRelease Exact release when supplied by primitive search.
  * @returns Exit code.
  */
 export async function installBundleWithSource(
@@ -1900,12 +1908,14 @@ export async function installBundleWithSource(
   ctx: Context,
   http: HttpClient,
   tokens: TokenProvider,
-  fmt: OutputFormat = 'text'
+  fmt: OutputFormat = 'text',
+  indexedRelease?: BundleRef
 ): Promise<number> {
   const opts: InstallOptions = {
     bundle: bundleId,
     source: extractRepoSlug(sourceConfig.url),
     sourceConfig,
+    indexedRelease,
     http,
     tokens
   };

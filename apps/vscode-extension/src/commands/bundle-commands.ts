@@ -7,6 +7,7 @@ import {
   areAllFilesMissing,
 } from '@ai-primitives-hub/app';
 import {
+  type BundleRef,
   isRecordError,
   type RecordLocation,
   UNKNOWN_TOOL_NAME,
@@ -104,9 +105,10 @@ export class BundleCommands {
   /**
    * Install a specific bundle
    * @param bundleId
+   * @param indexedRelease
    */
-  public async installBundle(bundleId?: string): Promise<void> {
-    return await this.installationCommands.installBundle(bundleId);
+  public async installBundle(bundleId?: string, indexedRelease?: BundleRef): Promise<void> {
+    return await this.installationCommands.installBundle(bundleId, indexedRelease);
   }
 
   /**

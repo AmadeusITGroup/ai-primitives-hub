@@ -62,7 +62,8 @@ export class PrimitiveSearchCommand {
     });
 
     if (action?.value === 'install') {
-      await vscode.commands.executeCommand('promptRegistry.installBundle', primitive.bundle.bundleId);
+      await vscode.commands.executeCommand('promptRegistry.installBundle', primitive.bundle.bundleId,
+        ...(primitive.bundle.provenance ? [primitive.bundle] : []));
     } else if (action?.value === 'details') {
       await vscode.window.showInformationMessage(
         `${primitive.title}\n\n${primitive.description || primitive.bodyPreview}\n\n${primitive.path}`

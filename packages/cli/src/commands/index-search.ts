@@ -18,8 +18,10 @@ import {
 } from '@ai-primitives-hub/app';
 import {
   generateSourceId,
+  getBundleIdentityKey,
 } from '@ai-primitives-hub/core';
 import type {
+  BundleRef,
   HttpClient,
   RegistrySource,
   Target,
@@ -58,7 +60,7 @@ import {
   installBundleWithSource,
 } from './install';
 
-type SearchCandidate = { bundleId: string; version: string; source: RegistrySource };
+type SearchCandidate = { bundle: BundleRef; source: RegistrySource; key: string };
 
 async function resolveActiveHubSources(
   ctx: Context,
@@ -94,13 +96,13 @@ function buildSearchCandidates(sources: RegistrySource[], hits: SearchResult['hi
   const result: SearchCandidate[] = [];
   for (const hit of hits) {
     const b = hit.primitive.bundle;
-    if (seen.has(b.bundleId)) {
-      continue;
-    }
-    seen.add(b.bundleId);
     const src = sourceById.get(b.sourceId);
     if (src !== undefined) {
-      result.push({ bundleId: b.bundleId, version: b.bundleVersion, source: src });
+      const key = getBundleIdentityKey({ sourceId: src.id, bundleId: b.bundleId });
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push({ bundle: b, source: src, key });
+      }
     }
   }
   return result;
@@ -110,12 +112,12 @@ async function selectBundleIds(candidates: SearchCandidate[], interactive: boole
   const inquirer = await loadInquirer();
 
   if (!interactive) {
-    return candidates.map((c) => c.bundleId);
+    return candidates.map((c) => c.key);
   }
   const choices = candidates.map((c) => ({
-    name: `${c.bundleId}@${c.version}  (${c.source.name})`,
-    value: c.bundleId,
-    short: c.bundleId
+    name: `${c.bundle.bundleId}${c.bundle.provenance ? `@${c.bundle.bundleVersion}` : ''}  (${c.source.name})`,
+    value: c.key,
+    short: c.bundle.bundleId
   }));
   const answer = await inquirer.prompt<{ selectedIds: string[] }>([
     {
@@ -143,18 +145,20 @@ async function installSelectedBundles(
   fmt: OutputFormat
 ): Promise<number> {
   let installed = 0;
-  for (const bundleId of selectedIds) {
-    const c = candidates.find((x) => x.bundleId === bundleId);
+  for (const key of selectedIds) {
+    const c = candidates.find((x) => x.key === key);
     if (c === undefined) {
       continue;
     }
+    const { bundle } = c;
     try {
-      const code = await installBundleWithSource(bundleId, c.source, target, ctx, http, tokens, fmt);
+      const code = await installBundleWithSource(bundle.bundleId, c.source, target, ctx, http, tokens, fmt,
+        bundle.provenance ? bundle : undefined);
       if (code === 0) {
         installed++;
       }
     } catch (err) {
-      ctx.stderr.write(`Failed to install ${bundleId}: ${err instanceof Error ? err.message : String(err)}\n`);
+      ctx.stderr.write(`Failed to install ${bundle.bundleId}: ${err instanceof Error ? err.message : String(err)}\n`);
     }
   }
   ctx.stdout.write(`Installed ${installed}/${selectedIds.length} bundle(s)\n`);

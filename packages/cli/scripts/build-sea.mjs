@@ -50,7 +50,7 @@ if (platform === 'darwin') {
 // Step 6: Inject blob with postject
 console.log('Injecting blob with postject...');
 execSync(
-  `npx -y postject "${outputPath}" NODE_SEA_BLOB sea-prep.blob ` +
+  `pnpm exec postject "${outputPath}" NODE_SEA_BLOB sea-prep.blob ` +
   `--sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 ` +
   `--macho-segment-name NODE_SEA`,
   { cwd: rootDir, stdio: 'inherit' }

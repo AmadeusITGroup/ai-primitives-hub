@@ -9,6 +9,12 @@
  * already-proven bundle fixture.
  */
 import {
+  execFileSync,
+} from 'node:child_process';
+import {
+  createHash,
+} from 'node:crypto';
+import {
   copyFile,
   mkdir,
   mkdtemp,
@@ -24,8 +30,10 @@ import {
 import {
   ActiveHubStore,
   AppStoragePrimitiveIndexStore,
+  buildZip,
   HubStore,
   NodeFileSystem,
+  NodeHttpClient,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -33,6 +41,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   IndexBenchCommand,
@@ -50,6 +59,9 @@ import {
   IndexHarvestCommand,
 } from '../../src/commands/index-harvest';
 import {
+  IndexPullCommand,
+} from '../../src/commands/index-pull';
+import {
   IndexReportCommand,
 } from '../../src/commands/index-report';
 import {
@@ -64,6 +76,9 @@ import {
 import {
   IndexStatsCommand,
 } from '../../src/commands/index-stats';
+import {
+  TargetAddCommand,
+} from '../../src/commands/target-add';
 import {
   runCommand,
 } from '../../src/framework';
@@ -80,7 +95,9 @@ const COMMAND_CLASSES = [
   IndexEvalCommand,
   IndexBenchCommand,
   IndexReportCommand,
-  IndexHarvestCommand
+  IndexHarvestCommand,
+  IndexPullCommand,
+  TargetAddCommand
 ];
 
 interface JsonEnvelope<T> {
@@ -191,6 +208,83 @@ describe('index commands', () => {
   });
 
   describe('index search', () => {
+    it('installs the indexed GitHub asset rather than resolving latest', async () => {
+      execFileSync('git', ['init', '-q', workspace]);
+      const root = path.join(workspace, 'xdg-config', 'ai-primitives-hub');
+      const hubId = 'release-hub';
+      const fs = new NodeFileSystem();
+      await new HubStore(path.join(root, 'hubs'), fs).save(hubId, {
+        version: '1.0.0',
+        metadata: { name: 'Release Hub', description: 'Exact releases', maintainer: 'tests', updatedAt: '2026-01-01T00:00:00Z' },
+        sources: [{ id: 'release-source', name: 'Release Source', type: 'github', url: 'https://github.com/acme/pack', enabled: true, priority: 1 }],
+        profiles: []
+      }, { type: 'local', location: root });
+      await new ActiveHubStore(path.join(root, 'active-hub.json'), fs).set(hubId);
+      expect((await run(['target', 'add', 'repo', '--type', 'vscode', '--scope', 'repository', '--workspace-root', workspace])).exitCode).toBe(0);
+
+      const content = '# Historical hello\n';
+      const archive = Buffer.from(buildZip([
+        { path: 'deployment-manifest.yml', bytes: Buffer.from('id: hello\nname: Hello\nversion: 1.0.0\nprompts:\n  - file: prompts/hello.prompt.md\n    type: prompt\n') },
+        { path: 'prompts/hello.prompt.md', bytes: Buffer.from(content) }
+      ]));
+      const index = JSON.parse(await readFile(indexFile, 'utf8'));
+      index.primitives[0].bundle = {
+        sourceId: 'release-source', sourceType: 'github', bundleId: 'acme-pack-hello', bundleVersion: '1.0.0', installed: false,
+        provenance: {
+          kind: 'github-release', repository: 'acme/pack', collectionId: 'hello', tag: 'older-release', releaseId: 7,
+          publishedAt: '2026-01-01T00:00:00Z', prerelease: false, manifestAssetId: 10,
+          archive: { assetId: 11, name: 'hello.bundle.zip', sha256: createHash('sha256').update(archive).digest('hex'), size: archive.length }
+        }
+      };
+      await writeFile(indexFile, JSON.stringify(index));
+      const download = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockImplementation(async ({ url }) => {
+        expect(url).toBe('https://api.github.com/repos/acme/pack/releases/assets/11');
+        return { statusCode: 200, headers: {}, body: archive };
+      });
+      try {
+        const result = await run(['index', 'search', '--query', 'hello', '--index', indexFile, '--install']);
+        expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+        expect(await readFile(path.join(workspace, '.github', 'prompts', 'hello.prompt.md'), 'utf8')).toBe(content);
+      } finally {
+        download.mockRestore();
+      }
+    });
+
+    it('pulls a published index and searches it through the active hub', async () => {
+      const activeHub = new ActiveHubStore(
+        path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'active-hub.json'),
+        new NodeFileSystem()
+      );
+      await mkdir(path.join(workspace, 'xdg-config', 'ai-primitives-hub'), { recursive: true });
+      await activeHub.set('test-hub');
+
+      const published = path.join(workspace, 'published');
+      await mkdir(published);
+      const digest = `sha256:${'a'.repeat(64)}`;
+      const revision = `hub-index-${digest}`;
+      const index = JSON.parse(await readFile(indexFile, 'utf8')) as Record<string, unknown>;
+      const bytes = Buffer.from(JSON.stringify({
+        ...index, hubId: 'publisher/hub', sourceRevision: revision, searchProfileId: 'bm25-v1'
+      }));
+      await writeFile(path.join(published, 'index.json'), bytes);
+      await writeFile(path.join(published, 'manifest.json'), JSON.stringify({
+        kind: 'ai-primitives-hub/hub-index',
+        schemaVersion: 1,
+        hubId: 'publisher/hub',
+        generation: '2026-01-01T00:00:00Z',
+        indexDigest: digest,
+        sourceRevision: revision,
+        searchProfileId: 'bm25-v1',
+        file: { name: 'index.json', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+      }));
+
+      const pull = await run(['index', 'pull', '--from', published, '-o', 'json']);
+      expect(pull.exitCode, pull.stderr).toBe(0);
+      const search = await run(['index', 'search', '--query', 'hello', '-o', 'json']);
+      expect(search.exitCode, search.stderr).toBe(0);
+      expect(parseJson<{ hits: unknown[] }>(search.stdout).data.hits.length).toBeGreaterThan(0);
+    });
+
     it('finds the seeded prompt by query text', async () => {
       const result = await run(['index', 'search', '--query', 'hello', '--index', indexFile, '-o', 'json']);
       expect(result.exitCode).toBe(0);
@@ -427,6 +521,34 @@ describe('index commands', () => {
   });
 
   describe('index harvest', () => {
+    it('reports an incomplete released harvest as a structured error', async () => {
+      const request = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockRejectedValue(new Error('offline'));
+      try {
+        const result = await run([
+          'index', 'harvest', '--no-hub-config', '--content-state', 'released',
+          '--extra-source', 'id=fixtures,type=github,url=https://github.com/example/fixtures',
+          '--out-file', path.join(workspace, 'harvest-index.json'),
+          '--progress-file', path.join(workspace, 'harvest-progress.jsonl'),
+          '--cache-dir', path.join(workspace, 'harvest-cache'),
+          '-o', 'json'
+        ]);
+        expect(result.exitCode).toBe(1);
+        expect(parseJson(result.stdout)).toMatchObject({
+          status: 'error',
+          errors: [{ code: 'INDEX.HARVEST_INCOMPLETE' }],
+          data: { totals: { error: 1 } }
+        });
+      } finally {
+        request.mockRestore();
+      }
+    });
+
+    it('requires released content state for all-version harvesting', async () => {
+      const result = await run(['index', 'harvest', '--no-hub-config', '--all-versions', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('--all-versions requires --content-state released');
+    });
+
     it('fails with exit 1 when no hub ref is configured', async () => {
       const result = await run(['index', 'harvest', '-o', 'json']);
       expect(result.exitCode).toBe(1);

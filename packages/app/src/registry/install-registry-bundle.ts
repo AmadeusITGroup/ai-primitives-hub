@@ -27,6 +27,8 @@ import type {
 import {
   extractBundleIdentity,
   isSameBundleIdentity,
+  RegistryError,
+  verifyArchiveIntegrity,
 } from '@ai-primitives-hub/core';
 import type {
   ResolveInstallationBundlePorts,
@@ -193,6 +195,13 @@ async function downloadAndInstall(
   // Unified download path: all adapters use downloadBundle()
   log(onLog, 'debug', `Downloading bundle from ${source.type} adapter`);
   const bundleBuffer = await adapter.downloadBundle(bundle);
+  if (options.indexedRelease?.provenance
+    && !verifyArchiveIntegrity(bundleBuffer, `sha256:${options.indexedRelease.provenance.archive.sha256}`)) {
+    throw new RegistryError({
+      code: 'BUNDLE.ARCHIVE_INTEGRITY_MISMATCH',
+      message: `Downloaded archive does not match ${bundle.id}'s indexed checksum.`
+    });
+  }
   log(onLog, 'debug', `Bundle downloaded: ${bundleBuffer.length} bytes`);
 
   // Install from buffer

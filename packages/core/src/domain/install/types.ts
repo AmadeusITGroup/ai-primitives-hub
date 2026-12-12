@@ -8,6 +8,9 @@
  * @module domain/install/types
  */
 import type {
+  BundleRef,
+} from '../bundle/types';
+import type {
   DeploymentManifest,
 } from '../collection/types';
 
@@ -28,6 +31,8 @@ export type RepositoryCommitMode = 'commit' | 'local-only';
  */
 export interface InstallOptions {
   version?: string;
+  /** Exact released archive selected from a primitive index. */
+  indexedRelease?: BundleRef;
   scope: InstallationScope;
   profileId?: string;
   /** Overwrite an existing install at the same path. */

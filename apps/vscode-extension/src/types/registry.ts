@@ -1,6 +1,9 @@
 /**
  * Core type definitions for the AI Primitives Hub system
  */
+import type {
+  InstallOptions as CoreInstallOptions,
+} from '@ai-primitives-hub/core';
 import {
   McpServersManifest,
   VSCodeMcpInputDefinition,
@@ -193,13 +196,7 @@ export interface SearchQuery {
 /**
  * Installation options
  */
-export interface InstallOptions {
-  version?: string;
-  scope: InstallationScope;
-  profileId?: string;
-  force?: boolean; // Overwrite existing
-  commitMode?: RepositoryCommitMode; // Commit mode for repository-scoped installations
-}
+export type InstallOptions = CoreInstallOptions;
 
 /**
  * Validation result
