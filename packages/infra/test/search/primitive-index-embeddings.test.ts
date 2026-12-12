@@ -1,6 +1,9 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  Primitive,
+} from '@ai-primitives-hub/core';
 import {
   describe,
   expect,
@@ -13,6 +16,9 @@ import {
   TernlightEmbeddingProvider,
 } from '../../src/search/embedding/ternlight-embedding-provider';
 import {
+  buildEmbeddingTexts,
+} from '../../src/search/embedding-text';
+import {
   PrimitiveIndex,
 } from '../../src/search/primitive-index';
 import {
@@ -23,6 +29,9 @@ import {
   createFixtureBundles,
   FakeBundleProvider,
 } from '../fixtures/primitive-index';
+
+const distinctTexts = (prims: Primitive[], strategy: 'single' | 'dual' = 'single'): number =>
+  new Set(prims.flatMap((p) => Object.entries(buildEmbeddingTexts(p, strategy)).map(([stream, text]) => `${stream}\u0000${text}`))).size;
 
 async function buildEmbeddedIndex(): Promise<PrimitiveIndex> {
   const provider = new FakeBundleProvider(createFixtureBundles());
@@ -185,8 +194,8 @@ describe('PrimitiveIndex embeddings', () => {
 
     const totalPrimitives = initialIndex.stats().primitives;
     expect(totalPrimitives).toBeGreaterThan(1);
-    // Dual strategy embeds 2 streams (metadata + body) per primitive
-    expect(embeddedTextsCount).toBe(totalPrimitives * 2);
+    // Dual strategy embeds each distinct metadata and body text once
+    expect(embeddedTextsCount).toBe(distinctTexts(initialIndex.all(), 'dual'));
 
     // Rebuild with exact same content and previousIndex -> 0 new embeddings computed!
     embeddedTextsCount = 0;
@@ -225,7 +234,7 @@ describe('PrimitiveIndex embeddings', () => {
       searchProfileId: 'ternlight-dual-v2',
       previousIndex: incrementalIndex
     });
-    expect(embeddedTextsCount).toBe(totalPrimitives * 2);
+    expect(embeddedTextsCount).toBe(distinctTexts(nextPrimitives, 'dual'));
   });
 
   it('carries over unchanged sources and prunes removed sources without harvesting or re-embedding', async () => {
@@ -332,7 +341,7 @@ describe('PrimitiveIndex persisted vectors and model', () => {
     const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
     const first = countingEmbedder();
     const i8 = await PrimitiveIndex.buildFromPrimitives(prims, { embeddings: first.provider, vectorEncoding: 'i8' });
-    expect(first.count()).toBe(prims.length);
+    expect(first.count()).toBe(distinctTexts(prims));
 
     const sameModelI8 = countingEmbedder();
     await PrimitiveIndex.buildFromPrimitives(prims, { embeddings: sameModelI8.provider, vectorEncoding: 'i8', previousIndex: i8 });
@@ -340,10 +349,29 @@ describe('PrimitiveIndex persisted vectors and model', () => {
 
     const lossless = countingEmbedder();
     await PrimitiveIndex.buildFromPrimitives(prims, { embeddings: lossless.provider, vectorEncoding: 'f32', previousIndex: i8 });
-    expect(lossless.count()).toBe(prims.length);
+    expect(lossless.count()).toBe(distinctTexts(prims));
 
     const otherModel = countingEmbedder('@ternlight/mini@9.9.9');
     await PrimitiveIndex.buildFromPrimitives(prims, { embeddings: otherModel.provider, vectorEncoding: 'i8', previousIndex: i8 });
-    expect(otherModel.count()).toBe(prims.length);
+    expect(otherModel.count()).toBe(distinctTexts(prims));
+  });
+
+  it('embeds unchanged content once across bundle versions', async () => {
+    const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
+    const nextVersion = prims.map((p) => ({
+      ...p,
+      id: `${p.id}-next`,
+      contentHash: `${p.contentHash}-next`,
+      bundle: { ...p.bundle, bundleVersion: '9.9.9' }
+    }));
+    const first = countingEmbedder();
+    const both = await PrimitiveIndex.buildFromPrimitives([...prims, ...nextVersion], { embeddings: first.provider, vectorEncoding: 'i8' });
+    expect(first.count()).toBe(distinctTexts(prims));
+    expect(both.stats().primitives).toBe(prims.length * 2);
+
+    const third = nextVersion.map((p) => ({ ...p, id: `${p.id}-third` }));
+    const second = countingEmbedder();
+    await PrimitiveIndex.buildFromPrimitives(third, { embeddings: second.provider, vectorEncoding: 'i8', previousIndex: both });
+    expect(second.count()).toBe(0);
   });
 });

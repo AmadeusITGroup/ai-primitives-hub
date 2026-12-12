@@ -100,9 +100,17 @@ function tokenizeFields(p: Primitive): FieldTokens {
 }
 
 function getPrimitiveSearchSignature(p: Primitive): string {
+  return [p.id, p.contentHash, getContentSignature(p)].join('\u0000');
+}
+
+/**
+ * Key of the fields that tokens and embeddings derive from, so that versions
+ * with unchanged content share them.
+ * @param p Primitive.
+ * @returns Content signature.
+ */
+function getContentSignature(p: Primitive): string {
   return [
-    p.id,
-    p.contentHash,
     p.title,
     p.description,
     p.tags.join('\u0000'),
@@ -373,16 +381,24 @@ export class PrimitiveIndex {
         );
 
         const textsByStream: Record<string, string[]> = {};
+        const slotsByStream: Record<string, number[]> = {};
         const streamNames: string[] = [];
         for (const r of recordsToEmbed) {
           const texts = buildEmbeddingTexts(r.primitive, strategy);
           for (const [name, text] of Object.entries(texts)) {
             if (!textsByStream[name]) {
               textsByStream[name] = [];
+              slotsByStream[name] = [];
               streamNames.push(name);
             }
             textsByStream[name].push(text);
           }
+        }
+        // Embed each distinct text once; bundle versions often repeat content.
+        for (const name of streamNames) {
+          const unique = new Map<string, number>();
+          slotsByStream[name] = textsByStream[name].map((text) => unique.get(text) ?? unique.set(text, unique.size).size - 1);
+          textsByStream[name] = [...unique.keys()];
         }
 
         const batchSize = 32;
@@ -402,7 +418,7 @@ export class PrimitiveIndex {
         recordsToEmbed.forEach((r, i) => {
           const embeddings: Record<string, Float32Array> = {};
           for (const name of streamNames) {
-            embeddings[name] = vectorsByStream[name][i];
+            embeddings[name] = vectorsByStream[name][slotsByStream[name][i]];
           }
           r.embeddings = embeddings;
           // Keep the legacy single-vector field populated for older callers.
@@ -414,7 +430,7 @@ export class PrimitiveIndex {
         });
 
         log?.(
-          `computed ${recordsToEmbed.length * streamNames.length} embeddings `
+          `computed ${streamNames.reduce((n, name) => n + textsByStream[name].length, 0)} embeddings `
           + `(reused ${reusedRecords * expectedStreams.length}) (${strategy}) in ${Date.now() - startMs}ms`
         );
       } else {
@@ -466,19 +482,16 @@ export class PrimitiveIndex {
       }
     }
 
-    const reusableByIdAndHash = new Map<string, InternalRecord>();
+    const reusableByContent = new Map<string, InternalRecord>();
     const reuseEmbeddings = this.canReuseEmbeddingsFrom(opts.previousIndex, opts);
     if (opts.previousIndex) {
       for (const prevRecord of opts.previousIndex.records) {
-        reusableByIdAndHash.set(
-          getPrimitiveSearchSignature(prevRecord.primitive),
-          prevRecord
-        );
+        reusableByContent.set(getContentSignature(prevRecord.primitive), prevRecord);
       }
     }
 
     this.records = Array.from(byId.values()).map((primitive) => {
-      const reusable = reusableByIdAndHash.get(getPrimitiveSearchSignature(primitive));
+      const reusable = reusableByContent.get(getContentSignature(primitive));
       if (reusable) {
         return {
           primitive,
