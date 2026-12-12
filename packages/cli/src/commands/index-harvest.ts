@@ -22,6 +22,8 @@ import {
   type HubHarvestPipelineOptions,
   type HubHarvestPipelineResult,
   HubStore,
+  isVectorEncoding,
+  VECTOR_ENCODINGS,
   XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import {
@@ -138,8 +140,25 @@ export class IndexHarvestCommand extends Command {
       Usage: ai-primitives-hub index harvest [options]
 
       Options:
+        --content-state      Content to index: branch (default, tip of each source
+                             branch) or released (latest published release archive
+                             of every collection; github sources only)
+        --include-prereleases
+                             With --content-state released, also consider prereleases
+        --all-versions       With --content-state released, retain every eligible
+                             version rather than only the latest per collection
+        --unresolved-sources With GitHub App source-aware auth: record (default)
+                             records sources the preflight cannot resolve as
+                             failed and harvests the rest; fail stops the
+                             harvest. Env: AI_PRIMITIVES_HUB_UNRESOLVED_SOURCES
         --embed              Embed primitive text using the local ternlight model
         --embed-strategy     Embedding strategy: single (default) or dual
+        --vector-encoding    How embeddings are written: json (default, number
+                             arrays), f32 (lossless base64) or i8 (int8
+                             quantized, about 4x smaller than f32)
+        --reuse-embeddings-from
+                             Earlier index file whose embeddings are reused for
+                             unchanged primitives (same model and encoding rules)
         --github-app-id      GitHub App ID for automatic source-aware setup
         --github-app-key-file
                              PEM path for automatic source-aware setup
@@ -149,6 +168,7 @@ export class IndexHarvestCommand extends Command {
         ai-primitives-hub index harvest --hub-repo OWNER/REPO --embed
         ai-primitives-hub index harvest --hub-repo OWNER/REPO --embed --embed-strategy dual
         ai-primitives-hub index harvest --hub-config-file hub-config.yml
+        ai-primitives-hub index harvest --hub-config-file hub-config.yml --content-state released
         ai-primitives-hub index harvest --no-hub-config --extra-source 'local:/path/to/bundles'
     `
   });
@@ -168,8 +188,14 @@ export class IndexHarvestCommand extends Command {
   public extraSources = Option.Array('--extra-source');
   public force = Option.Boolean('--force');
   public dryRun = Option.Boolean('--dry-run');
+  public contentState = Option.String('--content-state');
+  public includePrereleases = Option.Boolean('--include-prereleases');
+  public allVersions = Option.Boolean('--all-versions');
+  public unresolvedSources = Option.String('--unresolved-sources');
   public embed = Option.Boolean('--embed', false);
   public embedStrategy = Option.String('--embed-strategy');
+  public vectorEncoding = Option.String('--vector-encoding');
+  public reuseEmbeddingsFrom = Option.String('--reuse-embeddings-from');
   public githubAppId = Option.String('--github-app-id');
   public githubAppClientId = Option.String('--github-app-client-id');
   public githubAppKeyFile = Option.String('--github-app-key-file');
@@ -199,6 +225,45 @@ export class IndexHarvestCommand extends Command {
       }));
     }
 
+    if (this.contentState !== undefined && this.contentState !== 'branch' && this.contentState !== 'released') {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: `index harvest: --content-state must be "branch" or "released" (got "${this.contentState}")`
+      }));
+    }
+    if (this.includePrereleases === true && this.contentState !== 'released') {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: 'index harvest: --include-prereleases requires --content-state released'
+      }));
+    }
+    if (this.allVersions === true && this.contentState !== 'released') {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: 'index harvest: --all-versions requires --content-state released'
+      }));
+    }
+
+    if (this.unresolvedSources !== undefined && this.unresolvedSources !== 'record' && this.unresolvedSources !== 'fail') {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: `index harvest: --unresolved-sources must be "record" or "fail" (got "${this.unresolvedSources}")`
+      }));
+    }
+
+    if (this.vectorEncoding !== undefined && !isVectorEncoding(this.vectorEncoding)) {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: `index harvest: --vector-encoding must be one of ${VECTOR_ENCODINGS.join(', ')} (got "${this.vectorEncoding}")`
+      }));
+    }
+    if ((this.vectorEncoding !== undefined || this.reuseEmbeddingsFrom !== undefined) && !this.embed) {
+      return failWith(ctx, fmt, 'index.harvest', new RegistryError({
+        code: 'USAGE.INVALID_FLAG',
+        message: 'index harvest: --vector-encoding and --reuse-embeddings-from require --embed'
+      }));
+    }
+
     const explicitToken = this.tokenEnv === undefined
       ? undefined
       : ctx.env[this.tokenEnv];
@@ -220,6 +285,12 @@ export class IndexHarvestCommand extends Command {
       extraSources: this.extraSources,
       force: this.force,
       dryRun: this.dryRun,
+      contentState: this.contentState,
+      includePrereleases: this.includePrereleases,
+      allVersions: this.allVersions,
+      unresolvedSources: this.unresolvedSources,
+      vectorEncoding: this.vectorEncoding,
+      reuseEmbeddingsFrom: this.reuseEmbeddingsFrom === undefined ? undefined : path.resolve(this.reuseEmbeddingsFrom),
       onEvent: this.verbose === true
         ? (ev): void => {
           ctx.stderr.write(`[${ev.kind}] ${JSON.stringify(ev)}\n`);
@@ -253,9 +324,19 @@ export class IndexHarvestCommand extends Command {
       return failWith(ctx, fmt, 'index.harvest', buildHarvestError(cause));
     }
 
+    const failed = result.totals.error > 0;
+    const incompleteRelease = failed && pipelineOpts.contentState === 'released';
     formatOutput({
-      ctx, command: 'index.harvest', output: fmt, status: 'ok',
+      ctx, command: 'index.harvest', output: fmt, status: failed ? 'error' : 'ok',
       data: result,
+      errors: failed
+        ? [{
+          code: 'INDEX.HARVEST_INCOMPLETE',
+          message: incompleteRelease
+            ? 'The released harvest is incomplete; the index was not written. See source coverage for details.'
+            : 'One or more sources failed to harvest. See source coverage for details.'
+        }]
+        : undefined,
       textRenderer: (r) =>
         `done=${String(r.totals.done)} `
         + `error=${String(r.totals.error)} `
@@ -265,6 +346,6 @@ export class IndexHarvestCommand extends Command {
         + `totalMs=${String(r.totals.totalMs)}\n`
     });
 
-    return result.totals.error > 0 ? 1 : 0;
+    return failed ? 1 : 0;
   }
 }

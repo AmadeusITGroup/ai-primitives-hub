@@ -295,13 +295,20 @@ jobs:
         shell: bash
         working-directory: ${{ env.EXTENSION_DIR }}
         run: |
-          # Extract and validate package contents
-          unzip -l ${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix
+          node - "${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix" <<'NODE'
+          const AdmZip = require('adm-zip');
 
-          # Verify package.json integrity
-          if command -v jq &> /dev/null; then
-            unzip -p ${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix extension/package.json | jq '.'
-          fi
+          const archive = new AdmZip(process.argv[2]);
+          const entries = archive.getEntries();
+          const manifestEntry = archive.getEntry('extension/package.json');
+          if (!manifestEntry) {
+            throw new Error('VSIX is missing extension/package.json');
+          }
+
+          const manifest = JSON.parse(manifestEntry.getData().toString('utf8'));
+          console.log(entries.map(({ entryName }) => entryName).join('\n'));
+          console.log(JSON.stringify(manifest, null, 2));
+          NODE
 
       - name: Upload extension artifacts
         if: ${{ matrix.node-version == env.NODE_VERSION }}

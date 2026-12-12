@@ -20,6 +20,8 @@ export interface PrimitiveIndexKey {
 export interface PrimitiveIndexStore {
   /** Resolve a namespaced persisted index path. */
   getIndexPath(key: PrimitiveIndexKey): string;
+  /** Resolve a pinned Hub publication independently of the current local snapshot. */
+  findPinnedIndexPath?(hubId: string, searchProfileId: string): Promise<string | undefined>;
   /**
    * Find a usable index for a hub and profile when the requested snapshot is
    * unavailable. When source IDs are supplied, compatible snapshots are

@@ -35,6 +35,7 @@
   let searchModeActive = false;
   let indexedBundleKeys = null;
   let indexedSearchQuery = null;
+  let releaseVersions = new Map();
   // True from the moment a query is typed until its semantic results arrive.
   // While pending we show a "Searching…" state instead of flashing literal
   // keyword matches, so the final view is always the index's hybrid ranking.
@@ -66,6 +67,7 @@
         semanticSearchPending = false;
         indexedBundleKeys = message.bundleKeys;
         indexedSearchQuery = message.bundleKeys === null ? null : currentQuery;
+        releaseVersions = new Map(message.releaseVersions || []);
         updateMarketplaceSummary();
         renderBundles();
       }
@@ -601,6 +603,7 @@
     updateSearchClearButton();
     indexedBundleKeys = null;
     indexedSearchQuery = null;
+    releaseVersions.clear();
     clearTimeout(searchRequestTimer);
 
     // Entering a search (empty → typing) switches ordering to relevance so the
@@ -1286,6 +1289,12 @@
     }
 
     // Default: install
+    const indexedVersion = releaseVersions.get(bundle.sourceId + String.fromCharCode(0) + bundle.id);
+    if (indexedVersion) {
+      return '<button class="btn btn-primary" data-action="installBundle" data-bundle-id="' + bundleId
+        + '" data-source-id="' + escapeHtml(bundle.sourceId) + '" data-version="' + escapeHtml(indexedVersion)
+        + '">Install v' + escapeHtml(indexedVersion) + '</button>';
+    }
     if (bundle.availableVersions && bundle.availableVersions.length > 1) {
       return '<div class="version-selector-group">'
         + '<button class="btn btn-primary" data-action="installBundle" data-bundle-id="' + bundleId + '">Install</button>'
@@ -1317,8 +1326,9 @@
       + '</div>';
   };
 
-  const installBundle = (bundleId) => {
-    vscode.postMessage({ type: 'install', bundleId: bundleId });
+  const installBundle = (bundleId, version, sourceId) => {
+    vscode.postMessage({ type: 'install', bundleId: bundleId,
+      ...(version ? { version, sourceId, query: indexedSearchQuery } : {}) });
   };
 
   const updateBundle = (bundleId) => {
@@ -1415,7 +1425,7 @@
         case 'installBundle': {
           if (bundleId) {
             e.stopPropagation();
-            installBundle(bundleId);
+            installBundle(bundleId, version, actionElement.dataset.sourceId);
           }
           break;
         }

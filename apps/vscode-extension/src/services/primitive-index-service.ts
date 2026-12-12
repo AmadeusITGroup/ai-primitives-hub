@@ -369,6 +369,16 @@ export class PrimitiveIndexService {
     const indexKey = this.searchIndexKeyProvider
       ? await this.searchIndexKeyProvider()
       : (this.indexKeyProvider ? await this.indexKeyProvider() : this.indexKey);
+    const pinnedIndexPath = this.indexStore?.findPinnedIndexPath && indexKey
+      ? await this.indexStore.findPinnedIndexPath(indexKey.hubId, this.profile)
+      : undefined;
+    if (pinnedIndexPath) {
+      return searchIndex({
+        indexPath: pinnedIndexPath,
+        query: installedBundleKeys ? { ...query, installedBundleKeys } : query,
+        profile: this.profile
+      });
+    }
     const currentIndexPath = this.indexStore && indexKey
       ? this.indexStore.getIndexPath(indexKey)
       : this.indexPath;

@@ -27,6 +27,8 @@ import {
 export interface HarvestOptions {
   /** Hard cap to bound runaway providers (default 500). */
   maxFilesPerBundle?: number;
+  /** Fail instead of returning a partial bundle when files are missing or exceed the cap. */
+  requireComplete?: boolean;
   /**
    * If the provider cannot enumerate files, we derive the candidate file
    * list from `manifest.items[].path`. Enabled by default.
@@ -55,6 +57,9 @@ export async function harvest(
       out.push(...produced);
       opts.onBundle?.(ref, produced.length);
     } catch (err) {
+      if (opts.requireComplete) {
+        throw err;
+      }
       opts.onError?.(ref, err);
     }
   }
@@ -117,9 +122,11 @@ async function harvestManifestItems(
   const produced: Primitive[] = [];
   const paths = (manifest.items ?? [])
     .map((i: unknown) => (i && typeof i === 'object' && 'path' in i && typeof i.path === 'string' ? i.path : ''))
-    .filter(Boolean)
-    .slice(0, maxFiles);
-  const dedupedPaths = paths.filter((p: string) => {
+    .filter(Boolean);
+  if (opts.requireComplete && paths.length > maxFiles) {
+    throw new Error(`Bundle ${ref.bundleId}@${ref.bundleVersion} exceeds the file limit of ${String(maxFiles)}`);
+  }
+  const dedupedPaths = paths.slice(0, maxFiles).filter((p: string) => {
     if (seenPaths.has(p)) {
       return false;
     }
@@ -137,6 +144,10 @@ async function harvestManifestItems(
   for (const [i, r] of settled.entries()) {
     const relPath = dedupedPaths[i];
     if (r.status === 'rejected') {
+      if (opts.requireComplete) {
+        const detail = r.reason instanceof Error ? r.reason.message : String(r.reason);
+        throw new Error(`Cannot read ${relPath} in ${ref.bundleId}@${ref.bundleVersion}: ${detail}`);
+      }
       opts.onError?.(ref, r.reason);
       continue;
     }

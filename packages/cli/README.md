@@ -15,6 +15,30 @@ The package requires Node.js 24 or newer. See the
 [current architecture overview](../../docs/contributor-guide/architecture.md)
 for its relationship with the extension and shared packages.
 
+## Experimental published indexes
+
+`index pull --from github:OWNER/REPOSITORY` manually installs a published
+index into the active Hub's cache. It also accepts a local directory or HTTPS
+base URL; use `--token-env NAME` for the download credential and
+`--verify-attestation OWNER/REPOSITORY` to require GitHub provenance. For HTTPS
+and local sources, attestation uses the configured GitHub credentials separately.
+Run the command again to check for a newer publication.
+
+The index is pinned by default, so it takes precedence over locally harvested
+indexes. Local sources are not merged into it. Use `index pull --unpin` to
+prefer local harvests instead. Automatic provider-aware refresh, Artifactory
+publication and local-source overlays are not yet implemented. Released-state
+harvesting selects the latest release of each collection by default. To retain
+all eligible versions, use `index harvest --content-state released --all-versions`;
+add `--include-prereleases` to include prereleases. All-version indexes use
+version-qualified primitive IDs and cannot be substituted for an existing
+latest-only index without considering saved primitive references. Released
+harvesting reports a source as failed if a candidate release or referenced
+file cannot be inspected, or if a bundle exceeds the 500-file harvest limit.
+A failed released harvest leaves the previous output intact. When a search
+hit carries GitHub release provenance, `index search --install` uses that
+source's exact asset and verifies its checksum before writing files.
+
 ## Development
 
 ```bash

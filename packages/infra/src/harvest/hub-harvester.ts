@@ -35,6 +35,7 @@ import {
 } from 'node:fs/promises';
 import * as path from 'node:path';
 import type {
+  BundleReleaseProvenance,
   GitHubApi,
   GitHubSourceAuthCategory,
   HttpClient,
@@ -60,7 +61,11 @@ import type {
   IndexStats,
   Primitive,
 } from '../search/types';
+import type {
+  VectorEncoding,
+} from '../search/vector-codec';
 import {
+  loadIndex,
   saveIndex,
   tryLoadIndex,
 } from '../stores/json-index-store';
@@ -73,6 +78,9 @@ import {
 import {
   GitHubSingleBundleProvider,
 } from './bundle-providers/github-bundle-provider';
+import {
+  GitHubReleaseBundleProvider,
+} from './bundle-providers/github-release-bundle-provider';
 import {
   AwesomeCopilotPluginBundleProvider,
 } from './bundle-providers/plugin-bundle-provider';
@@ -227,6 +235,20 @@ export interface HubHarvestPipelineOptions {
   force?: boolean;
   /** Walk sources but don't write the index. */
   dryRun?: boolean;
+  /** Which content state to index. Default `branch`. See {@link HarvestContentState}. */
+  contentState?: HarvestContentState;
+  /** In `released` mode, consider prereleases when selecting versions. */
+  includePrereleases?: boolean;
+  /** In `released` mode, include all eligible versions instead of just the latest. */
+  allVersions?: boolean;
+  /**
+   * Source-aware mode only: what to do with sources the GitHub source
+   * preflight cannot resolve (for example, private repositories the App cannot
+   * read). `record` (default) records them as failed sources and harvests the
+   * rest; `fail` stops the whole harvest. A generic rate limit always stops it.
+   * Falls back to `AI_PRIMITIVES_HUB_UNRESOLVED_SOURCES`.
+   */
+  unresolvedSources?: UnresolvedSourcePolicy;
   /** Observer for harvester progress events. */
   onEvent?: (ev: HubHarvestEvent) => void;
   /** Observer for diagnostic messages (one per source-config decision). */
@@ -238,6 +260,13 @@ export interface HubHarvestPipelineOptions {
   embeddings?: EmbeddingProvider;
   /** Embedding strategy when `embeddings` is supplied. Default: `single`. */
   embeddingStrategy?: 'single' | 'dual';
+  /** Persisted vector encoding of the written index. Default: `json`. */
+  vectorEncoding?: VectorEncoding;
+  /**
+   * Index file whose embeddings are reused for unchanged primitives (for
+   * example a Hub-published index), instead of the previous local index.
+   */
+  reuseEmbeddingsFrom?: string;
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
   /** Stable hub identity used by the shared namespaced index store. */
@@ -286,6 +315,7 @@ export interface HubHarvestPipelineResult {
   sourcePreflight?: GitHubSourcePreflightReport;
   /** Per-source outcomes used by lifecycle adapters to expose index coverage. */
   sourceCoverage: HarvestSourceCoverage[];
+  contentState: HarvestContentState;
 }
 
 function resolveHubRepo(
@@ -385,6 +415,7 @@ export const harvestHub = async (
   env: NodeJS.ProcessEnv = process.env
 ): Promise<HubHarvestPipelineResult> => {
   validateHarvestOptions(opts);
+  const unresolvedSources = resolveUnresolvedSourcePolicy(opts, env);
   const appBootstrapRequested = opts.githubAppId !== undefined
     || opts.githubAppClientId !== undefined
     || opts.githubAppKeyFile !== undefined
@@ -398,11 +429,12 @@ export const harvestHub = async (
       clientId: opts.githubAppClientId ?? env[GITHUB_APP_CLIENT_ID],
       keyFile: opts.githubAppKeyFile ?? env[GITHUB_APP_AUTH_KEY_FILE] ?? '',
       installationId: opts.githubAppInstallationId ?? env[GITHUB_APP_INSTALLATION_ID],
-      setupTimeoutMs: opts.githubAppSetupTimeoutMs
+      setupTimeoutMs: opts.githubAppSetupTimeoutMs,
+      allowPartialAppSetup: unresolvedSources === 'record'
     })
     : undefined;
   try {
-    return await harvestHubWithAuth(opts, env, appSession);
+    return await harvestHubWithAuth({ ...opts, unresolvedSources }, env, appSession);
   } finally {
     await appSession?.cleanup();
   }
@@ -483,16 +515,22 @@ async function harvestHubWithAuth(
   let sourceClientFactory: ((source: HubSourceSpec) => GitHubApi) | undefined;
   if (sourceAwareAuthentication) {
     const preflight = await sourceAuth!.preflight(sources, {
+      contentState: opts.contentState ?? 'branch',
       onLog: (message) => opts.onLog?.(`[github preflight] ${message}`)
     });
     sourcePreflight = preflight;
-    if (!preflight.valid) {
+    const rateLimited = preflight.results.some((sourceResult) => sourceResult.errorCode === 'GH_PUBLIC_GENERIC_RATE_LIMIT_UNSAFE');
+    if (!preflight.valid && (opts.unresolvedSources === 'fail' || rateLimited)) {
       throw new GitHubSourcePreflightError(preflight);
     }
     const decisions = new Map(preflight.results.map((sourceResult) => [sourceResult.sourceId, sourceResult]));
     sourceClientFactory = (source) => {
       const decision = decisions.get(source.id);
-      if (decision === undefined || decision.target === undefined || decision.category === 'unresolved') {
+      if (decision?.category === 'unresolved') {
+        // Recorded as a failed source by the harvester (`unresolvedSources: record`).
+        throw new Error(`GitHub source preflight could not resolve this source (${decision.errorCode ?? 'unknown'}).`);
+      }
+      if (decision === undefined || decision.target === undefined) {
         throw new Error(`GitHub source ${source.id} has no usable preflight decision.`);
       }
       return sourceAuth!.clientFor(decision.target, decision.category);
@@ -530,7 +568,13 @@ async function harvestHubWithAuth(
   logHarvestStart(opts, hubRepo, hubBranch, resolvedToken, tokenSource, sources.length, concurrency);
   const searchProfileId = opts.searchProfileId ?? 'bm25-v1';
   let previousIndex: PrimitiveIndex | undefined;
-  if (opts.force !== true) {
+  if (opts.reuseEmbeddingsFrom !== undefined) {
+    try {
+      previousIndex = loadIndex(opts.reuseEmbeddingsFrom);
+    } catch (cause) {
+      opts.onLog?.(`cannot reuse embeddings from ${opts.reuseEmbeddingsFrom}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  } else if (opts.force !== true) {
     const existingCandidate = opts.outFile
       ?? (opts.indexStore?.findLatestIndexPath
         ? await opts.indexStore.findLatestIndexPath(hubId, searchProfileId, sources.map((s) => s.id))
@@ -559,8 +603,10 @@ async function harvestHubWithAuth(
     searchProfileId
   };
   const resolvedOutFile = opts.outFile ?? opts.indexStore?.getIndexPath(indexKey) ?? outFile;
-  if (opts.dryRun !== true) {
+  if (opts.dryRun !== true && !(opts.contentState === 'released' && result.error > 0)) {
     await writeIndexWithIntegrity(result.index, resolvedOutFile, env);
+  } else if (opts.dryRun !== true) {
+    opts.onLog?.(`not writing ${resolvedOutFile}: the released harvest is incomplete`);
   }
 
   const stats = result.index.stats();
@@ -588,6 +634,9 @@ function isAuthenticationFailure(error: unknown): boolean {
 }
 
 function validateHarvestOptions(opts: HubHarvestPipelineOptions): void {
+  if (opts.allVersions && opts.contentState !== 'released') {
+    throw new Error('allVersions requires contentState "released"');
+  }
   const noHubConfig = opts.noHubConfig === true;
   const hubConfigFile = opts.hubConfigFile;
   if (!noHubConfig && hubConfigFile === undefined && (opts.hubRepo === undefined || opts.hubRepo.length === 0)) {
@@ -700,10 +749,14 @@ async function runHarvester(
     onLog: opts.onLog,
     embeddings: opts.embeddings,
     embeddingStrategy: opts.embeddingStrategy,
+    vectorEncoding: opts.vectorEncoding,
     searchProfileId: opts.searchProfileId,
     hubId,
     sourcePreflightRevisions,
-    previousIndex
+    previousIndex,
+    contentState: opts.contentState,
+    includePrereleases: opts.includePrereleases,
+    allVersions: opts.allVersions
   });
   const result = await harvester.run();
   await etagStore.save();
@@ -743,7 +796,8 @@ function buildHarvestResult(params: BuildHarvestResultParams): HubHarvestPipelin
     sourceRevision: params.sourceRevision,
     hubId: params.hubId,
     ...(params.sourcePreflight === undefined ? {} : { sourcePreflight: params.sourcePreflight }),
-    sourceCoverage: params.result.sourceCoverage
+    sourceCoverage: params.result.sourceCoverage,
+    contentState: params.result.contentState
   };
 }
 
@@ -788,12 +842,43 @@ export interface HubHarvesterOptions {
   embeddings?: EmbeddingProvider;
   /** Embedding strategy when `embeddings` is supplied. Default: `single`. */
   embeddingStrategy?: 'single' | 'dual';
+  /** Persisted vector encoding of the built index. */
+  vectorEncoding?: VectorEncoding;
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
   /** Stable hub identity stored in index metadata. */
   hubId?: string;
   /** Optional prior index instance used to reuse embeddings on warm runs. */
   previousIndex?: PrimitiveIndex;
+  /** Which content state to index. Default `branch`. */
+  contentState?: HarvestContentState;
+  /** In `released` mode, consider prereleases when selecting versions. */
+  includePrereleases?: boolean;
+  /** In `released` mode, include all eligible versions instead of just the latest. */
+  allVersions?: boolean;
+}
+
+/**
+ * Content state a harvest indexes:
+ *   - `branch`: the tip of each source's branch (development state);
+ *   - `released`: the latest published release archive of every collection
+ *     of `github` sources. Sources without a released state are reported
+ *     `unsupported` and contribute no primitives.
+ */
+export type HarvestContentState = 'branch' | 'released';
+
+/** Handling of sources the source-aware preflight cannot resolve. */
+export type UnresolvedSourcePolicy = 'record' | 'fail';
+
+/** Environment fallback for {@link HubHarvestPipelineOptions.unresolvedSources}. */
+export const UNRESOLVED_SOURCES_ENV = 'AI_PRIMITIVES_HUB_UNRESOLVED_SOURCES';
+
+function resolveUnresolvedSourcePolicy(opts: HubHarvestPipelineOptions, env: NodeJS.ProcessEnv): UnresolvedSourcePolicy {
+  const value = opts.unresolvedSources ?? env[UNRESOLVED_SOURCES_ENV]?.trim().toLowerCase() ?? 'record';
+  if (value !== 'record' && value !== 'fail') {
+    throw new Error(`Invalid ${UNRESOLVED_SOURCES_ENV}: expected "record" or "fail".`);
+  }
+  return value;
 }
 
 /** Outcome of one configured source in a harvest lifecycle operation. */
@@ -804,6 +889,19 @@ export interface HarvestSourceCoverage {
   revision?: string;
   message?: string;
   authenticationCategory?: GitHubSourceAuthCategory;
+  /**
+   * Released mode only: every bundle resolved for the source, including
+   * bundles that contribute no primitives (the index cannot show those).
+   */
+  bundles?: HarvestedBundle[];
+}
+
+/** One bundle resolved by a released-state harvest. */
+export interface HarvestedBundle {
+  bundleId: string;
+  bundleVersion: string;
+  primitives: number;
+  provenance?: BundleReleaseProvenance;
 }
 
 export interface HubHarvestResult extends ProgressSummary {
@@ -818,10 +916,13 @@ export interface HubHarvestResult extends ProgressSummary {
   sourceRevision: string;
   /** One deterministic record for every configured source. */
   sourceCoverage: HarvestSourceCoverage[];
+  contentState: HarvestContentState;
 }
 
 /* eslint-disable @typescript-eslint/member-ordering -- public API kept at top. */
 export class HubHarvester {
+  private releasedBundles = new Map<string, HarvestedBundle[]>();
+
   public constructor(private readonly opts: HubHarvesterOptions) {}
 
   private clientFor(source: HubSourceSpec): GitHubApi {
@@ -832,6 +933,9 @@ export class HubHarvester {
     const startedAt = Date.now();
     const log = await HarvestProgressLog.open(this.opts.progressFile);
     const snapshot = await loadSnapshot(this.snapshotFile());
+    this.releasedBundles = this.contentState() === 'released'
+      ? await loadReleasedBundles(this.releasedBundlesFile())
+      : new Map<string, HarvestedBundle[]>();
     const primitives: Primitive[] = [];
     const sourceRevisions = new Map<string, SourceRevisionEntry>();
     const sourceCoverage = new Map<string, HarvestSourceCoverage>();
@@ -870,9 +974,24 @@ export class HubHarvester {
     const activeSourceIds = new Set(this.opts.sources.map((source) => source.id));
     const fresh = new Map<string, Primitive[]>();
     for (const sourceId of activeSourceIds) {
-      fresh.set(sourceId, currentBySource.get(sourceId) ?? snapshot.get(sourceId) ?? []);
+      // Released indexes only hold content verified in this run or skipped
+      // at an identical release revision; never resurrect a failed or
+      // unsupported source from an earlier run.
+      const carryOver = this.contentState() === 'released' && sourceCoverage.get(sourceId)?.state !== 'skipped'
+        ? undefined
+        : snapshot.get(sourceId);
+      fresh.set(sourceId, currentBySource.get(sourceId) ?? carryOver ?? []);
     }
     await saveSnapshot(this.snapshotFile(), fresh);
+    if (this.contentState() === 'released') {
+      const kept = new Map<string, HarvestedBundle[]>();
+      for (const coverage of sourceCoverage.values()) {
+        if (coverage.bundles !== undefined) {
+          kept.set(coverage.sourceId, coverage.bundles);
+        }
+      }
+      await saveReleasedBundles(this.releasedBundlesFile(), kept);
+    }
 
     const indexPrimitives = [...fresh.values()].flat();
     const sourceRevision = createSourceRevision([...sourceRevisions.values()]);
@@ -888,6 +1007,7 @@ export class HubHarvester {
       previousIndex: this.opts.force ? undefined : this.opts.previousIndex,
       embeddings: this.opts.embeddings,
       embeddingStrategy: this.opts.embeddingStrategy,
+      vectorEncoding: this.opts.vectorEncoding,
       searchProfileId: this.opts.searchProfileId,
       onLog: this.opts.onLog
     });
@@ -901,12 +1021,24 @@ export class HubHarvester {
         sourceId: source.id,
         state: 'failed',
         message: 'Source did not produce a harvest outcome.'
-      })
+      }),
+      contentState: this.contentState()
     };
   }
 
+  private contentState(): HarvestContentState {
+    return this.opts.contentState ?? 'branch';
+  }
+
+  private releasedBundlesFile(): string {
+    return path.join(path.dirname(this.opts.progressFile), this.opts.allVersions ? 'released-bundles.all.json' : 'released-bundles.json');
+  }
+
   private snapshotFile(): string {
-    return path.join(path.dirname(this.opts.progressFile), 'primitives-snapshot.json');
+    const name = this.contentState() === 'released'
+      ? (this.opts.allVersions ? 'primitives-snapshot.released-all.json' : 'primitives-snapshot.released.json')
+      : 'primitives-snapshot.json';
+    return path.join(path.dirname(this.opts.progressFile), name);
   }
 
   private async processSource(
@@ -921,33 +1053,62 @@ export class HubHarvester {
     this.opts.onLog?.(`processing source ${spec.id}...`);
     this.opts.onEvent?.({ kind: 'source-start', sourceId: spec.id });
     let commitSha: string | undefined;
+    if (this.contentState() === 'released' && spec.type !== 'github') {
+      sourceCoverage.set(spec.id, {
+        sourceId: spec.id,
+        state: 'unsupported',
+        primitives: 0,
+        message: `${spec.type} sources have no released state to index`,
+        ...this.authenticationCoverage(spec.id)
+      });
+      this.opts.onLog?.(`source ${spec.id} unsupported in released mode`);
+      return;
+    }
     try {
       const client = this.clientFor(spec);
-      commitSha = await this.resolveCommitShaForSource(spec, client);
+      const releaseProvider = this.contentState() === 'released'
+        ? new GitHubReleaseBundleProvider({
+          spec, client, includePrereleases: this.opts.includePrereleases, allVersions: this.opts.allVersions
+        })
+        : undefined;
+      commitSha = releaseProvider === undefined
+        ? await this.resolveCommitShaForSource(spec, client)
+        : `${await releaseProvider.getRevision()}:complete-v1`;
       sourceRevisions.set(spec.id, {
         sourceId: spec.id,
         url: spec.url,
         branch: spec.branch,
         revision: commitSha
       });
-      const skipReason = await this.checkSkipConditions(spec, bundleId, commitSha, log, snapshot, out);
+      // Released source metadata and primitives must both survive to allow a skip.
+      const forceSource = releaseProvider !== undefined
+        && (!this.releasedBundles.has(spec.id) || !snapshot.has(spec.id));
+      const skipReason = await this.checkSkipConditions(spec, bundleId, commitSha, log, snapshot, out, forceSource, releaseProvider !== undefined);
       if (skipReason !== undefined) {
         sourceCoverage.set(spec.id, {
           sourceId: spec.id,
           state: 'skipped',
           revision: commitSha,
           message: skipReason,
+          ...(releaseProvider === undefined ? {} : { bundles: this.releasedBundles.get(spec.id) }),
           ...this.authenticationCoverage(spec.id)
         });
         this.opts.onLog?.(`source ${spec.id} skipped`);
         return;
       }
-      const primsTotal = await this.harvestSource(spec, bundleId, commitSha, log, out, client);
+      const released = releaseProvider === undefined
+        ? undefined
+        : await this.harvestReleasedSource(releaseProvider, spec, bundleId, commitSha, log, out);
+      const primsTotal = released === undefined
+        ? await this.harvestSource(spec, bundleId, commitSha, log, out, client)
+        : released.reduce((n, b) => n + b.primitives, 0);
       sourceCoverage.set(spec.id, {
         sourceId: spec.id,
         state: 'indexed',
         primitives: primsTotal,
         revision: commitSha,
+        ...(released?.length === 0 ? { message: 'no published release with one deployment manifest and one ZIP asset' } : {}),
+        ...(released === undefined ? {} : { bundles: released }),
         ...this.authenticationCoverage(spec.id)
       });
       this.opts.onLog?.(`source ${spec.id} done: ${String(primsTotal)} primitive${primsTotal === 1 ? '' : 's'}`);
@@ -1004,9 +1165,11 @@ export class HubHarvester {
     commitSha: string,
     log: HarvestProgressLog,
     snapshot: Map<string, Primitive[]>,
-    out: Primitive[]
+    out: Primitive[],
+    forceSource = false,
+    acceptCompletedSkip = false
   ): Promise<string | undefined> {
-    if (!this.opts.force && !log.shouldResume(spec.id, bundleId, commitSha)) {
+    if (!this.opts.force && !forceSource && !log.shouldResume(spec.id, bundleId, commitSha, acceptCompletedSkip)) {
       await log.recordSkip({
         sourceId: spec.id, bundleId, commitSha,
         reason: 'already-harvested'
@@ -1047,6 +1210,39 @@ export class HubHarvester {
       return this.harvestAwesomeCopilotSource(spec, bundleId, commitSha, log, out, startedRepo, client);
     }
     return this.harvestGitHubSource(spec, bundleId, commitSha, log, out, startedRepo, client);
+  }
+
+  private async harvestReleasedSource(
+    provider: GitHubReleaseBundleProvider,
+    spec: HubSourceSpec,
+    bundleId: string,
+    revision: string,
+    log: HarvestProgressLog,
+    out: Primitive[]
+  ): Promise<HarvestedBundle[]> {
+    const startedRepo = Date.now();
+    const { ignored } = await provider.getSelection();
+    for (const entry of ignored.filter((e) => e.reason !== 'superseded')) {
+      this.opts.onLog?.(`source ${spec.id}: ignoring release ${entry.tag}: ${entry.reason}`);
+    }
+    const produced: Primitive[] = [];
+    const bundles: HarvestedBundle[] = [];
+    for await (const ref of provider.listBundles()) {
+      const start = produced.length;
+      const count = await this.harvestBatches(provider, [ref], spec.id, revision, log, produced, 1, true);
+      if (this.opts.allVersions) {
+        for (let i = start; i < produced.length; i += 1) {
+          produced[i].id = `${produced[i].id}@${encodeURIComponent(ref.bundleVersion)}`;
+        }
+      }
+      bundles.push({ bundleId: ref.bundleId, bundleVersion: ref.bundleVersion, primitives: count, provenance: ref.provenance });
+    }
+    out.push(...produced);
+    await log.recordDone({
+      sourceId: spec.id, bundleId, commitSha: revision,
+      primitives: 0, ms: Date.now() - startedRepo
+    });
+    return bundles;
   }
 
   private async harvestPluginSource(
@@ -1133,7 +1329,8 @@ export class HubHarvester {
     commitSha: string,
     log: HarvestProgressLog,
     out: Primitive[],
-    concurrency: number
+    concurrency: number,
+    requireComplete = false
   ): Promise<number> {
     let primsTotal = 0;
     const harvestOne = async (ref: Parameters<typeof harvestBundle>[1]): Promise<number> => {
@@ -1141,7 +1338,7 @@ export class HubHarvester {
       await log.recordStart({
         sourceId, bundleId: ref.bundleId, commitSha
       });
-      const prims = await harvestBundle(provider, ref);
+      const prims = await harvestBundle(provider, ref, { requireComplete });
       const ms = Date.now() - perStart;
       out.push(...prims);
       await log.recordDone({
@@ -1178,6 +1375,25 @@ async function loadSnapshot(file: string): Promise<Map<string, Primitive[]>> {
     // index on one run, which the next run will repopulate.
     return new Map();
   }
+}
+
+async function loadReleasedBundles(file: string): Promise<Map<string, HarvestedBundle[]>> {
+  try {
+    const raw = await (await import('node:fs/promises')).readFile(file, 'utf8');
+    const obj = JSON.parse(raw) as { bundlesBySource?: Record<string, HarvestedBundle[]> };
+    return new Map(Object.entries(obj.bundlesBySource ?? {}));
+  } catch {
+    // Missing or corrupt: skipped sources then report no bundle list until re-harvested.
+    return new Map();
+  }
+}
+
+async function saveReleasedBundles(file: string, bundles: Map<string, HarvestedBundle[]>): Promise<void> {
+  const fsPromises = await import('node:fs/promises');
+  await fsPromises.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await fsPromises.writeFile(tmp, JSON.stringify({ bundlesBySource: Object.fromEntries(bundles) }), 'utf8');
+  await fsPromises.rename(tmp, file);
 }
 
 async function saveSnapshot(file: string, snapshot: Map<string, Primitive[]>): Promise<void> {

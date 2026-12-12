@@ -46,6 +46,7 @@ Marketplace and registry for Copilot prompt bundles in VS Code.
   - [Security Scanner](contributor-guide/architecture/security-scanner.md)
   - [Architecture decisions](contributor-guide/architecture/adr/adr-index.md)
     - [ADR-0009: Primitive Install Categories](contributor-guide/architecture/adr/0009-primitive-install-categories.md)
+    - [ADR-0013: Published Hub Index Generations](contributor-guide/architecture/adr/0013-published-hub-index-generations.md)
 - **[Core Flows](contributor-guide/core-flows.md)** — Key system flows
 - **[Testing](contributor-guide/testing.md)** — Testing strategy
 - **[Testing SSH Remote](contributor-guide/testing/ssh-remote.md)** — SSH testing

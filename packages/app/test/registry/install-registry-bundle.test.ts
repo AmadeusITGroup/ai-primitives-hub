@@ -8,8 +8,12 @@
  * cases now that the orchestration is a standalone, port-driven
  * function.
  */
+import {
+  createHash,
+} from 'node:crypto';
 import type {
   Bundle,
+  BundleRef,
   InstalledBundle,
   RegistrySource,
 } from '@ai-primitives-hub/core';
@@ -107,6 +111,48 @@ function makePorts(overrides: Partial<InstallRegistryBundlePorts> = {}): Install
 }
 
 describe('installRegistryBundle', () => {
+  it.each(['repository', 'user'] as const)('installs only the indexed release bytes in %s scope', async (scope) => {
+    const archive = Buffer.from('historical archive');
+    let download = archive;
+    const source = makeSource({ hubSourceId: 'published-source' });
+    const latest = makeBundle({ id: 'owner-repo-pack-2.0.0', version: '2.0.0' });
+    const ref: BundleRef = {
+      bundleId: 'owner-repo-pack', bundleVersion: '1.0.0', sourceId: 'published-source', sourceType: 'github', installed: false,
+      provenance: {
+        kind: 'github-release', repository: 'owner/repo', collectionId: 'pack', tag: 'legacy-tag',
+        releaseId: 7, publishedAt: '', prerelease: false, manifestAssetId: 9,
+        archive: { assetId: 8, name: 'pack.bundle.zip', size: archive.length, sha256: createHash('sha256').update(archive).digest('hex') }
+      }
+    };
+    const writes: Buffer[] = [];
+    const ports = makePorts({
+      listSources: async () => [source],
+      getCachedSourceBundles: async () => [latest],
+      getBundleDetails: async () => latest,
+      getAdapter: () => makeAdapter({
+        source,
+        downloadBundle: async (bundle) => {
+          expect(bundle.downloadUrl).toBe('https://api.github.com/repos/owner/repo/releases/assets/8');
+          return download;
+        }
+      }),
+      installFromBuffer: async (bundle, bytes, installOptions) => {
+        writes.push(bytes);
+        return makeInstalled({ version: bundle.version, scope: installOptions.scope });
+      }
+    });
+    const options = { scope, indexedRelease: ref };
+    const installed = await installRegistryBundle(latest.id, options, ports);
+    expect(installed).toMatchObject({ version: '1.0.0', scope });
+    expect(writes).toEqual([archive]);
+
+    download = Buffer.from('different archive');
+    await expect(installRegistryBundle(latest.id, options, ports)).rejects.toMatchObject({
+      code: 'BUNDLE.ARCHIVE_INTEGRITY_MISMATCH'
+    });
+    expect(writes).toEqual([archive]);
+  });
+
   it('resolves, downloads, installs, and records a new bundle end to end', async () => {
     const bundle = makeBundle();
     const installed = makeInstalled();

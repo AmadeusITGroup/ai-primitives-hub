@@ -5,6 +5,7 @@ import {
 } from 'vitest';
 import {
   harvest,
+  harvestBundle,
 } from '../../src/harvest/harvester';
 import {
   createFixtureBundles,
@@ -40,5 +41,15 @@ describe('harvester', () => {
     const idsA = a.map((p) => p.id).toSorted();
     const idsB = b.map((p) => p.id).toSorted();
     expect(idsA).toStrictEqual(idsB);
+  });
+
+  it('rejects a truncated bundle when completeness is required', async () => {
+    const bundles = createFixtureBundles();
+    const provider = new FakeBundleProvider(bundles);
+
+    await expect(harvestBundle(provider, bundles[0], { maxFilesPerBundle: 1, requireComplete: true }))
+      .rejects.toThrow(/file limit/i);
+    await expect(harvest(provider, { maxFilesPerBundle: 1, requireComplete: true }))
+      .rejects.toThrow(/file limit/i);
   });
 });
