@@ -129,6 +129,11 @@ export interface Primitive {
   bodyPreview: string;
   /** Optional longer extractive summary of the primitive's body (~80 words). */
   bodySummary?: string;
+  /**
+   * Whole body as plain text, set by harvest for keyword ranking that indexes
+   * the body. An index keeps only its terms, not this text.
+   */
+  bodyText?: string;
   /** Content hash, for change detection between harvests. */
   contentHash: string;
   rating?: number;
