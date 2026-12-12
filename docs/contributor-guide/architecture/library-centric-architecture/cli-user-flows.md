@@ -624,9 +624,9 @@ flowchart LR
 ### Index Commands
 | Command | Purpose | Key Options |
 |---------|---------|------------|
-| `index build` | Build index | `--root <path>`, `--out <file>`, `--source-id <id>`, `--embed` |
-| `index harvest` | Harvest from hub | `--hub-repo <repo>`, `--hub-config-file <file>`, `--dry-run`, `--embed` |
-| `index search` | Search primitives | `--query <text>`, `--index <file>`, `--kinds <kinds>`, `--sources <ids>`, `--bundles <ids>`, `--tags <tags>`, `--limit <n>`, `--offset <n>`, `--installed-only`, `--install`, `--ranking <bm25\|hybrid>` |
+| `index build` | Build index | `--root <path>`, `--out <file>`, `--source-id <id>`, `--embed`, `--profile <id>` |
+| `index harvest` | Harvest from hub | `--hub-repo <repo>`, `--hub-config-file <file>`, `--dry-run`, `--embed`, `--profile <id>` |
+| `index search` | Search primitives | `--query <text>`, `--index <file>`, `--kinds <kinds>`, `--sources <ids>`, `--bundles <ids>`, `--tags <tags>`, `--limit <n>`, `--offset <n>`, `--installed-only`, `--install`, `--ranking <bm25\|hybrid\|multi>`, `--profile <id>` |
 | `search` | Search alias | Same as `index search` |
 | `index shortlist new` | Create shortlist | `--name <name>`, `--index <file>` |
 | `index shortlist add` | Add to shortlist | `--id <shortlist-id>`, `--primitive <primitive-id>`, `--index <file>` |

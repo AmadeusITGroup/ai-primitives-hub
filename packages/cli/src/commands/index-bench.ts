@@ -11,7 +11,6 @@
 import * as fs from 'node:fs';
 import {
   createIndexSearcher,
-  type SearchProfileId,
 } from '@ai-primitives-hub/app';
 import {
   defaultIndexFile,
@@ -31,8 +30,9 @@ import {
   RegistryError,
 } from '../framework';
 import {
+  profileId,
   validateProfile,
-} from './index-eval';
+} from './search-profile-flag';
 
 /**
  * Index bench command class.
@@ -94,7 +94,7 @@ export class IndexBenchCommand extends Command {
       const raw = fs.readFileSync(this.gold, 'utf8');
       const parsed = JSON.parse(raw) as { cases: { id: string; query: BenchCase['query'] }[] };
       const cases: BenchCase[] = parsed.cases.map((c) => ({ id: c.id, query: c.query }));
-      const search = createIndexSearcher({ indexPath, profile: this.profile as SearchProfileId | undefined });
+      const search = createIndexSearcher({ indexPath, profile: profileId(this.profile) });
       const report = await runBenchWith(search, cases, iterations);
       formatOutput({
         ctx, command: 'index.bench', output: fmt, status: 'ok',
