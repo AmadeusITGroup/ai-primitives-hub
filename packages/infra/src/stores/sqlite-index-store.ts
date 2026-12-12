@@ -35,7 +35,9 @@ type PersistedPrimitive = Record<string, unknown> & {
 };
 type PersistedIndex = Record<string, unknown> & { primitives: PersistedPrimitive[] };
 
+// 16 KiB pages keep primitive rows (often over 1 KiB) out of half-empty overflow pages.
 const SCHEMA = `
+  PRAGMA page_size = 16384;
   PRAGMA journal_mode = OFF;
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE primitives (
@@ -93,6 +95,8 @@ export function saveIndexSqlite(idx: PrimitiveIndex, filePath: string): void {
         }
       }
       db.exec('COMMIT');
+      // Rewrites pages compactly; without it, stale bytes in page free space defeat compression.
+      db.exec('VACUUM');
     } finally {
       db.close();
     }
