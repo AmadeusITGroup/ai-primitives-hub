@@ -6,6 +6,7 @@ import {
 } from '@ai-primitives-hub/core';
 import {
   LocalFolderBundleProvider,
+  PrimitiveIndex,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -13,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   buildIndex,
@@ -169,6 +171,17 @@ describe('searchIndex', () => {
     expect(cliResult.searchProfileId).toBe(extensionResult.searchProfileId);
     expect(cliResult.ranking).toBe(extensionResult.ranking);
     expect(cliResult.embeddingUsed).toBe(extensionResult.embeddingUsed);
+  });
+
+  it('reads the index metadata without serializing the index', async () => {
+    const toJSON = vi.spyOn(PrimitiveIndex.prototype, 'toJSON');
+    try {
+      const result = await searchIndex({ indexPath: embeddedIndex, query: { q: 'diagnostic prompt' } });
+      expect(result.searchProfileId).toBe('ternlight-single-v1');
+      expect(toJSON).not.toHaveBeenCalled();
+    } finally {
+      toJSON.mockRestore();
+    }
   });
 
   it('creates a searcher that ranks like the extension, embeddings included', async () => {
