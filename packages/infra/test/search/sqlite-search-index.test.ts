@@ -178,5 +178,8 @@ describe('SQLite search index', () => {
     expect(index.stats()).toEqual(full.stats());
     expect(index.getSearchMetadata()).toEqual(full.getSearchMetadata());
     expect(index.getSourceRevisions()).toEqual(full.getSourceRevisions());
+    expect(index.hasCompleteEmbeddings(['metadata', 'body'], embedder.dim)).toBe(true);
+    expect(index.hasCompleteEmbeddings(['combined'], embedder.dim)).toBe(false);
+    expect(index.hasCompleteEmbeddings(['metadata'], embedder.dim + 1)).toBe(false);
   });
 });

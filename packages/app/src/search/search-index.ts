@@ -14,7 +14,7 @@ import type {
   SearchResult,
 } from '@ai-primitives-hub/infra';
 import {
-  loadIndex,
+  openSearchIndex,
 } from '@ai-primitives-hub/infra';
 import {
   resolveIndexPath,
@@ -96,7 +96,7 @@ function streamNames(strategy: string | undefined, hasEmbeddings: boolean): stri
  */
 export async function searchIndex(options: SearchIndexOptions): Promise<SearchResult> {
   const indexPath = resolveIndexPath(options);
-  const idx = loadIndex(indexPath);
+  const idx = openSearchIndex(indexPath);
   const indexMetadata = idx.getSearchMetadata();
   validateIndexKey(options.indexKey, indexMetadata);
   const query: SearchQuery = { ...options.query };

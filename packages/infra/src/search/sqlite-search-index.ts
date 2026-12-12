@@ -278,6 +278,16 @@ export class SqliteSearchIndex {
     return row && parsePrimitive(row);
   }
 
+  /**
+   * Whether every search document has each stream at this dimension.
+   * @param streams Required embedding streams.
+   * @param dimension Required vector dimension.
+   */
+  public hasCompleteEmbeddings(streams: readonly string[], dimension: number): boolean {
+    return this.meta.docCount === 0
+      || (this.meta.dim === dimension && streams.every((stream) => this.meta.streams.includes(stream)));
+  }
+
   /** Statistics of the whole index, every version included. */
   public stats(): IndexStats {
     return { ...this.meta.stats };

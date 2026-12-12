@@ -14,6 +14,14 @@ import * as path from 'node:path';
 import {
   PrimitiveIndex,
 } from '../search/primitive-index';
+import {
+  openSqliteIndex,
+  type SqliteSearchIndex,
+} from '../search/sqlite-search-index';
+import {
+  isSqliteFile,
+  loadIndexSqlite,
+} from './sqlite-index-store';
 
 /**
  * Serialise the index as pretty JSON to disk, creating parent dirs as needed.
@@ -45,7 +53,45 @@ export function saveIndex(idx: PrimitiveIndex, filePath: string): void {
  * one-shot process simply misses once, with no behavioural change.
  */
 export const INDEX_CACHE_MAX_ENTRIES = 8;
-const indexCache = new Map<string, { mtimeMs: number; size: number; index: PrimitiveIndex }>();
+type CachedIndex = PrimitiveIndex | SqliteSearchIndex;
+const indexCache = new Map<string, { mtimeMs: number; size: number; index: CachedIndex }>();
+const searchCacheKey = (filePath: string): string => `search:${filePath}`;
+
+const evict = (key: string): void => {
+  const index = indexCache.get(key)?.index;
+  indexCache.delete(key);
+  if (index && !(index instanceof PrimitiveIndex)) {
+    index.close();
+  }
+};
+
+/**
+ * Cache an index under a file's identity, reusing the entry while the file is unchanged.
+ * @param key Cache key.
+ * @param filePath File the index is read from.
+ * @param read Reads the index when the entry is missing or stale.
+ */
+function cached<T extends CachedIndex>(key: string, filePath: string, read: () => T): T {
+  const stat = fs.statSync(filePath);
+  const entry = indexCache.get(key);
+  if (entry && entry.mtimeMs === stat.mtimeMs && entry.size === stat.size) {
+    // Refresh the entry's position so frequently used indexes stay cached.
+    indexCache.delete(key);
+    indexCache.set(key, entry);
+    return entry.index as T;
+  }
+  evict(key);
+  const index = read();
+  indexCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, index });
+  while (indexCache.size > INDEX_CACHE_MAX_ENTRIES) {
+    const oldest = indexCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    evict(oldest);
+  }
+  return index;
+}
 
 /**
  * Clear the in-memory parsed-index cache. Primarily for tests and for callers
@@ -53,15 +99,14 @@ const indexCache = new Map<string, { mtimeMs: number; size: number; index: Primi
  * @param filePath - Optional path to evict; clears the whole cache when omitted.
  */
 export function clearIndexCache(filePath?: string): void {
-  if (filePath === undefined) {
-    indexCache.clear();
-    return;
+  for (const key of filePath === undefined ? [...indexCache.keys()] : [filePath, searchCacheKey(filePath)]) {
+    evict(key);
   }
-  indexCache.delete(filePath);
 }
 
 /**
- * Load an index JSON file from disk; throws on missing file or bad schema.
+ * Load an index file (JSON, or SQLite judged by content) from disk; throws on
+ * missing file or bad schema.
  *
  * Repeated loads of an unchanged file return a cached, parsed index without
  * re-reading or re-parsing. {@link PrimitiveIndex.search} is read-only, so the
@@ -70,26 +115,22 @@ export function clearIndexCache(filePath?: string): void {
  * @returns Loaded PrimitiveIndex.
  */
 export function loadIndex(filePath: string): PrimitiveIndex {
-  const stat = fs.statSync(filePath);
-  const cached = indexCache.get(filePath);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    // Refresh the entry's position so frequently used indexes stay cached.
-    indexCache.delete(filePath);
-    indexCache.set(filePath, cached);
-    return cached.index;
-  }
-  const raw = fs.readFileSync(filePath, 'utf8');
-  const index = PrimitiveIndex.fromJSON(JSON.parse(raw) as unknown);
-  indexCache.delete(filePath);
-  indexCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, index });
-  while (indexCache.size > INDEX_CACHE_MAX_ENTRIES) {
-    const oldestPath = indexCache.keys().next().value;
-    if (oldestPath === undefined) {
-      break;
-    }
-    indexCache.delete(oldestPath);
-  }
-  return index;
+  return cached(filePath, filePath, () => (isSqliteFile(filePath)
+    ? loadIndexSqlite(filePath)
+    : PrimitiveIndex.fromJSON(JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown)));
+}
+
+/**
+ * Open an index file for searching. A SQLite file is queried in place without
+ * loading it; a JSON file is loaded as by {@link loadIndex}. The returned
+ * index is shared and closed when evicted, so do not keep it across calls.
+ * @param filePath - Path to a previously-saved index file.
+ * @returns Searchable index.
+ */
+export function openSearchIndex(filePath: string): PrimitiveIndex | SqliteSearchIndex {
+  return isSqliteFile(filePath)
+    ? cached(searchCacheKey(filePath), filePath, () => openSqliteIndex(filePath))
+    : loadIndex(filePath);
 }
 
 /**

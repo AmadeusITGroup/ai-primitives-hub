@@ -21,7 +21,12 @@ import {
   PrimitiveIndex,
 } from '../../src/search/primitive-index';
 import {
+  SqliteSearchIndex,
+} from '../../src/search/sqlite-search-index';
+import {
+  clearIndexCache,
   loadIndex,
+  openSearchIndex,
   saveIndex,
 } from '../../src/stores/json-index-store';
 import {
@@ -107,5 +112,26 @@ describe('sqlite index store', () => {
     db.close();
 
     expect(() => loadIndexSqlite(file)).toThrow(/not a primitive-index SQLite file/);
+  });
+
+  it('opens either format by content, querying SQLite in place', async () => {
+    const idx = PrimitiveIndex.fromPrimitives(await harvest(new FakeBundleProvider(createFixtureBundles())));
+    const jsonFile = path.join(dir, 'primitive-index.v2.json');
+    // Published files keep the JSON name whatever their format.
+    const sqliteFile = path.join(dir, 'published', 'primitive-index.v2.json');
+    saveIndex(idx, jsonFile);
+    saveIndexSqlite(idx, sqliteFile);
+
+    const fromSqlite = openSearchIndex(sqliteFile);
+    const fromJson = openSearchIndex(jsonFile);
+
+    expect(fromSqlite).toBeInstanceOf(SqliteSearchIndex);
+    expect(fromJson).toBeInstanceOf(PrimitiveIndex);
+    expect(openSearchIndex(sqliteFile)).toBe(fromSqlite);
+    const ranked = (index: typeof fromJson): unknown => index.search({ q: 'rust' }).hits.map((h) => [h.primitive.id, h.score]);
+    expect(ranked(fromSqlite)).toStrictEqual(ranked(fromJson));
+    expect(loadIndex(sqliteFile).toJSON()).toEqual(idx.toJSON());
+    clearIndexCache();
+    expect(() => fromSqlite.get('any')).toThrow();
   });
 });

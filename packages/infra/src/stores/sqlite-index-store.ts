@@ -37,6 +37,7 @@ import {
 const sqlite = (): typeof import('node:sqlite') => process.getBuiltinModule('node:sqlite');
 
 const FORMAT = 'ai-primitives-hub/primitive-index-sqlite';
+const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 const FORMAT_VERSION = 1;
 // Stream key for the legacy single `embedding` field; real streams are named.
 const LEGACY_STREAM = '';
@@ -78,6 +79,31 @@ export interface SqliteSearchMeta {
   streams: string[];
   dim: number;
   stats: ReturnType<PrimitiveIndex['stats']>;
+}
+
+/**
+ * Whether this runtime provides `node:sqlite`.
+ */
+export function isSqliteAvailable(): boolean {
+  try {
+    return sqlite() !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a file is a SQLite database, judged by its header.
+ * @param filePath File to inspect.
+ */
+export function isSqliteFile(filePath: string): boolean {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(SQLITE_MAGIC.length);
+    return fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(SQLITE_MAGIC);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**

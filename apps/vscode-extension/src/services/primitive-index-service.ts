@@ -25,9 +25,9 @@ import type {
   PrimitiveIndexStore,
 } from '@ai-primitives-hub/core';
 import {
+  openSearchIndex,
   type SearchQuery,
   type SearchResult,
-  tryLoadIndex,
 } from '@ai-primitives-hub/infra';
 import * as vscode from 'vscode';
 import {
@@ -209,11 +209,14 @@ export class PrimitiveIndexService {
   }
 
   private async hasPrimitives(indexPath: string): Promise<boolean> {
-    // Reuse the cached parsed index (see infra `loadIndex`) so this emptiness
-    // check and the subsequent `searchIndex` call share a single read/parse of
-    // what can be a multi-megabyte file, instead of parsing it twice per query.
-    const index = tryLoadIndex(indexPath);
-    return index !== null && index.all().length > 0;
+    // Reuse the cached index (see infra `openSearchIndex`) so this emptiness
+    // check and the subsequent `searchIndex` call share a single open/parse of
+    // what can be a multi-megabyte file, instead of reading it twice per query.
+    try {
+      return openSearchIndex(indexPath).stats().primitives > 0;
+    } catch {
+      return false;
+    }
   }
 
   /**

@@ -5,7 +5,10 @@ import {
   getBundleRefKey,
 } from '@ai-primitives-hub/core';
 import {
+  clearIndexCache,
+  loadIndex,
   LocalFolderBundleProvider,
+  saveIndexSqlite,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -89,6 +92,22 @@ describe('searchIndex', () => {
       ranking: 'hybrid'
     });
     expect(result.hits.length).toBeGreaterThan(0);
+  });
+
+  it('searches a SQLite index in place like its JSON equivalent', async () => {
+    const sqliteIndex = path.join(tempDir, 'embedded.sqlite');
+    saveIndexSqlite(loadIndex(embeddedIndex), sqliteIndex);
+    const search = (indexPath: string) => searchIndex({ indexPath, query: { q: 'diagnostic prompt', limit: 5 }, ranking: 'hybrid' });
+
+    try {
+      const [fromSqlite, fromJson] = [await search(sqliteIndex), await search(embeddedIndex)];
+
+      expect(fromSqlite.embeddingUsed).toBe(true);
+      expect(fromSqlite.hits.map((hit) => hit.primitive.id)).toStrictEqual(fromJson.hits.map((hit) => hit.primitive.id));
+    } finally {
+      // Releases the database handle so the directory can be removed on Windows.
+      clearIndexCache(sqliteIndex);
+    }
   });
 
   it('rejects hybrid ranking on a non-embedded index', async () => {
