@@ -109,9 +109,12 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
   const persistedProfile = Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, persistedProfileId)
     ? getSearchProfile(persistedProfileId)
     : undefined;
+  // Without an explicit profile, search with the index's own profile when the
+  // requested ranking (if any) is the one it was built for.
+  const requestedRanking = options.ranking ?? query.ranking;
   const profile = options.profile
     ? getSearchProfile(options.profile)
-    : (!options.ranking && !query.ranking ? persistedProfile : undefined);
+    : (persistedProfile && (!requestedRanking || persistedProfile.ranking === requestedRanking) ? persistedProfile : undefined);
   const ranking = profile?.ranking ?? options.ranking ?? query.ranking ?? 'bm25';
   const searchProfileId = profile?.id
     ?? (ranking === 'multi' ? 'ternlight-dual-v1' : (ranking === 'hybrid' ? 'ternlight-single-v1' : 'bm25-v1'));
