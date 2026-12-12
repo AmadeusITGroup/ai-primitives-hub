@@ -635,8 +635,8 @@ flowchart LR
 | `index export` | Export profile | `--shortlist <id>`, `--profile-id <id>`, `--out-dir <dir>`, `--index <file>` |
 | `index stats` | Show statistics | `--index <file>` |
 | `index report` | Generate report | `--index <file>`, `--out <file>` |
-| `index eval` | Evaluate search | `--queries <file>`, `--index <file>` |
-| `index bench` | Benchmark | `--index <file>`, `--queries <file>` |
+| `index eval` | Evaluate search with the index's search profile | `--gold <file>`, `--index <file>`, `--profile <id>` |
+| `index bench` | Time searches with the index's search profile | `--gold <file>`, `--index <file>`, `--profile <id>`, `--iterations <n>` |
 
 ### Install/Uninstall Commands
 | Command | Purpose | Key Options |
