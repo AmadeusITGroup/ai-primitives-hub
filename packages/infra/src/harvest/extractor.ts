@@ -344,6 +344,7 @@ export function extractFromFile(
     model,
     bodyPreview: buildBodyPreview(parsed.body),
     bodySummary: buildBodySummary(parsed.body),
+    bodyText: cleanBodyText(parsed.body),
     contentHash: hashContent(file.content)
   };
 }

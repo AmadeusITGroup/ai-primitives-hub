@@ -239,6 +239,15 @@ describe('extractFromFile', () => {
     }
   });
 
+  it('keeps the whole body as plain text, past the preview', () => {
+    const body = `# Guide\n\n${'Intro text. '.repeat(60)}\n\nUse \`flamegraph\` tooling and **profile** often.`;
+    const result = extractFromFile(ctx, { path: 'guide.prompt.md', content: `---\ntitle: Guide\n---\n${body}` });
+    expect(result?.bodyPreview.length).toBeLessThanOrEqual(400);
+    expect(result?.bodyText).toContain('profile');
+    expect(result?.bodyText).not.toContain('**');
+    expect(result?.bodyText?.length).toBeGreaterThan(600);
+  });
+
   it('extracts primitive from file without frontmatter', () => {
     const file: HarvestedFile = {
       path: 'test.prompt.md',

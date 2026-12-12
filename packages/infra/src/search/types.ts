@@ -85,7 +85,7 @@ export interface SearchQuery {
  * Explanation for a single match in a search hit.
  */
 export interface MatchExplanation {
-  field: 'title' | 'description' | 'tags' | 'bodyPreview';
+  field: 'title' | 'description' | 'tags' | 'bodyPreview' | 'body';
   term: string;
   weight: number;
   contribution: number;
