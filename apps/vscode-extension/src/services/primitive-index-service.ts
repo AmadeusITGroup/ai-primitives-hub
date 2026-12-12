@@ -11,6 +11,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   buildIndex,
+  buildOverlayIndex,
   getSearchProfile,
   searchIndex,
 } from '@ai-primitives-hub/app';
@@ -168,22 +169,48 @@ export class PrimitiveIndexService {
     }
   }
 
+  /**
+   * The pinned publication of a hub and the path of its local overlay.
+   * @param indexKey
+   */
+  private async resolvePinned(indexKey: PrimitiveIndexKey | undefined): Promise<{ indexPath: string; overlayIndexPath?: string } | undefined> {
+    const indexPath = this.indexStore?.findPinnedIndexPath && indexKey
+      ? await this.indexStore.findPinnedIndexPath(indexKey.hubId, this.profile)
+      : undefined;
+    return indexPath === undefined
+      ? undefined
+      : { indexPath, overlayIndexPath: this.indexStore?.getOverlayIndexPath?.(indexKey!.hubId, this.profile) };
+  }
+
   private async performRebuild(options?: { force?: boolean }): Promise<BuildIndexResult> {
     const provider = await this.providerFactory();
     const indexKey = this.indexKeyProvider ? await this.indexKeyProvider() : this.indexKey;
     const sourceRevisions = this.sourceRevisionsProvider ? await this.sourceRevisionsProvider() : undefined;
-    const result = await buildIndex({
+    const common = {
       provider,
-      ...(this.indexStore && indexKey
-        ? { indexStore: this.indexStore, indexKey }
-        : { outFile: this.indexPath }),
       sourceRevisions,
       force: options?.force,
       profile: this.profile,
-      onLog: (message) => this.logger.info(`Primitive index rebuild: ${message}`),
+      onLog: (message: string) => this.logger.info(`Primitive index rebuild: ${message}`),
       // A transient source/network failure must not replace the last-known-good
       // semantic snapshot with an empty index.
       persistEmpty: false
+    };
+    const pinned = await this.resolvePinned(indexKey);
+    if (pinned?.overlayIndexPath) {
+      // The publication already covers its sources; harvest only local additions.
+      const overlay = await buildOverlayIndex({ ...common, baseIndexPath: pinned.indexPath, outFile: pinned.overlayIndexPath });
+      const { primitives, bundles } = openSearchIndex(pinned.indexPath).stats();
+      return overlay ?? {
+        outFile: pinned.indexPath, primitives, bundles,
+        report: { state: 'ready', sourceCoverage: [], primitives, bundles, elapsedMs: 0, shortCircuited: true }
+      };
+    }
+    const result = await buildIndex({
+      ...common,
+      ...(this.indexStore && indexKey
+        ? { indexStore: this.indexStore, indexKey }
+        : { outFile: this.indexPath })
     });
     if (result.primitives === 0) {
       await this.resolveFallbackIndexPath(indexKey);
@@ -372,12 +399,10 @@ export class PrimitiveIndexService {
     const indexKey = this.searchIndexKeyProvider
       ? await this.searchIndexKeyProvider()
       : (this.indexKeyProvider ? await this.indexKeyProvider() : this.indexKey);
-    const pinnedIndexPath = this.indexStore?.findPinnedIndexPath && indexKey
-      ? await this.indexStore.findPinnedIndexPath(indexKey.hubId, this.profile)
-      : undefined;
-    if (pinnedIndexPath) {
+    const pinned = await this.resolvePinned(indexKey);
+    if (pinned) {
       return searchIndex({
-        indexPath: pinnedIndexPath,
+        ...pinned,
         query: installedBundleKeys ? { ...query, installedBundleKeys } : query,
         profile: this.profile
       });

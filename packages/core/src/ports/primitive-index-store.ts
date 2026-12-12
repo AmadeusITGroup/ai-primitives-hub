@@ -22,6 +22,8 @@ export interface PrimitiveIndexStore {
   getIndexPath(key: PrimitiveIndexKey): string;
   /** Resolve a pinned Hub publication independently of the current local snapshot. */
   findPinnedIndexPath?(hubId: string, searchProfileId: string): Promise<string | undefined>;
+  /** Resolve the local overlay of a pinned publication: an index of the sources it lacks. */
+  getOverlayIndexPath?(hubId: string, searchProfileId: string): string;
   /**
    * Find a usable index for a hub and profile when the requested snapshot is
    * unavailable. When source IDs are supplied, compatible snapshots are

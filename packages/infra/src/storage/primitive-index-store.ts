@@ -141,6 +141,16 @@ export class AppStoragePrimitiveIndexStore implements PrimitiveIndexStore {
   }
 
   /**
+   * Local overlay of a pinned publication, outside the harvested revision namespace.
+   * @param hubId Stable (canonical) hub identity.
+   * @param searchProfileId Search profile of the publication.
+   */
+  public getOverlayIndexPath(hubId: string, searchProfileId: string): string {
+    return path.join(path.dirname(this.getPublishedStatePath(hubId)), '.local',
+      safeSegment(searchProfileId), 'primitive-index.sqlite');
+  }
+
+  /**
    * Read the publication state of a hub; an absent file is an empty state.
    * @param hubId Stable (canonical) hub identity.
    */

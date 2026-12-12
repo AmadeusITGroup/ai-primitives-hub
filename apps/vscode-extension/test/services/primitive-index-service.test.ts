@@ -3,6 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  clearIndexCache,
+  CompositeBundleProvider,
   LocalFolderBundleProvider,
 } from '@ai-primitives-hub/infra';
 import * as sinon from 'sinon';
@@ -134,6 +136,48 @@ suite('PrimitiveIndexService', () => {
 
     const result = await service.search({ q: 'diagnostic' });
     assert.strictEqual(result.hits[0]?.primitive.title, 'Published Prompt');
+  });
+
+  test('rebuilds only a local overlay of a pinned publication and searches both', async () => {
+    const pinnedPath = path.join(tempDir, 'published.json');
+    const currentPath = path.join(tempDir, 'current.json');
+    const overlayPath = path.join(tempDir, 'overlay', 'primitive-index.sqlite');
+    await new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexPath: pinnedPath,
+      providerFactory: () => new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' })
+    }).rebuild();
+    const extraRoot = path.join(tempDir, 'extra');
+    await fs.mkdir(path.join(extraRoot, 'extra-bundle', 'prompts'), { recursive: true });
+    await fs.writeFile(
+      path.join(extraRoot, 'extra-bundle', 'deployment-manifest.yml'),
+      'id: extra-bundle\nversion: 1.0.0\nname: Extra Bundle\nitems:\n  - path: prompts/hello.prompt.md\n    kind: prompt\n'
+    );
+    await fs.writeFile(path.join(extraRoot, 'extra-bundle', 'prompts', 'hello.prompt.md'), '# Hello Extra\n\nA local prompt.\n');
+    const service = new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexKey: { hubId: 'my-hub-id', sourceRevision: 'current', searchProfileId: 'bm25-v1' },
+      indexStore: {
+        getIndexPath: () => currentPath,
+        findPinnedIndexPath: () => Promise.resolve(pinnedPath),
+        getOverlayIndexPath: () => overlayPath
+      },
+      providerFactory: () => new CompositeBundleProvider([
+        { sourceId: 'local', provider: { listBundles: () => { throw new Error('published sources must not be harvested'); } } as any },
+        { sourceId: 'extra', provider: new LocalFolderBundleProvider({ root: extraRoot, sourceId: 'extra' }) }
+      ])
+    });
+
+    try {
+      const build = await service.rebuild();
+      const result = await service.search({ q: 'hello' });
+
+      assert.strictEqual(build.primitives, 1);
+      assert.deepStrictEqual(result.hits.map((hit) => hit.primitive.bundle.sourceId).toSorted(), ['extra', 'local']);
+      await assert.rejects(fs.access(currentPath));
+    } finally {
+      clearIndexCache();
+    }
   });
 
   test('uses the local-only search key provider instead of the rebuild key provider', async () => {
