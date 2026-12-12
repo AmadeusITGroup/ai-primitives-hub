@@ -42,6 +42,7 @@ import type {
   IndexStats,
   MatchExplanation,
   Primitive,
+  PrimitiveIndexMetadata,
   RefreshOptions,
   RefreshReport,
   SearchHit,
@@ -813,6 +814,23 @@ export class PrimitiveIndex {
   }
 
   // --- Queries -----------------------------------------------------------
+
+  /**
+   * Index metadata, as written by {@link toJSON}, without copying the
+   * primitives or their embeddings. Searches read it on every query.
+   * @returns A copy of the metadata.
+   */
+  public getMetadata(): PrimitiveIndexMetadata {
+    return {
+      schemaVersion: this.meta.schemaVersion,
+      builtAt: this.meta.builtAt,
+      hubId: this.meta.hubId,
+      sourceRevision: this.meta.sourceRevision ?? null,
+      ...(this.meta.sourceRevisions ? { sourceRevisions: { ...this.meta.sourceRevisions } } : {}),
+      searchProfileId: this.meta.searchProfileId ?? null,
+      embeddingsMeta: this.meta.embeddingsMeta ? { ...this.meta.embeddingsMeta } : null
+    };
+  }
 
   /**
    * Per-source revision map stored in index metadata, when available.

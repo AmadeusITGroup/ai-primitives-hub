@@ -145,6 +145,20 @@ export interface IndexStats {
 }
 
 /**
+ * Metadata of a persisted index, with the same values `toJSON` writes but
+ * without the primitives and their embeddings.
+ */
+export interface PrimitiveIndexMetadata {
+  schemaVersion: number;
+  builtAt: string;
+  hubId?: string;
+  sourceRevision: string | null;
+  sourceRevisions?: Readonly<Record<string, string>>;
+  searchProfileId: string | null;
+  embeddingsMeta: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
+}
+
+/**
  * Refresh report after updating the index.
  */
 export interface RefreshReport {
