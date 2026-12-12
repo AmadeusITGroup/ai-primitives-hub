@@ -215,6 +215,18 @@ describe('searchIndex', () => {
     expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
   });
 
+  it('searches a version 2 index with its own profile when only the ranking is given', async () => {
+    const v2Index = path.join(tempDir, 'single-v2.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'ternlight-single-v2'
+    });
+    const result = await searchIndex({ indexPath: v2Index, ranking: 'hybrid', query: { q: 'diagnostic prompt' } });
+    expect(result.searchProfileId).toBe('ternlight-single-v2');
+    expect(result.embeddingUsed).toBe(true);
+  });
+
   it('rejects a profile whose keyword ranking version differs from the index', async () => {
     await expect(searchIndex({
       indexPath: plainIndex,
