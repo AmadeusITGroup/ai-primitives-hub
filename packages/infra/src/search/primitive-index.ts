@@ -81,8 +81,53 @@ function tokenizeFields(p: Primitive, ranking: RankingConfig): FieldTokens {
     title: ranking.tokenize(p.title),
     tags: ranking.tokenize(p.tags.join(' ')),
     description: ranking.tokenize(p.description),
-    bodyPreview: ranking.tokenize(p.bodyPreview)
+    bodyPreview: ranking.tokenize(p.bodyPreview),
+    body: ranking.indexBody ? ranking.tokenize(p.bodyText) : []
   };
+}
+
+/**
+ * Encode body terms compactly for the persisted index: `term:count` pairs,
+ * space-separated. Terms hold only letters and digits.
+ * @param tokens Body terms.
+ * @returns The encoded terms.
+ */
+function encodeTerms(tokens: string[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tokens) {
+    counts.set(t, (counts.get(t) ?? 0) + 1);
+  }
+  return [...counts].map(([t, n]) => `${t}:${n}`).join(' ');
+}
+
+/**
+ * Decode terms written by {@link encodeTerms}.
+ * @param encoded Encoded terms.
+ * @returns The terms, each repeated by its count.
+ */
+function decodeTerms(encoded: string): string[] {
+  const tokens: string[] = [];
+  for (const pair of encoded.split(' ')) {
+    const sep = pair.lastIndexOf(':');
+    const count = Number(pair.slice(sep + 1));
+    if (sep > 0 && Number.isInteger(count) && count > 0) {
+      tokens.push(...Array.from({ length: count }, () => pair.slice(0, sep)));
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Drop the whole body text from a primitive once its terms are indexed.
+ * @param p Harvested primitive.
+ * @returns The primitive without `bodyText`.
+ */
+function withoutBodyText(p: Primitive): Primitive {
+  if (p.bodyText === undefined) {
+    return p;
+  }
+  const { bodyText: _bodyText, ...rest } = p;
+  return rest;
 }
 
 function getPrimitiveSearchSignature(p: Primitive): string {
@@ -461,14 +506,14 @@ export class PrimitiveIndex {
       const reusable = reusableByIdAndHash.get(getPrimitiveSearchSignature(primitive));
       if (reusable) {
         return {
-          primitive,
+          primitive: withoutBodyText(primitive),
           fields: reusable.fields,
           ...(reuseEmbeddings && reusable.embedding ? { embedding: reusable.embedding } : {}),
           ...(reuseEmbeddings && reusable.embeddings ? { embeddings: reusable.embeddings } : {})
         };
       }
       return {
-        primitive,
+        primitive: withoutBodyText(primitive),
         fields: tokenizeFields(primitive, ranking)
       };
     });
@@ -1077,6 +1122,9 @@ export class PrimitiveIndex {
       embeddingsMeta: this.meta.embeddingsMeta ?? null,
       primitives: this.records.map((r) => {
         const entry: Record<string, unknown> = { ...r.primitive };
+        if (r.fields.body.length > 0) {
+          entry.bodyTerms = encodeTerms(r.fields.body);
+        }
         if (r.embeddings && Object.keys(r.embeddings).length > 0) {
           entry.embeddings = Object.fromEntries(
             Object.entries(r.embeddings).map(([k, v]) => [k, Array.from(v)])
@@ -1107,7 +1155,7 @@ export class PrimitiveIndex {
       searchProfileId?: string | null;
       rankingVersion?: number;
       embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
-      primitives: (Primitive & { embedding?: number[]; embeddings?: Record<string, number[]> })[];
+      primitives: (Primitive & { embedding?: number[]; embeddings?: Record<string, number[]>; bodyTerms?: string })[];
       shortlists?: Shortlist[];
     };
     if (!data?.schemaVersion || data.schemaVersion !== 1) {
@@ -1151,7 +1199,10 @@ export class PrimitiveIndex {
           rating: p.rating,
           updatedAt: p.updatedAt
         },
-        fields: tokenizeFields(p, idx.ranking),
+        fields: {
+          ...tokenizeFields(p, idx.ranking),
+          body: idx.ranking.indexBody && typeof p.bodyTerms === 'string' ? decodeTerms(p.bodyTerms) : []
+        },
         embedding,
         embeddings: Object.keys(embeddings).length > 0 ? embeddings : undefined
       };

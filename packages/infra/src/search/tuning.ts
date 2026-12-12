@@ -14,7 +14,9 @@ export const FIELD_WEIGHTS = {
   title: 3,
   tags: 2,
   description: 1.5,
-  bodyPreview: 1
+  bodyPreview: 1,
+  /** The whole body; indexed only by keyword ranking versions that set a weight for it. */
+  body: 0
 } as const;
 
 /**
@@ -38,4 +40,4 @@ export type SearchableField = keyof typeof FIELD_WEIGHTS;
 /**
  * List of all searchable fields.
  */
-export const SEARCHABLE_FIELDS: SearchableField[] = ['title', 'tags', 'description', 'bodyPreview'];
+export const SEARCHABLE_FIELDS: SearchableField[] = ['title', 'tags', 'description', 'bodyPreview', 'body'];

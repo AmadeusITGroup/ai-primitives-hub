@@ -31,13 +31,16 @@ export interface RankingConfig {
   fieldWeights: Readonly<Record<SearchableField, number>>;
   /** How field matches combine (see `Bm25Scoring`). */
   scoring: Bm25Scoring;
+  /** Index the whole body as the `body` field. The index stores its terms. */
+  indexBody: boolean;
 }
 
 const RANKING_V1: RankingConfig = {
   version: 1,
   tokenize: (text) => tokenize(text),
   fieldWeights: FIELD_WEIGHTS,
-  scoring: 'per-field'
+  scoring: 'per-field',
+  indexBody: false
 };
 
 const RANKING_V2: RankingConfig = {
@@ -46,7 +49,10 @@ const RANKING_V2: RankingConfig = {
   // Plurals match their singular and letters split from digits (#796).
   tokenize: (text) => tokenize(text, { stemmer: 'v2', splitDigits: true }),
   // Fields scored together, so a term in several fields is not counted once per field (#788).
-  scoring: 'bm25f'
+  scoring: 'bm25f',
+  // The whole body at a low weight, so text past the 400-character preview can be found (#789).
+  indexBody: true,
+  fieldWeights: { ...FIELD_WEIGHTS, body: 0.2 }
 };
 
 /**

@@ -48,4 +48,34 @@ describe('keyword ranking versions', () => {
     const raw = { ...(PrimitiveIndex.fromPrimitives([mkP('a', 'x')]).toJSON() as object), rankingVersion: 9 };
     expect(() => PrimitiveIndex.fromJSON(raw)).toThrow(/Unsupported keyword ranking version: 9/);
   });
+
+  describe('the whole body (version 2)', () => {
+    const late = 'Setup. '.repeat(100) + 'Use flamegraphs to find the slow function.';
+    const prims = (): Primitive[] => [
+      { ...mkP('a', 'profiling', 'Profile a program'), bodyPreview: late.slice(0, 400), bodyText: late },
+      mkP('b', 'linting', 'Lint a program'),
+      mkP('c', 'testing', 'Test a program')
+    ];
+
+    it('finds a term past the body preview only in version 2', () => {
+      expect(PrimitiveIndex.fromPrimitives(prims()).search({ q: 'flamegraphs' }).hits).toEqual([]);
+      const v2 = PrimitiveIndex.fromPrimitives(prims(), { rankingVersion: 2 });
+      expect(v2.search({ q: 'flamegraphs' }).hits.map((h) => h.primitive.id)).toEqual(['a']);
+    });
+
+    it('stores body terms, not the body text, and searches them after loading', () => {
+      const json = PrimitiveIndex.fromPrimitives(prims(), { rankingVersion: 2 }).toJSON() as { primitives: Record<string, unknown>[] };
+      expect(json.primitives[0]).not.toHaveProperty('bodyText');
+      expect(json.primitives[0].bodyTerms).toMatch(/(^| )flamegraph:1( |$)/);
+      const loaded = PrimitiveIndex.fromJSON(json);
+      expect(loaded.search({ q: 'flamegraphs' }).hits.map((h) => h.primitive.id)).toEqual(['a']);
+      expect(loaded.get('a')).not.toHaveProperty('bodyText');
+    });
+
+    it('stores neither body text nor terms in a version 1 index', () => {
+      const json = PrimitiveIndex.fromPrimitives(prims()).toJSON() as { primitives: Record<string, unknown>[] };
+      expect(json.primitives[0]).not.toHaveProperty('bodyText');
+      expect(json.primitives[0]).not.toHaveProperty('bodyTerms');
+    });
+  });
 });
