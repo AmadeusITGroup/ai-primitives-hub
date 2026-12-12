@@ -95,4 +95,29 @@ describe('keyword ranking versions', () => {
     const idx = PrimitiveIndex.fromPrimitives([{ ...mkP('a', 'x'), tags: ['org'], bundleTags: ['org'] }], { rankingVersion: 2 });
     expect(PrimitiveIndex.fromJSON(structuredClone(idx.toJSON())).get('a')?.bundleTags).toEqual(['org']);
   });
+
+  describe('keyword score scale with embeddings', () => {
+    // Two-dimensional vectors: [cloud deployment topic, anything else].
+    const topicVector = (text: string): Float32Array => (/deploy|ship|release/i.test(text) ? new Float32Array([1, 0]) : new Float32Array([0, 1]));
+    const embeddings = { name: 'fake', dim: 2, embed: (texts: string[]) => Promise.resolve(texts.map((t) => topicVector(t))) };
+    const prims = (): Primitive[] => [
+      mkP('weak', 'naming-guide', 'How to name a kubernetes namespace'),
+      mkP('strong', 'rollout-planner', 'Release services safely'),
+      mkP('other', 'linting', 'Lint a program')
+    ];
+
+    const top = async (rankingVersion: 1 | 2): Promise<string> => {
+      const idx = await PrimitiveIndex.buildFromPrimitives(prims(), { embeddings, rankingVersion });
+      const res = idx.search({ q: 'deploy to kubernetes', ranking: 'hybrid', queryEmbedding: topicVector('deploy') });
+      return res.hits[0].primitive.id;
+    };
+
+    it('gives the best keyword match the full keyword weight in version 1', async () => {
+      await expect(top(1)).resolves.toBe('weak');
+    });
+
+    it('keeps a weak keyword match weak in version 2', async () => {
+      await expect(top(2)).resolves.toBe('strong');
+    });
+  });
 });

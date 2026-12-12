@@ -39,6 +39,14 @@ export interface RankingConfig {
    * description before the tags.
    */
   separateBundleTags: boolean;
+  /**
+   * How a keyword score is scaled to [0, 1] before it is mixed with embedding
+   * similarity. `max` divides by the best keyword score of the query, so the
+   * best keyword match gets the full keyword weight however weak it is.
+   * `saturate` maps a score s to s / (s + k), so a weak match stays weak.
+   * Keyword-only ranking always uses `max`.
+   */
+  keywordScale: { kind: 'max' } | { kind: 'saturate'; k: number };
 }
 
 const RANKING_V1: RankingConfig = {
@@ -47,7 +55,8 @@ const RANKING_V1: RankingConfig = {
   fieldWeights: FIELD_WEIGHTS,
   scoring: 'per-field',
   indexBody: false,
-  separateBundleTags: false
+  separateBundleTags: false,
+  keywordScale: { kind: 'max' }
 };
 
 const RANKING_V2: RankingConfig = {
@@ -61,6 +70,8 @@ const RANKING_V2: RankingConfig = {
   indexBody: true,
   // A broad bundle tag no longer outweighs a primitive's own description (#790).
   separateBundleTags: true,
+  // A weak keyword match no longer gets the full keyword weight (#797).
+  keywordScale: { kind: 'saturate', k: 6 },
   fieldWeights: { ...FIELD_WEIGHTS, body: 0.2, bundleTags: 0.5 }
 };
 
