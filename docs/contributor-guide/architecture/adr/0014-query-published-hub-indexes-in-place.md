@@ -45,5 +45,9 @@ should not return.
   no longer skews BM25 statistics.
 - Queries are synchronous. At about 100 times the current number of sources,
   hybrid queries exceed 50 ms and need a worker thread, approximate vector
-  search or scoped replication. Local-source overlays (ADR-0013) are still
-  follow-up work.
+  search or scoped replication.
+- Local sources (ADR-0013) are harvested into a small SQLite overlay next to
+  the pinned publication, never into it. Search scores both with their combined
+  statistics, so results equal one index over the union. Only the overlay is
+  rebuilt. An overlay built for another profile or overlapping the base is
+  ignored until the next rebuild.

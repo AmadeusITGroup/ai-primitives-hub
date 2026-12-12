@@ -31,9 +31,11 @@ memory. Search ranks the latest version of each bundle; older versions stay
 available by ID.
 
 The index is pinned by default, so it takes precedence over locally harvested
-indexes. Local sources are not merged into it. Use `index pull --unpin` to
-prefer local harvests instead. Automatic provider-aware refresh, Artifactory
-publication and local-source overlays are not yet implemented. Released-state
+indexes. Use `index pull --unpin` to prefer local harvests instead. While a
+pin is active, `index harvest` without `--out-file` or `--sources-*` harvests
+only the hub sources the pinned index lacks, into a local overlay, and
+`index search` searches the pinned index and the overlay as one. Automatic
+provider-aware refresh and Artifactory publication are not yet implemented. Released-state
 harvesting selects the latest release of each collection by default. To retain
 all eligible versions, use `index harvest --content-state released --all-versions`;
 add `--include-prereleases` to include prereleases. All-version indexes use
