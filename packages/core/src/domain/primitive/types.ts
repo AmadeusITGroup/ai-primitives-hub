@@ -118,6 +118,11 @@ export interface Primitive {
   /** Path relative to the bundle root. */
   path: string;
   tags: string[];
+  /**
+   * The tags in `tags` that come only from the bundle manifest, not from the
+   * primitive itself. Set when there are any.
+   */
+  bundleTags?: string[];
   authors?: string[];
   /** Glob the primitive applies to, for instruction-like kinds. */
   applyTo?: string;
