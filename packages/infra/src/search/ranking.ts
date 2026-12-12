@@ -33,6 +33,12 @@ export interface RankingConfig {
   scoring: Bm25Scoring;
   /** Index the whole body as the `body` field. The index stores its terms. */
   indexBody: boolean;
+  /**
+   * Index bundle-level tags as their own `bundleTags` field and leave them out
+   * of the `tags` field and the embedding text, which then puts the
+   * description before the tags.
+   */
+  separateBundleTags: boolean;
 }
 
 const RANKING_V1: RankingConfig = {
@@ -40,7 +46,8 @@ const RANKING_V1: RankingConfig = {
   tokenize: (text) => tokenize(text),
   fieldWeights: FIELD_WEIGHTS,
   scoring: 'per-field',
-  indexBody: false
+  indexBody: false,
+  separateBundleTags: false
 };
 
 const RANKING_V2: RankingConfig = {
@@ -52,7 +59,9 @@ const RANKING_V2: RankingConfig = {
   scoring: 'bm25f',
   // The whole body at a low weight, so text past the 400-character preview can be found (#789).
   indexBody: true,
-  fieldWeights: { ...FIELD_WEIGHTS, body: 0.2 }
+  // A broad bundle tag no longer outweighs a primitive's own description (#790).
+  separateBundleTags: true,
+  fieldWeights: { ...FIELD_WEIGHTS, body: 0.2, bundleTags: 0.5 }
 };
 
 /**

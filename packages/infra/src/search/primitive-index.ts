@@ -77,9 +77,11 @@ interface InternalRecord {
  * @returns Tokenized fields for BM25 indexing.
  */
 function tokenizeFields(p: Primitive, ranking: RankingConfig): FieldTokens {
+  const bundleTags = ranking.separateBundleTags ? new Set(p.bundleTags) : new Set<string>();
   return {
     title: ranking.tokenize(p.title),
-    tags: ranking.tokenize(p.tags.join(' ')),
+    tags: ranking.tokenize(p.tags.filter((t) => !bundleTags.has(t)).join(' ')),
+    bundleTags: ranking.tokenize([...bundleTags].join(' ')),
     description: ranking.tokenize(p.description),
     bodyPreview: ranking.tokenize(p.bodyPreview),
     body: ranking.indexBody ? ranking.tokenize(p.bodyText) : []
@@ -137,6 +139,7 @@ function getPrimitiveSearchSignature(p: Primitive): string {
     p.title,
     p.description,
     p.tags.join('\u0000'),
+    (p.bundleTags ?? []).join('\u0000'),
     p.bodyPreview,
     p.bodySummary ?? ''
   ].join('\u0000');
@@ -398,7 +401,7 @@ export class PrimitiveIndex {
         const textsByStream: Record<string, string[]> = {};
         const streamNames: string[] = [];
         for (const r of recordsToEmbed) {
-          const texts = buildEmbeddingTexts(r.primitive, strategy);
+          const texts = buildEmbeddingTexts(r.primitive, strategy, { separateBundleTags: this.ranking.separateBundleTags });
           for (const [name, text] of Object.entries(texts)) {
             if (!textsByStream[name]) {
               textsByStream[name] = [];
@@ -1189,6 +1192,7 @@ export class PrimitiveIndex {
           title: p.title,
           description: p.description,
           tags: p.tags,
+          bundleTags: p.bundleTags,
           authors: p.authors,
           applyTo: p.applyTo,
           tools: p.tools,

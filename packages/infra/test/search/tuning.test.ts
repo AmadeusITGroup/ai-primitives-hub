@@ -23,8 +23,10 @@ describe('tuning constants', () => {
       tags: 2,
       description: 1.5,
       bodyPreview: 1,
-      // Only keyword ranking versions that index the whole body weight it.
-      body: 0
+      // Only keyword ranking versions that index the whole body or separate
+      // bundle tags weight these fields.
+      body: 0,
+      bundleTags: 0
     });
   });
 
@@ -40,7 +42,7 @@ describe('tuning constants', () => {
   });
 
   it('exports SEARCHABLE_FIELDS array', () => {
-    expect(SEARCHABLE_FIELDS).toEqual(['title', 'tags', 'description', 'bodyPreview', 'body']);
+    expect(SEARCHABLE_FIELDS).toEqual(['title', 'tags', 'description', 'bodyPreview', 'body', 'bundleTags']);
   });
 
   it('SEARCHABLE_FIELDS matches FIELD_WEIGHTS keys', () => {
@@ -48,9 +50,9 @@ describe('tuning constants', () => {
     expect(SEARCHABLE_FIELDS.toSorted()).toEqual(weightKeys.toSorted());
   });
 
-  it('weights every field but the whole body above zero', () => {
+  it('weights every field but the whole body and bundle tags above zero', () => {
     for (const [field, value] of Object.entries(FIELD_WEIGHTS)) {
-      expect(value, field).toBeGreaterThanOrEqual(field === 'body' ? 0 : Number.MIN_VALUE);
+      expect(value, field).toBeGreaterThanOrEqual(field === 'body' || field === 'bundleTags' ? 0 : Number.MIN_VALUE);
     }
   });
 
