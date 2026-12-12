@@ -96,12 +96,7 @@ function streamNames(strategy: string | undefined, hasEmbeddings: boolean): stri
 export async function searchIndex(options: SearchIndexOptions): Promise<SearchResult> {
   const indexPath = resolveIndexPath(options);
   const idx = loadIndex(indexPath);
-  const indexMetadata = idx.toJSON() as {
-    hubId?: string;
-    sourceRevision?: string | null;
-    searchProfileId?: string | null;
-    embeddingsMeta?: { provider: string; dim: number; embeddingStrategy?: string } | null;
-  };
+  const indexMetadata = idx.getMetadata();
   validateIndexKey(options.indexKey, {
     hubId: indexMetadata.hubId,
     sourceRevision: indexMetadata.sourceRevision ?? undefined
