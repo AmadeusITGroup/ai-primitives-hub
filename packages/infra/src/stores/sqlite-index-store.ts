@@ -3,13 +3,15 @@
  *
  * The file holds the same persisted document as {@link saveIndex}, split into
  * rows: header fields and shortlists in `meta`, one row per primitive, and
- * encoded vectors as raw BLOBs instead of base64 text. Loading reassembles the
+ * encoded vectors as raw BLOBs instead of base64 text. Content and vectors are
+ * stored once and shared by every bundle version that has not changed them. Loading reassembles the
  * document and goes through {@link PrimitiveIndex.fromJSON}, so both formats
  * share one validation and rebuild path.
  * @module stores/sqlite-index-store
  */
 
 import {
+  createHash,
   randomUUID,
 } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -47,16 +49,18 @@ type PersistedPrimitive = Primitive & {
 type PersistedIndex = Record<string, unknown> & { primitives: PersistedPrimitive[] };
 
 // 16 KiB pages keep primitive rows (often over 1 KiB) out of half-empty overflow pages.
-// Vectors are read back in rowid (write) order, which keeps each primitive's stream order.
+// Vectors are read back in rowid (write) order, which keeps each content's stream order.
 const SCHEMA = `
   PRAGMA page_size = 16384;
   PRAGMA journal_mode = OFF;
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+  CREATE TABLE contents (cid INTEGER PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE primitives (
     ord INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
-    source_id TEXT, bundle_id TEXT, bundle_version TEXT, data TEXT NOT NULL
+    source_id TEXT, bundle_id TEXT, bundle_version TEXT, bundle TEXT NOT NULL,
+    cid INTEGER NOT NULL REFERENCES contents (cid)
   );
-  CREATE TABLE vectors (ord INTEGER NOT NULL, stream TEXT NOT NULL, data BLOB NOT NULL);
+  CREATE TABLE vectors (cid INTEGER NOT NULL, stream TEXT NOT NULL, data BLOB NOT NULL);
   CREATE TABLE postings (field TEXT NOT NULL, term TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (field, term)) WITHOUT ROWID;
   CREATE TABLE blobs (name TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
 `;
@@ -98,28 +102,37 @@ export function saveIndexSqlite(idx: PrimitiveIndex, filePath: string): void {
       for (const [key, value] of Object.entries(header)) {
         insertMeta.run(key, JSON.stringify(value));
       }
+      const insertContent = db.prepare('INSERT INTO contents (cid, data) VALUES (?, ?)');
       const insertPrimitive = db.prepare(
-        'INSERT INTO primitives (ord, id, kind, source_id, bundle_id, bundle_version, data) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO primitives (ord, id, kind, source_id, bundle_id, bundle_version, bundle, cid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       );
-      const insertVector = db.prepare('INSERT INTO vectors (ord, stream, data) VALUES (?, ?, ?)');
-      for (const [ord, { embedding, embeddings, ...primitive }] of primitives.entries()) {
+      const insertVector = db.prepare('INSERT INTO vectors (cid, stream, data) VALUES (?, ?, ?)');
+      const contentIds = new Map<string, number>();
+      for (const [ord, { id, bundle, embedding, embeddings, ...rest }] of primitives.entries()) {
         const vectors: [string, unknown][] = [
           ...Object.entries(embeddings ?? {}),
           ...(embedding === undefined ? [] : [[LEGACY_STREAM, embedding] as [string, unknown]])
         ];
-        const inline = binary
-          ? primitive
-          : { ...primitive, ...(embeddings ? { embeddings } : {}), ...(embedding === undefined ? {} : { embedding }) };
-        insertPrimitive.run(
-          ord, primitive.id, primitive.kind,
-          primitive.bundle.sourceId ?? null, primitive.bundle.bundleId ?? null, primitive.bundle.bundleVersion ?? null,
-          JSON.stringify(inline)
-        );
-        if (binary) {
-          for (const [stream, value] of vectors) {
-            insertVector.run(ord, stream, Buffer.from(value as string, 'base64'));
+        const content = JSON.stringify(binary
+          ? rest
+          : { ...rest, ...(embeddings ? { embeddings } : {}), ...(embedding === undefined ? {} : { embedding }) });
+        const key = createHash('sha256').update(content).update(binary ? JSON.stringify(vectors) : '').digest('base64');
+        let cid = contentIds.get(key);
+        if (cid === undefined) {
+          cid = contentIds.size;
+          contentIds.set(key, cid);
+          insertContent.run(cid, content);
+          if (binary) {
+            for (const [stream, value] of vectors) {
+              insertVector.run(cid, stream, Buffer.from(value as string, 'base64'));
+            }
           }
         }
+        insertPrimitive.run(
+          ord, id, rest.kind,
+          bundle.sourceId ?? null, bundle.bundleId ?? null, bundle.bundleVersion ?? null,
+          JSON.stringify(bundle), cid
+        );
       }
       writeSearchView(db, primitives, header.vectorEncoding as PersistedVectorEncoding | undefined, idx.stats());
       db.exec('COMMIT');
@@ -154,24 +167,42 @@ export function loadIndexSqlite(filePath: string): PrimitiveIndex {
     delete header.format;
     delete header.formatVersion;
     delete header.search;
-    const rows = db.prepare('SELECT data FROM primitives ORDER BY ord').all() as { data: string }[];
-    const primitives = rows.map((row) => JSON.parse(row.data) as PersistedPrimitive);
-    for (const row of db.prepare('SELECT ord, stream, data FROM vectors ORDER BY rowid').iterate() as Iterable<{ ord: number; stream: string; data: Uint8Array }>) {
-      const primitive = primitives[row.ord];
-      if (!primitive) {
-        throw new Error(`Vector row references missing primitive ${String(row.ord)}`);
-      }
+    const vectors = new Map<number, [string, string][]>();
+    for (const row of db.prepare('SELECT cid, stream, data FROM vectors ORDER BY rowid').iterate() as Iterable<{ cid: number; stream: string; data: Uint8Array }>) {
       const value = Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength).toString('base64');
-      if (row.stream === LEGACY_STREAM) {
-        primitive.embedding = value;
-      } else {
-        primitive.embeddings = { ...primitive.embeddings, [row.stream]: value };
-      }
+      const streams = vectors.get(row.cid) ?? [];
+      streams.push([row.stream, value]);
+      vectors.set(row.cid, streams);
     }
+    const rows = db.prepare(
+      'SELECT p.id, p.bundle, p.cid, c.data FROM primitives p JOIN contents c USING (cid) ORDER BY p.ord'
+    ).all() as { id: string; bundle: string; cid: number; data: string }[];
+    const primitives = rows.map((row) => {
+      const primitive = toPrimitive(row) as PersistedPrimitive;
+      for (const [stream, value] of vectors.get(row.cid) ?? []) {
+        if (stream === LEGACY_STREAM) {
+          primitive.embedding = value;
+        } else {
+          primitive.embeddings = { ...primitive.embeddings, [stream]: value };
+        }
+      }
+      return primitive;
+    });
     return PrimitiveIndex.fromJSON({ ...header, primitives });
   } finally {
     db.close();
   }
+}
+
+/**
+ * Reassemble a primitive from its `primitives` row joined with its content.
+ * @param row Row with the primitive id, bundle JSON and content JSON.
+ * @param row.id Primitive id.
+ * @param row.bundle Bundle reference as JSON.
+ * @param row.data Content as JSON.
+ */
+export function toPrimitive(row: { id: string; bundle: string; data: string }): Primitive {
+  return { id: row.id, bundle: JSON.parse(row.bundle) as Primitive['bundle'], ...JSON.parse(row.data) as Omit<Primitive, 'id' | 'bundle'> };
 }
 
 /**

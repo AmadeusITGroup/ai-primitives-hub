@@ -13,8 +13,9 @@ import {
   isBundleRefInstalled,
   normalizeInstalledBundleKeys,
 } from '@ai-primitives-hub/core';
-import type {
-  SqliteSearchMeta,
+import {
+  type SqliteSearchMeta,
+  toPrimitive,
 } from '../stores/sqlite-index-store';
 import {
   tokenize,
@@ -44,7 +45,10 @@ type Header = {
   search?: SqliteSearchMeta;
 };
 
+type PrimitiveRow = { id: string; bundle: string; data: string };
+
 const POSTINGS_CACHE_SIZE = 4096;
+const PRIMITIVE_ROW = 'SELECT p.id, p.bundle, c.data FROM primitives p JOIN contents c USING (cid)';
 
 const sqlite = (): typeof import('node:sqlite') => process.getBuiltinModule('node:sqlite');
 
@@ -270,8 +274,8 @@ export class SqliteSearchIndex {
    * @param primitiveId Primitive ID.
    */
   public get(primitiveId: string): Primitive | undefined {
-    const row = this.db.prepare('SELECT data FROM primitives WHERE id = ?').get(primitiveId) as { data: string } | undefined;
-    return row && parsePrimitive(row.data);
+    const row = this.db.prepare(`${PRIMITIVE_ROW} WHERE p.id = ?`).get(primitiveId) as PrimitiveRow | undefined;
+    return row && parsePrimitive(row);
   }
 
   /** Statistics of the whole index, every version included. */
@@ -357,9 +361,9 @@ export class SqliteSearchIndex {
     const offset = query.offset ?? 0;
     const page = topHits(docs, final, threshold, offset + (query.limit ?? 20));
     const installedKeys = query.installedBundleKeys && normalizeInstalledBundleKeys(query.installedBundleKeys);
-    const primitive = this.db.prepare('SELECT data FROM primitives WHERE ord = ?');
+    const primitive = this.db.prepare(`${PRIMITIVE_ROW} WHERE p.ord = ?`);
     const hits = page.hits.slice(offset).map(({ doc, score }): SearchHit => {
-      const p = parsePrimitive((primitive.get(this.columns.ord[doc]) as { data: string }).data);
+      const p = parsePrimitive(primitive.get(this.columns.ord[doc]) as PrimitiveRow);
       return {
         primitive: installedKeys
           ? { ...p, bundle: { ...p.bundle, installed: isBundleRefInstalled(p.bundle, installedKeys) } }
@@ -426,8 +430,8 @@ function topHits(docs: Uint32Array, scores: Float64Array, threshold: number, cou
   return { total, hits };
 }
 
-function parsePrimitive(data: string): Primitive {
-  const { embedding: _embedding, embeddings: _embeddings, ...primitive } = JSON.parse(data) as Primitive & Record<string, unknown>;
+function parsePrimitive(row: PrimitiveRow): Primitive {
+  const { embedding: _embedding, embeddings: _embeddings, ...primitive } = toPrimitive(row) as Primitive & Record<string, unknown>;
   return primitive;
 }
 

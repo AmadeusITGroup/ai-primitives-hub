@@ -75,6 +75,22 @@ describe('sqlite index store', () => {
     expect(loadIndexSqlite(file).toJSON()).toEqual(idx.toJSON());
   });
 
+  it('stores content shared by several bundle versions once', async () => {
+    const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
+    const nextVersion = prims.map((p) => ({ ...p, id: `${p.id}@next`, bundle: { ...p.bundle, bundleVersion: '9.0.0' } }));
+    const idx = await PrimitiveIndex.buildFromPrimitives([...prims, ...nextVersion], {
+      embeddings: new TernlightEmbeddingProvider(), embeddingStrategy: 'dual', vectorEncoding: 'i8'
+    });
+
+    saveIndexSqlite(idx, file);
+    const db = new DatabaseSync(file, { readOnly: true });
+    const contents = db.prepare('SELECT count(*) AS n FROM contents').get() as { n: number };
+    db.close();
+
+    expect(contents.n).toBe(prims.length);
+    expect(JSON.stringify(loadIndexSqlite(file).toJSON())).toBe(JSON.stringify(idx.toJSON()));
+  });
+
   it('replaces an existing file atomically without leaving temporary files', async () => {
     const idx = PrimitiveIndex.fromPrimitives(await harvest(new FakeBundleProvider(createFixtureBundles())));
 
