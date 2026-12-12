@@ -70,6 +70,13 @@ export interface PrimitiveIndexServiceOptions {
   initializationReady?: Promise<void>;
 }
 
+/**
+ * A search result with the index it came from. `previous` means the current
+ * index does not exist yet and an earlier snapshot (or the pre-namespace
+ * cache) answered instead.
+ */
+export type IndexedSearchResult = SearchResult & { indexSnapshot: 'current' | 'previous' };
+
 const INITIALIZATION_READY_TIMEOUT_MS = 5000;
 const INSTALLED_BUNDLE_OVERLAY_TIMEOUT_MS = 1000;
 
@@ -100,6 +107,10 @@ export class PrimitiveIndexService {
   private disposed = false;
   private emptyIndexRecoveryAttempted = false;
   private fallbackIndexPath?: string;
+  /** Calls to rebuild() not finished yet, queued or running. */
+  private activeBuilds = 0;
+  /** True until the initial source sync settles, when there is one to wait for. */
+  private initializing = false;
 
   public constructor(context: vscode.ExtensionContext, options: PrimitiveIndexServiceOptions) {
     this.profile = options.profile ?? 'ternlight-single-v2';
@@ -112,6 +123,13 @@ export class PrimitiveIndexService {
     this.installedBundleKeysProvider = options.installedBundleKeysProvider;
     this.searchIndexSourceIdsProvider = options.searchIndexSourceIdsProvider;
     this.initializationReady = options.initializationReady;
+    if (this.initializationReady) {
+      this.initializing = true;
+      const settle = (): void => {
+        this.initializing = false;
+      };
+      this.initializationReady.then(settle, settle);
+    }
     this.indexKeyProvider = options.indexKeyProvider;
     this.sourceRevisionsProvider = options.sourceRevisionsProvider;
     this.searchIndexKeyProvider = options.searchIndexKeyProvider;
@@ -325,6 +343,15 @@ export class PrimitiveIndexService {
     });
   }
 
+  /**
+   * Whether the index is being prepared: the initial source sync is still
+   * running or an index build is in progress.
+   * @returns True while searches may use an earlier snapshot or none.
+   */
+  public isIndexBuilding(): boolean {
+    return this.initializing || this.activeBuilds > 0 || this.rebuildRunning;
+  }
+
   /** Absolute path of the persisted extension index. */
   public getIndexPath(): string {
     return this.indexPath;
@@ -342,6 +369,7 @@ export class PrimitiveIndexService {
    */
   public async rebuild(options?: { force?: boolean }): Promise<BuildIndexResult> {
     this.logger.info(`Primitive index rebuild started (profile=${this.profile})`);
+    this.activeBuilds += 1;
     let result!: BuildIndexResult;
     const operation = this.rebuildQueue.then(async () => {
       result = await this.performRebuild({ force: options?.force ?? true });
@@ -357,6 +385,8 @@ export class PrimitiveIndexService {
     } catch (error) {
       this.logger.error('Primitive index rebuild failed', error as Error);
       throw error;
+    } finally {
+      this.activeBuilds -= 1;
     }
   }
 
@@ -364,7 +394,7 @@ export class PrimitiveIndexService {
    * Search the persisted index using the same profile used to build it.
    * @param query
    */
-  public async search(query: SearchQuery): Promise<SearchResult> {
+  public async search(query: SearchQuery): Promise<IndexedSearchResult> {
     const installedBundleKeys = await this.resolveInstalledBundleKeys();
     const indexKey = this.searchIndexKeyProvider
       ? await this.searchIndexKeyProvider()
@@ -392,11 +422,12 @@ export class PrimitiveIndexService {
     } else {
       location = { indexPath: this.indexPath };
     }
-    return searchIndex({
+    const result = await searchIndex({
       ...location,
       query: installedBundleKeys ? { ...query, installedBundleKeys } : query,
       profile: this.profile
     });
+    return { ...result, indexSnapshot: useFallbackIndex || useLegacyIndex ? 'previous' : 'current' };
   }
 
   /** Build the index on first use when no persisted index exists yet. */

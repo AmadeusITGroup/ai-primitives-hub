@@ -134,6 +134,8 @@ main { width: 100%; min-width: 0; }
 .sort-summary { flex: 0 0 auto; color: var(--marketplace-muted); font-size: 11px; white-space: nowrap; }
 .sort-summary:empty { display: none; }
 .filter-chips { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.search-notice { margin: 0 0 4px; color: var(--marketplace-muted); font-size: 11px; }
+.search-notice[hidden] { display: none; }
 .filter-chip { display: inline-flex; max-width: 220px; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--marketplace-border); border-radius: 10px; background: var(--marketplace-surface); color: var(--vscode-foreground); font-size: 11px; }
 .filter-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-chip-remove { border: 0; padding: 0; background: transparent; color: var(--marketplace-muted); cursor: pointer; font-size: 13px; line-height: 1; }

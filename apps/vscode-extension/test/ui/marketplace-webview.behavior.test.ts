@@ -288,6 +288,40 @@ suite('Marketplace webview behavior', () => {
     }
   });
 
+  test('shows the search notice for the current query and hides it when the search is cleared', () => {
+    const harness = createHarness();
+    try {
+      loadBundles(harness);
+      const { document } = harness.dom.window;
+      const searchBox = document.querySelector('#searchBox') as unknown as {
+        value: string;
+        dispatchEvent: (event: Event) => boolean;
+      };
+      const notice = document.querySelector('#searchNotice') as unknown as { hidden: boolean; textContent: string };
+      searchBox.value = 'bundle';
+      searchBox.dispatchEvent(new harness.dom.window.Event('input', { bubbles: true }));
+      harness.dom.window.dispatchEvent(new harness.dom.window.MessageEvent('message', {
+        data: { type: 'primitiveSearchResults', query: 'bundle', bundleKeys: null, notice: 'The search index is being built.' }
+      }));
+      assert.strictEqual(notice.hidden, false);
+      assert.strictEqual(notice.textContent, 'The search index is being built.');
+
+      harness.dom.window.dispatchEvent(new harness.dom.window.MessageEvent('message', {
+        data: { type: 'primitiveSearchResults', query: 'bundle', bundleKeys: [] }
+      }));
+      assert.strictEqual(notice.hidden, true, 'a result from the current index clears the notice');
+
+      harness.dom.window.dispatchEvent(new harness.dom.window.MessageEvent('message', {
+        data: { type: 'primitiveSearchResults', query: 'bundle', bundleKeys: null, notice: 'Results come from an earlier search index.' }
+      }));
+      searchBox.value = '';
+      searchBox.dispatchEvent(new harness.dom.window.Event('input', { bubbles: true }));
+      assert.strictEqual(notice.hidden, true, 'no notice without a search');
+    } finally {
+      harness.dom.window.close();
+    }
+  });
+
   test('clears search, tag and primitive filters together from the Clear action', () => {
     const harness = createHarness();
     try {
