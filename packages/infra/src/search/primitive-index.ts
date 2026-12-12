@@ -106,10 +106,15 @@ function cosine(a: Float32Array, b: Float32Array): number {
   let dot = 0;
   let na = 0;
   let nb = 0;
-  for (const [i, element] of a.entries()) {
-    dot += element * b[i];
-    na += element * element;
-    nb += b[i] * b[i];
+  // `entries()` allocates a pair per element and a typed-array for-of is
+  // nearly as slow; this loop runs for every candidate and stream per query.
+  // eslint-disable-next-line unicorn/no-for-loop -- about 6 times faster than for-of here
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
   }
   const denom = Math.sqrt(na) * Math.sqrt(nb);
   return denom === 0 ? 0 : dot / denom;
