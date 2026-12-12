@@ -20,6 +20,7 @@ focused on one decision.
 | [0011](./0011-ai-primitives-hub-install-records.md) | Shared `ai-primitives-hub` Install Records for the CLI and the Extension | Accepted |
 | [0012](./0012-install-record-file-layout.md) | Install Record File Layout for Every Harness and Scope | Proposed |
 | [0013](./0013-published-hub-index-generations.md) | Published Hub Index Generations | Proposed |
+| [0014](./0014-query-published-hub-indexes-in-place.md) | Query Published Hub Indexes in Place | Proposed |
 
 ## When to add a new ADR
 

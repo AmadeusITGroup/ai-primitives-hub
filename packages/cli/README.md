@@ -24,6 +24,12 @@ base URL; use `--token-env NAME` for the download credential and
 and local sources, attestation uses the configured GitHub credentials separately.
 Run the command again to check for a newer publication.
 
+When the manifest lists a `searchDb` artifact and the runtime provides
+`node:sqlite`, `index pull` installs that SQLite database instead of the JSON
+index. Search then queries it in place rather than loading the whole index into
+memory. Search ranks the latest version of each bundle; older versions stay
+available by ID.
+
 The index is pinned by default, so it takes precedence over locally harvested
 indexes. Local sources are not merged into it. Use `index pull --unpin` to
 prefer local harvests instead. Automatic provider-aware refresh, Artifactory
