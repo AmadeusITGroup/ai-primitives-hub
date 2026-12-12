@@ -8,6 +8,9 @@
  * @module search/ranking
  */
 
+import type {
+  Bm25Scoring,
+} from './bm25-engine';
 import {
   tokenize,
 } from './tokenizer';
@@ -26,19 +29,24 @@ export interface RankingConfig {
   tokenize: (text: string | undefined | null) => string[];
   /** Weight of each searchable field. */
   fieldWeights: Readonly<Record<SearchableField, number>>;
+  /** How field matches combine (see `Bm25Scoring`). */
+  scoring: Bm25Scoring;
 }
 
 const RANKING_V1: RankingConfig = {
   version: 1,
   tokenize: (text) => tokenize(text),
-  fieldWeights: FIELD_WEIGHTS
+  fieldWeights: FIELD_WEIGHTS,
+  scoring: 'per-field'
 };
 
 const RANKING_V2: RankingConfig = {
   ...RANKING_V1,
   version: 2,
   // Plurals match their singular and letters split from digits (#796).
-  tokenize: (text) => tokenize(text, { stemmer: 'v2', splitDigits: true })
+  tokenize: (text) => tokenize(text, { stemmer: 'v2', splitDigits: true }),
+  // Fields scored together, so a term in several fields is not counted once per field (#788).
+  scoring: 'bm25f'
 };
 
 /**

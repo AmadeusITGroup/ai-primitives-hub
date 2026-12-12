@@ -497,7 +497,7 @@ export class PrimitiveIndex {
   private rebuildBm25(): void {
     this.bm25 = new Bm25Engine(
       this.records.map((r) => ({ id: r.primitive.id, fields: r.fields })),
-      { fieldWeights: this.ranking.fieldWeights }
+      { fieldWeights: this.ranking.fieldWeights, scoring: this.ranking.scoring }
     );
   }
 
