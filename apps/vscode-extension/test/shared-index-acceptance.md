@@ -13,6 +13,52 @@ display (or `xvfb-run -a` on Linux):
 pnpm run test:acceptance:shared-index
 ```
 
+## Latest release from a real Hub
+
+Pass the repository URL to test its **latest stable GitHub release**, without
+hard-coding a tag:
+
+```sh
+pnpm run test:acceptance:shared-index -- --hub-url https://github.com/OWNER/TEST-HUB
+```
+
+For private/internal repositories the runner needs read access. It uses
+`APH_SHARED_INDEX_TOKEN`, then `GITHUB_TOKEN`, `GH_TOKEN`, and finally the
+current `gh auth token` session — the same order as `index pull`. The
+credential must also read the indexed source release assets.
+`APH_SHARED_INDEX_HUB_URL` is the equivalent environment option; do not combine
+live mode with `APH_SHARED_INDEX_FROM_1` or `APH_SHARED_INDEX_FROM_2`.
+
+The latest release must have a `hub-index-*` tag and these assets:
+
+- `manifest.json`, binding the index, configuration and catalog by size and SHA-256;
+- `primitive-index.v2.json`, with compatible embeddings and exact release provenance;
+- `hub-config.yml`, with telemetry omitted;
+- `catalog.json`, binding source coverage and bundle versions to the same Hub and revision.
+
+Live mode downloads and verifies the released configuration and catalog, imports
+that configuration into isolated CLI/VS Code state, and pulls the exact resolved
+release. It uses no synthetic sources or mocked GitHub responses. In real VS Code
+it searches through the Marketplace input, installs a real indexed prompt
+collection at repository and user scopes, and checks archive bytes, version,
+checksums, scope records, Installed cards, uninstall cleanup and preservation of
+unrelated content. A second pull must reuse the same generation; a repeated
+Marketplace search must remain embedded, with published index bytes unchanged.
+With `APH_SHARED_INDEX_KEEP=1`, the retained campaign includes
+`live-acceptance-result.json` recording the tested release and installed version.
+
+This verifies manual released-index consumption, not native automatic
+release discovery or refresh in VS Code. The launcher downloads the released
+Hub configuration asset before importing it as a local Hub; it does not import
+the repository's potentially different configuration at the tag. Marketplace
+catalog metadata still synchronizes from live sources. It does **not** yet
+bootstrap all browsing metadata from `catalog.json`, suppress redundant base
+harvests, merge local overlays, verify attestations, or test a transition to a
+newly published generation. The synthetic campaign below retains its separate
+generation-transition, corruption and rollback checks.
+
+## Synthetic generation campaign
+
 By default the campaign builds two small synthetic embedded indexes locally.
 To exercise GitHub release downloads, run
 `node apps/vscode-extension/test/acceptance/shared-index/fixtures.js <output-dir>`
