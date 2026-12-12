@@ -127,59 +127,64 @@ export class SqliteSearchIndex {
   }
 
   /**
-   * Final score, mirroring `PrimitiveIndex.computeScore`.
-   * @param doc Document number.
-   * @param raw Raw BM25 score.
-   * @param maxScore Highest raw BM25 score among the ranked documents.
+   * Final scores of `docs`, mirroring `PrimitiveIndex.computeScore`.
+   * @param docs Ranked document numbers.
+   * @param raw Raw BM25 score per document number.
+   * @param maxScore Highest raw BM25 score among `docs`.
    * @param query Search query.
    */
-  private computeScore(doc: number, raw: number, maxScore: number, query: SearchQuery): number {
-    const bm25Norm = maxScore > 0 ? raw / maxScore : 0;
+  private finalScores(docs: Uint32Array, raw: Float64Array, maxScore: number, query: SearchQuery): Float64Array {
     const ranking = query.ranking ?? 'bm25';
-    const streams = this.meta.streams;
+    const { streams } = this.meta;
+    let bm25Weight = HYBRID_ALPHA;
+    let semantic: { stream: string; weight: number; vector: Float32Array }[] = [];
     if (ranking === 'multi' && query.queryEmbeddings && streams.length > 0) {
-      const matching = streams.filter((stream) => query.queryEmbeddings?.[stream]);
-      if (matching.length === 0) {
-        return bm25Norm;
-      }
+      const vectors = query.queryEmbeddings;
+      const matching = streams.filter((stream) => vectors[stream]);
       const weights = query.embeddingWeights ?? {};
-      const bm25Weight = weights.bm25 ?? HYBRID_ALPHA;
+      bm25Weight = matching.length === 0 ? 1 : weights.bm25 ?? HYBRID_ALPHA;
       const total = matching.reduce((sum, stream) => sum + (weights[stream] ?? 0), 0);
       const defaultWeight = total > 0 ? 0 : (1 - bm25Weight) / matching.length;
-      let multiScore = bm25Weight * bm25Norm;
-      for (const stream of matching) {
-        multiScore += (weights[stream] ?? defaultWeight) * Math.max(0, this.cosine(doc, stream, query.queryEmbeddings[stream]));
-      }
-      return multiScore;
+      semantic = matching.map((stream) => ({ stream, weight: weights[stream] ?? defaultWeight, vector: vectors[stream] }));
+    } else if (ranking === 'hybrid' && query.queryEmbedding && streams.includes('combined')) {
+      semantic = [{ stream: 'combined', weight: 1 - HYBRID_ALPHA, vector: query.queryEmbedding }];
     }
-    let score = HYBRID_ALPHA * bm25Norm;
-    if (ranking === 'hybrid' && query.queryEmbedding && streams.includes('combined')) {
-      score += (1 - HYBRID_ALPHA) * Math.max(0, this.cosine(doc, 'combined', query.queryEmbedding));
+    const final = Float64Array.from(docs, (doc) => bm25Weight * (maxScore > 0 ? raw[doc] / maxScore : 0));
+    for (const { stream, weight, vector } of semantic) {
+      this.addCosines(docs, final, stream, weight, vector);
     }
-    return score;
+    return final;
   }
 
   /**
-   * Cosine similarity with the same float32 inputs and float64 accumulation as `PrimitiveIndex`.
-   * @param doc Document number.
+   * Add `weight * max(0, cosine)` to each score, with the same float32 inputs
+   * and float64 accumulation as `PrimitiveIndex`.
+   * @param docs Ranked document numbers.
+   * @param scores Scores parallel to `docs`.
    * @param stream Embedding stream.
+   * @param weight Stream weight.
    * @param query Query vector.
    */
-  private cosine(doc: number, stream: string, query: Float32Array): number {
+  private addCosines(docs: Uint32Array, scores: Float64Array, stream: string, weight: number, query: Float32Array): void {
     const { dim } = this.meta;
     if (query.length !== dim || dim === 0) {
-      return 0;
+      return;
     }
     const { matrix, scales, norms } = this.loadVectors().get(stream)!;
-    const scale = scales[doc];
-    let dot = 0;
     let nb = 0;
-    for (let i = 0, base = doc * dim; i < dim; i++) {
-      dot += Math.fround(matrix[base + i] * scale) * query[i];
-      nb += query[i] * query[i];
+    for (const value of query) {
+      nb += value * value;
     }
-    const denom = Math.sqrt(norms[doc]) * Math.sqrt(nb);
-    return denom === 0 ? 0 : dot / denom;
+    const queryNorm = Math.sqrt(nb);
+    for (const [i, doc] of docs.entries()) {
+      const scale = scales[doc];
+      let dot = 0;
+      for (let j = 0, base = doc * dim; j < dim; j++) {
+        dot += Math.fround(matrix[base + j] * scale) * query[j];
+      }
+      const denom = Math.sqrt(norms[doc]) * queryNorm;
+      scores[i] += weight * Math.max(0, denom === 0 ? 0 : dot / denom);
+    }
   }
 
   private loadVectors(): NonNullable<SqliteSearchIndex['vectors']> {
@@ -206,22 +211,29 @@ export class SqliteSearchIndex {
   }
 
   private facetCounts(candidates: Uint8Array): SearchResult['facets'] {
-    const facets: SearchResult['facets'] = { kinds: {}, sources: {}, tags: {} };
-    const increment = (counts: Record<string, number>, key: string): void => {
-      counts[key] = (counts[key] ?? 0) + 1;
-    };
-    const { kind, bundle, tagOffsets, tags } = this.columns;
+    const { kinds, bundles, tags } = this.meta;
+    const kindCounts = new Uint32Array(kinds.length);
+    const bundleCounts = new Uint32Array(bundles.length);
+    const tagCounts = new Uint32Array(tags.length);
+    const { kind, bundle, tagOffsets, tags: docTags } = this.columns;
     for (const [doc, candidate] of candidates.entries()) {
-      if (!candidate) {
-        continue;
-      }
-      increment(facets.kinds, this.meta.kinds[kind[doc]]);
-      increment(facets.sources, this.meta.bundles[bundle[doc]].sourceId);
-      for (let t = tagOffsets[doc]; t < tagOffsets[doc + 1]; t++) {
-        increment(facets.tags, this.meta.tags[tags[t]]);
+      if (candidate) {
+        kindCounts[kind[doc]]++;
+        bundleCounts[bundle[doc]]++;
+        for (let t = tagOffsets[doc]; t < tagOffsets[doc + 1]; t++) {
+          tagCounts[docTags[t]]++;
+        }
       }
     }
-    return facets;
+    const sources: Record<string, number> = {};
+    for (const [i, count] of bundleCounts.entries()) {
+      if (count > 0) {
+        sources[bundles[i].sourceId] = (sources[bundles[i].sourceId] ?? 0) + count;
+      }
+    }
+    const named = (names: string[], counts: Uint32Array): Record<string, number> =>
+      Object.fromEntries(names.flatMap((name, i) => (counts[i] > 0 ? [[name, counts[i]]] : [])));
+    return { kinds: named(kinds, kindCounts), sources, tags: named(tags, tagCounts) };
   }
 
   /**
@@ -327,26 +339,26 @@ export class SqliteSearchIndex {
     const semantic = hasEmbeddingQuery(query);
     const seedAll = qTokens.length === 0 || semantic;
     let maxScore = 0;
-    const docs: number[] = [];
-    for (let doc = 0; doc < n; doc++) {
-      if (candidates[doc] && (seedAll || matched[doc])) {
-        docs.push(doc);
+    const ranked: number[] = [];
+    for (const [doc, candidate] of candidates.entries()) {
+      if (candidate && (seedAll || matched[doc])) {
+        ranked.push(doc);
         maxScore = Math.max(maxScore, scores[doc]);
       }
     }
-    let ranked = docs
-      .map((doc) => ({ doc, score: this.computeScore(doc, scores[doc], maxScore, query) }))
-      .toSorted((a, b) => b.score - a.score || a.doc - b.doc);
-    if ((query.minScore !== undefined || query.minRelativeScore !== undefined) && ranked.length > 0
+    const docs = Uint32Array.from(ranked);
+    const final = this.finalScores(docs, scores, maxScore, query);
+    let threshold = -Infinity;
+    if ((query.minScore !== undefined || query.minRelativeScore !== undefined) && docs.length > 0
       && (query.q?.trim() || semantic)) {
-      const threshold = Math.max(query.minScore ?? 0, ranked[0].score * (query.minRelativeScore ?? 0));
-      ranked = ranked.filter((hit) => hit.score >= threshold);
+      const top = final.reduce((max, score) => Math.max(max, score), -Infinity);
+      threshold = Math.max(query.minScore ?? 0, top * (query.minRelativeScore ?? 0));
     }
-
     const offset = query.offset ?? 0;
+    const page = topHits(docs, final, threshold, offset + (query.limit ?? 20));
     const installedKeys = query.installedBundleKeys && normalizeInstalledBundleKeys(query.installedBundleKeys);
     const primitive = this.db.prepare('SELECT data FROM primitives WHERE ord = ?');
-    const hits = ranked.slice(offset, offset + (query.limit ?? 20)).map(({ doc, score }): SearchHit => {
+    const hits = page.hits.slice(offset).map(({ doc, score }): SearchHit => {
       const p = parsePrimitive((primitive.get(this.columns.ord[doc]) as { data: string }).data);
       return {
         primitive: installedKeys
@@ -356,7 +368,7 @@ export class SqliteSearchIndex {
         matches: explanations?.get(doc)
       };
     });
-    return { total: ranked.length, hits, facets: this.facetCounts(candidates), tookMs: Date.now() - t0 };
+    return { total: page.total, hits, facets: this.facetCounts(candidates), tookMs: Date.now() - t0 };
   }
 }
 
@@ -369,6 +381,49 @@ function hasEmbeddingQuery(query: SearchQuery): boolean {
     return !!query.queryEmbedding;
   }
   return query.ranking === 'multi' && !!query.queryEmbeddings && Object.keys(query.queryEmbeddings).length > 0;
+}
+
+/**
+ * The first `count` hits at or above `threshold`, by score then document
+ * number, and how many hits reach the threshold.
+ * @param docs Document numbers.
+ * @param scores Scores parallel to `docs`.
+ * @param threshold Minimum score.
+ * @param count Number of hits wanted.
+ */
+function topHits(docs: Uint32Array, scores: Float64Array, threshold: number, count: number): {
+  total: number; hits: { doc: number; score: number }[];
+} {
+  const before = (a: { doc: number; score: number }, b: { doc: number; score: number }): number => b.score - a.score || a.doc - b.doc;
+  const hits: { doc: number; score: number }[] = [];
+  let total = 0;
+  for (const [i, doc] of docs.entries()) {
+    const score = scores[i];
+    if (score < threshold) {
+      continue;
+    }
+    total++;
+    const hit = { doc, score };
+    if (hits.length === count && (count === 0 || before(hit, hits[count - 1]) >= 0)) {
+      continue;
+    }
+    // Binary insertion keeps `hits` sorted; scanning in document order keeps ties stable.
+    let lo = 0;
+    let hi = hits.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (before(hits[mid], hit) <= 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    hits.splice(lo, 0, hit);
+    if (hits.length > count) {
+      hits.pop();
+    }
+  }
+  return { total, hits };
 }
 
 function parsePrimitive(data: string): Primitive {
