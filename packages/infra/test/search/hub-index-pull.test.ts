@@ -209,7 +209,7 @@ describe('pullHubIndex', () => {
     const respond = (url: string | URL): Response => {
       requests.push(String(url));
       const u = String(url);
-      if (u.endsWith('/releases?per_page=50')) {
+      if (u.endsWith('/releases?per_page=100&page=1')) {
         return Response.json([
           { tag_name: 'v1.0.0', draft: false, assets: [] },
           { tag_name: 'hub-index-new', draft: true, assets: [{ id: 9, name: 'manifest.json', size: 1 }] },
@@ -233,6 +233,51 @@ describe('pullHubIndex', () => {
       from: 'github:Owner/hub', hubId: 'hub2', store, fetchImpl, verifyAttestationRepo: 'Owner/hub', processExecutor: failing
     })).rejects.toMatchObject({ code: 'ATTESTATION_FAILED' });
     expect(await store.findLatestIndexPath('hub2', 'ternlight-dual-v1')).toBeUndefined();
+  });
+
+  it.each([
+    { latest: 'hub-index-new', pages: [] as Record<string, unknown>[][] },
+    {
+      latest: 'v2.0.0',
+      pages: [
+        Array.from({ length: 100 }, (_, i) => ({ tag_name: `v1.${i}`, draft: false, assets: [] })),
+        [
+          { tag_name: 'hub-index-old', draft: false, published_at: '2026-01-01T00:00:00Z', assets: [{ id: 3, name: 'manifest.json' }] },
+          { tag_name: 'hub-index-new', draft: false, published_at: '2026-02-01T00:00:00Z', assets: [{ id: 1, name: 'manifest.json' }, { id: 2, name: 'hub-index.json' }] },
+          { tag_name: 'hub-index-draft', draft: true, published_at: null, assets: [{ id: 4, name: 'manifest.json' }] },
+          { tag_name: 'hub-index-malformed', draft: false, published_at: 'later', assets: 'none' }
+        ]
+      ]
+    }
+  ])('discovers the most recently published hub-index release when latest is $latest', async ({ latest, pages }) => {
+    const { manifest, bytes } = await publish(pub, '2026-02-01T00:00:00Z');
+    const fetchImpl = ((url: string | URL) => {
+      const u = String(url);
+      const page = /\/releases\?per_page=100&page=(\d+)$/.exec(u);
+      if (u.endsWith('/releases/latest')) {
+        return Promise.resolve(Response.json({
+          tag_name: latest, draft: false, assets: [{ id: 1, name: 'manifest.json' }, { id: 2, name: 'hub-index.json' }]
+        }));
+      }
+      if (page) {
+        return Promise.resolve(Response.json(pages[Number(page[1]) - 1] ?? []));
+      }
+      if (u.endsWith('/assets/1')) {
+        return Promise.resolve(Response.json(manifest));
+      }
+      return Promise.resolve(u.endsWith('/assets/2') ? new Response(bytes) : new Response('not found', { status: 404 }));
+    }) as typeof fetch;
+
+    await expect(pullHubIndex({ from: 'github:Owner/hub', store, fetchImpl })).resolves.toMatchObject({
+      from: 'github:Owner/hub@hub-index-new'
+    });
+  });
+
+  it('reports a GitHub repository without hub-index releases', async () => {
+    const fetchImpl = ((url: string | URL) => Promise.resolve(String(url).endsWith('/releases/latest')
+      ? new Response('not found', { status: 404 })
+      : Response.json([]))) as typeof fetch;
+    await expect(pullHubIndex({ from: 'github:Owner/hub', store, fetchImpl })).rejects.toMatchObject({ code: 'FETCH_FAILED' });
   });
 
   it('uses separate credentials for HTTPS downloads and GitHub attestation', async () => {

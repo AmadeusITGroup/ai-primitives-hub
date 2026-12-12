@@ -119,7 +119,9 @@ interface Location {
 }
 
 // eslint-disable-next-line @typescript-eslint/naming-convention -- GitHub REST field
-interface GithubRelease { tag_name: string; draft: boolean; assets: { id: number; name: string; size: number }[] }
+interface GithubRelease { tag_name: string; draft: boolean; published_at?: string | null; assets: { id: number; name: string; size: number }[] }
+
+const MAX_RELEASE_PAGES = 10;
 
 const sha256 = (value: Buffer | string): string => createHash('sha256').update(value).digest('hex');
 
@@ -232,15 +234,35 @@ async function githubLocation(spec: string, opts: HubIndexPullOptions, fetchImpl
     ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {})
   };
   let release: GithubRelease | undefined;
+  const readJson = async (route: string, label: string): Promise<unknown> =>
+    JSON.parse((await readBody(await fetchImpl(`${api}/repos/${owner}/${repo}${route}`, { headers }), label, 16 * 1024 * 1024)).toString('utf8'));
+  const isIndexRelease = (r: unknown): r is GithubRelease => {
+    const candidate = r as Partial<GithubRelease> | null;
+    return typeof candidate?.tag_name === 'string' && candidate.draft !== true
+      && candidate.tag_name.startsWith(HUB_INDEX_RELEASE_PREFIX)
+      && Array.isArray(candidate.assets) && candidate.assets.some((a) => a.name === MANIFEST_FILE);
+  };
   if (tag) {
-    const response = await fetchImpl(`${api}/repos/${owner}/${repo}/releases/tags/${tag}`, { headers });
-    release = JSON.parse((await readBody(response, `release ${tag}`, 16 * 1024 * 1024)).toString('utf8')) as GithubRelease;
+    release = await readJson(`/releases/tags/${tag}`, `release ${tag}`) as GithubRelease;
   } else {
-    const response = await fetchImpl(`${api}/repos/${owner}/${repo}/releases?per_page=50`, { headers });
-    const releases = JSON.parse((await readBody(response, `releases of ${owner}/${repo}`, 16 * 1024 * 1024)).toString('utf8')) as GithubRelease[];
-    // The API lists releases newest first.
-    release = releases.find((r) => !r.draft && r.tag_name.startsWith(HUB_INDEX_RELEASE_PREFIX)
-      && r.assets.some((a) => a.name === MANIFEST_FILE));
+    // Hub repositories usually mark the newest index release as latest; otherwise scan by publication
+    // time, because the release list is ordered by creation (target commit) time.
+    const latest = await readJson('/releases/latest', `latest release of ${owner}/${repo}`).catch(() => undefined);
+    if (isIndexRelease(latest)) {
+      release = latest;
+    }
+    for (let page = 1; !release && page <= MAX_RELEASE_PAGES; page++) {
+      const releases = await readJson(`/releases?per_page=100&page=${String(page)}`, `releases of ${owner}/${repo}`);
+      if (!Array.isArray(releases)) {
+        break;
+      }
+      const candidates = releases.filter((r) => isIndexRelease(r));
+      if (candidates.length > 0 || releases.length < 100) {
+        release = candidates.reduce<GithubRelease | undefined>(
+          (best, r) => (best && (best.published_at ?? '') >= (r.published_at ?? '') ? best : r), undefined);
+        break;
+      }
+    }
   }
   if (!release) {
     throw new HubIndexPullError('FETCH_FAILED', `No ${HUB_INDEX_RELEASE_PREFIX}* release with a ${MANIFEST_FILE} asset in ${owner}/${repo}`);
