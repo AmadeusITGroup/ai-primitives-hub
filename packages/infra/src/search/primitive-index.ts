@@ -666,7 +666,10 @@ export class PrimitiveIndex {
     recordEmbeddings: Record<string, Float32Array> | undefined,
     recordEmbedding: Float32Array<ArrayBufferLike> | undefined
   ): number {
-    const bm25Norm = maxScore > 0 ? raw / maxScore : 0;
+    const scale = this.ranking.keywordScale;
+    const bm25Norm = scale.kind === 'saturate' && this.hasEmbeddingQuery(query)
+      ? raw / (raw + scale.k)
+      : (maxScore > 0 ? raw / maxScore : 0);
     const ranking = query.ranking ?? 'bm25';
 
     if (ranking === 'multi' && query.queryEmbeddings && recordEmbeddings) {
