@@ -136,6 +136,48 @@ function decodeTerms(encoded: string): Map<string, number> {
 }
 
 /**
+ * Encode a vector as base64 of its little-endian float32 bytes: 4 bytes per
+ * value instead of about 20 characters of decimal JSON.
+ * @param v Vector.
+ * @returns Base64 text.
+ */
+function encodeVector(v: Float32Array): string {
+  const bytes = Buffer.alloc(v.length * 4);
+  for (const [i, x] of v.entries()) {
+    bytes.writeFloatLE(x, i * 4);
+  }
+  return bytes.toString('base64');
+}
+
+/**
+ * Decode a vector written as a JSON array or by {@link encodeVector}.
+ * @param v Persisted vector.
+ * @returns The vector.
+ */
+function decodeVector(v: number[] | string): Float32Array {
+  if (typeof v !== 'string') {
+    return new Float32Array(v);
+  }
+  const bytes = Buffer.from(v, 'base64');
+  const out = new Float32Array(Math.floor(bytes.length / 4));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = bytes.readFloatLE(i * 4);
+  }
+  return out;
+}
+
+/**
+ * Index file schema for a ranking version. Version 1 indexes keep schema 1.
+ * Schema 2 adds the ranking version and base64 vectors; a build that only
+ * knows schema 1 refuses the file instead of ranking it wrongly.
+ * @param ranking Ranking version of the index.
+ * @returns Schema version to write.
+ */
+function schemaVersionFor(ranking: RankingConfig): number {
+  return ranking.version === 1 ? 1 : 2;
+}
+
+/**
  * Drop the whole body text from a primitive once its terms are indexed.
  * @param p Harvested primitive.
  * @returns The primitive without `bodyText`.
@@ -545,7 +587,7 @@ export class PrimitiveIndex {
     this.rebuildFacets();
     this.meta = {
       ...this.meta,
-      schemaVersion: 1,
+      schemaVersion: schemaVersionFor(ranking),
       builtAt: new Date().toISOString(),
       hubId: opts.hubId ?? this.meta.hubId,
       sourceRevision: opts.sourceRevision ?? this.meta.sourceRevision,
@@ -1149,13 +1191,14 @@ export class PrimitiveIndex {
         if (r.bodyCounts && r.bodyCounts.size > 0) {
           entry.bodyTerms = encodeTerms(r.bodyCounts);
         }
+        const persistVector = this.meta.schemaVersion >= 2 ? encodeVector : (v: Float32Array): number[] => Array.from(v);
         if (r.embeddings && Object.keys(r.embeddings).length > 0) {
           entry.embeddings = Object.fromEntries(
-            Object.entries(r.embeddings).map(([k, v]) => [k, Array.from(v)])
+            Object.entries(r.embeddings).map(([k, v]) => [k, persistVector(v)])
           );
         }
         if (r.embedding) {
-          entry.embedding = Array.from(r.embedding);
+          entry.embedding = persistVector(r.embedding);
         }
         return entry;
       }),
@@ -1179,10 +1222,10 @@ export class PrimitiveIndex {
       searchProfileId?: string | null;
       rankingVersion?: number;
       embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
-      primitives: (Primitive & { embedding?: number[]; embeddings?: Record<string, number[]>; bodyTerms?: string })[];
+      primitives: (Primitive & { embedding?: number[] | string; embeddings?: Record<string, number[] | string>; bodyTerms?: string })[];
       shortlists?: Shortlist[];
     };
-    if (!data?.schemaVersion || data.schemaVersion !== 1) {
+    if (!data?.schemaVersion || (data.schemaVersion !== 1 && data.schemaVersion !== 2)) {
       throw new Error(`Unsupported primitive-index schemaVersion: ${String(data?.schemaVersion)}`);
     }
     idx.ranking = getRankingConfig(data.rankingVersion);
@@ -1197,10 +1240,10 @@ export class PrimitiveIndex {
       const embeddings: Record<string, Float32Array> = {};
       if (p.embeddings) {
         for (const [k, v] of Object.entries(p.embeddings)) {
-          embeddings[k] = new Float32Array(v);
+          embeddings[k] = decodeVector(v);
         }
       }
-      const embedding = p.embedding ? new Float32Array(p.embedding) : undefined;
+      const embedding = p.embedding ? decodeVector(p.embedding) : undefined;
       if (embedding && !embeddings.combined) {
         embeddings.combined = embedding;
       }
@@ -1234,7 +1277,7 @@ export class PrimitiveIndex {
     idx.rebuildBm25();
     idx.rebuildFacets();
     idx.meta = {
-      schemaVersion: 1,
+      schemaVersion: schemaVersionFor(idx.ranking),
       builtAt: data.builtAt ?? new Date(0).toISOString(),
       hubId: data.hubId,
       sourceRevision: data.sourceRevision ?? undefined,

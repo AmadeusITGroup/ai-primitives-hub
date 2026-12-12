@@ -120,4 +120,37 @@ describe('keyword ranking versions', () => {
       await expect(top(2)).resolves.toBe('strong');
     });
   });
+
+  describe('persisted vectors', () => {
+    const vectors = [new Float32Array([0.1, -0.25, 3.5e-8]), new Float32Array([1, 0, -1])];
+    const embeddings = {
+      name: 'fake',
+      dim: 3,
+      embed: (texts: string[]) => Promise.resolve(texts.map((_, i) => vectors[i % 2]))
+    };
+    const build = (rankingVersion: 1 | 2): Promise<PrimitiveIndex> =>
+      PrimitiveIndex.buildFromPrimitives([mkP('a', 'alpha'), mkP('b', 'beta')], { embeddings, rankingVersion });
+
+    it('writes version 2 indexes with schema 2 and base64 vectors that load back exactly', async () => {
+      const json = (await build(2)).toJSON() as { schemaVersion: number; primitives: { embedding?: unknown }[] };
+      expect(json.schemaVersion).toBe(2);
+      expect(typeof json.primitives[0].embedding).toBe('string');
+      const loaded = PrimitiveIndex.fromJSON(structuredClone(json));
+      const reloaded = loaded.toJSON() as { primitives: { embedding?: unknown }[] };
+      expect(reloaded.primitives.map((p) => p.embedding)).toEqual(json.primitives.map((p) => p.embedding));
+      const res = loaded.search({ q: 'alpha', ranking: 'hybrid', queryEmbedding: vectors[0] });
+      expect(res.hits[0].primitive.id).toBe('a');
+    });
+
+    it('keeps schema 1 and number arrays for version 1 indexes', async () => {
+      const json = (await build(1)).toJSON() as { schemaVersion: number; primitives: { embedding?: unknown }[] };
+      expect(json.schemaVersion).toBe(1);
+      expect(json.primitives[0].embedding).toEqual(Array.from(vectors[0]));
+    });
+
+    it('refuses an unknown schema version', () => {
+      const raw = { ...(PrimitiveIndex.fromPrimitives([mkP('a', 'x')]).toJSON() as object), schemaVersion: 3 };
+      expect(() => PrimitiveIndex.fromJSON(raw)).toThrow(/Unsupported primitive-index schemaVersion: 3/);
+    });
+  });
 });
