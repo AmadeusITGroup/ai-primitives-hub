@@ -38,6 +38,14 @@ It also reports nDCG@10 for keyword and natural-language queries separately, and
 
 The corpus is laid out as one local bundle per folder (`agents`, `instructions`, `skills`).
 
+## Ranking versions
+
+An index records the keyword ranking version it was built with (`packages/infra/src/search/ranking.ts`) and tokenizes and scores with it when it is loaded. Ranking changes go into a new version, chosen through a new search profile (`bm25-v2`, `ternlight-single-v2`, `ternlight-dual-v2`), so indexes built with the `-v1` profiles keep their ranking. Searching an index with a profile of another ranking version fails with `PROFILE_MISMATCH`. Benchmark the old and new profiles together:
+
+```bash
+pnpm -C packages/app run bench:search-ranking -- --profile ternlight-dual-v1,ternlight-dual-v2
+```
+
 ## Reading the results
 
 The gold set is small and comes from one public source. Treat a difference of about 0.02 nDCG@10 as possible noise, and look at the changed queries with `--misses`.

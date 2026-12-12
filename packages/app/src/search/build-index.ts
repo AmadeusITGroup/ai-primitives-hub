@@ -377,6 +377,7 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
     previousIndex,
     changedSourceIds,
     searchProfileId: profile?.id,
+    rankingVersion: profile?.rankingVersion,
     embeddings,
     embeddingStrategy,
     onLog: options.onLog,
