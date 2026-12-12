@@ -14,20 +14,22 @@ pnpm run test:acceptance:shared-index
 ```
 
 By default the campaign builds two small synthetic embedded indexes locally.
-To exercise GitHub release downloads, use the test Hub's **exact** prerelease
-tags and a read-only token supplied through the environment:
+To exercise GitHub release downloads, run
+`node apps/vscode-extension/test/acceptance/shared-index/fixtures.js <output-dir>`
+after the build. Upload each generation's `manifest.json` and
+`primitive-index.v2.json` to a separate prerelease in a test repository and
+use the **exact** tags. Set `APH_SHARED_INDEX_TOKEN` to a read-only token for
+that repository:
 
 ```sh
-APH_SHARED_INDEX_FROM_1='github:Amadeus-xDLC/test.ai-primitives-hub-config@acceptance-shared-index-20261211-1' \
-APH_SHARED_INDEX_FROM_2='github:Amadeus-xDLC/test.ai-primitives-hub-config@acceptance-shared-index-20261211-2' \
-APH_SHARED_INDEX_TOKEN="$(gh auth token)" \
+APH_SHARED_INDEX_FROM_1='github:OWNER/TEST-REPO@acceptance-shared-index-1' \
+APH_SHARED_INDEX_FROM_2='github:OWNER/TEST-REPO@acceptance-shared-index-2' \
 pnpm run test:acceptance:shared-index
 ```
 
-These prereleases contain synthetic fixtures, not a Hub snapshot. Their tags
-deliberately do not use the `hub-index-` discovery prefix; they cannot become
-the default published index. They are not attested. Never put private source
-content or tokens into release fixtures.
+Keep fixture tags outside the `hub-index-` discovery prefix so they cannot
+become the default published index. This test does not verify attestation.
+Never put private source content or tokens into release fixtures.
 
 The CLI imports a synthetic local Hub and explicitly pulls generation one.
 The extension imports the same Hub and syncs synthetic local catalog metadata
