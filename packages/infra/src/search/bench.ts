@@ -17,7 +17,14 @@ import type {
 } from './primitive-index';
 import type {
   SearchQuery,
+  SearchResult,
 } from './types';
+
+/**
+ * Runs one query. `index bench` passes the shared `searchIndex` path, so the
+ * timing includes query embedding and the profile's ranking.
+ */
+export type BenchSearcher = (query: SearchQuery) => SearchResult | Promise<SearchResult>;
 
 export interface BenchCase {
   id: string;
@@ -35,6 +42,8 @@ export interface BenchCaseResult {
 }
 
 export interface BenchReport {
+  /** Search profile that ranked the queries, when the searcher reports it. */
+  searchProfileId?: string;
   perCase: BenchCaseResult[];
   aggregate: {
     iterations: number;
@@ -46,45 +55,34 @@ export interface BenchReport {
   };
 }
 
-/**
- * Run each case `iterations` times, collecting per-call timing.
- * Timing uses `performance.now()` so sub-millisecond precision is kept.
- * @param index    Loaded primitive index.
- * @param cases    Queries to benchmark.
- * @param iterations Repetitions per case. Default 50 — high enough to
- *                 smooth out GC jitter without ballooning runtime for
- *                 small indices.
- */
-export function runBench(index: PrimitiveIndex, cases: BenchCase[], iterations = 50): BenchReport {
-  const allMs: number[] = [];
-  const perCase: BenchCaseResult[] = [];
-  const startAll = performance.now();
+function caseResult(c: BenchCase, total: number, times: number[]): BenchCaseResult {
+  const sortedTimes = times.toSorted((a, b) => a - b);
+  // times.length >= 1 (we ran at least one iteration); the fallback
+  // keeps the type checker happy without changing the runtime value.
+  const max = sortedTimes.at(-1) ?? 0;
+  const mean = times.reduce((a, b) => a + b, 0) / times.length;
+  return {
+    id: c.id,
+    total,
+    iterations: times.length,
+    medianMs: percentile(sortedTimes, 0.5),
+    p95Ms: percentile(sortedTimes, 0.95),
+    maxMs: max,
+    meanMs: mean
+  };
+}
 
-  for (const c of cases) {
-    const times: number[] = [];
-    let total = 0;
-    for (let i = 0; i < iterations; i++) {
-      const t0 = performance.now();
-      const res = index.search(c.query);
-      const t1 = performance.now();
-      total = res.total;
-      times.push(t1 - t0);
-      allMs.push(t1 - t0);
-    }
-    const sortedTimes = times.toSorted((a, b) => a - b);
-    const median = percentile(sortedTimes, 0.5);
-    const p95 = percentile(sortedTimes, 0.95);
-    // times.length >= 1 (we ran at least one iteration); the fallback
-    // keeps the type checker happy without changing the runtime value.
-    const max = sortedTimes.at(-1) ?? 0;
-    const mean = times.reduce((a, b) => a + b, 0) / times.length;
-    perCase.push({ id: c.id, total, iterations, medianMs: median, p95Ms: p95, maxMs: max, meanMs: mean });
-  }
-
-  const totalWallMs = performance.now() - startAll;
+function buildReport(
+  perCase: BenchCaseResult[],
+  allMs: number[],
+  iterations: number,
+  totalWallMs: number,
+  searchProfileId: string | undefined
+): BenchReport {
   const sortedAllMs = allMs.toSorted((a, b) => a - b);
   const totalQueries = perCase.reduce((acc, c) => acc + c.iterations, 0);
   return {
+    ...(searchProfileId ? { searchProfileId } : {}),
     perCase,
     aggregate: {
       iterations,
@@ -98,6 +96,66 @@ export function runBench(index: PrimitiveIndex, cases: BenchCase[], iterations =
 }
 
 /**
+ * Run each case `iterations` times against an index with keyword ranking,
+ * collecting per-call timing. Timing uses `performance.now()` so
+ * sub-millisecond precision is kept.
+ * @param index    Loaded primitive index.
+ * @param cases    Queries to benchmark.
+ * @param iterations Repetitions per case. Default 50 — high enough to
+ *                 smooth out GC jitter without ballooning runtime for
+ *                 small indices.
+ */
+export function runBench(index: PrimitiveIndex, cases: BenchCase[], iterations = 50): BenchReport {
+  const allMs: number[] = [];
+  const perCase: BenchCaseResult[] = [];
+  const startAll = performance.now();
+  for (const c of cases) {
+    const times: number[] = [];
+    let total = 0;
+    for (let i = 0; i < iterations; i++) {
+      const t0 = performance.now();
+      const res = index.search(c.query);
+      times.push(performance.now() - t0);
+      total = res.total;
+    }
+    allMs.push(...times);
+    perCase.push(caseResult(c, total, times));
+  }
+  return buildReport(perCase, allMs, iterations, performance.now() - startAll, undefined);
+}
+
+/**
+ * Run each case `iterations` times through a searcher, such as the shared
+ * `searchIndex` path, so the timing includes query embedding.
+ * @param search Runs one query.
+ * @param cases Queries to benchmark.
+ * @param iterations Repetitions per case.
+ * @returns The report, with the search profile the searcher used.
+ */
+export async function runBenchWith(search: BenchSearcher, cases: BenchCase[], iterations = 50): Promise<BenchReport> {
+  const allMs: number[] = [];
+  const perCase: BenchCaseResult[] = [];
+  let searchProfileId: string | undefined;
+  const startAll = performance.now();
+  for (const c of cases) {
+    const times: number[] = [];
+    let total = 0;
+    for (let i = 0; i < iterations; i++) {
+      const t0 = performance.now();
+      const res = await search(c.query);
+      times.push(performance.now() - t0);
+      total = res.total;
+      if (c.query.q?.trim()) {
+        searchProfileId ??= res.searchProfileId;
+      }
+    }
+    allMs.push(...times);
+    perCase.push(caseResult(c, total, times));
+  }
+  return buildReport(perCase, allMs, iterations, performance.now() - startAll, searchProfileId);
+}
+
+/**
  * Render a bench report as markdown — per-case table + aggregate line.
  * Useful for PR descriptions and CI logs.
  * @param r
@@ -106,6 +164,7 @@ export function renderBenchReportMarkdown(r: BenchReport): string {
   const lines: string[] = [
     '## Search microbenchmark',
     '',
+    ...(r.searchProfileId ? [`- Search profile: ${r.searchProfileId}`] : []),
     `- Iterations per case: ${r.aggregate.iterations}`,
     `- Total queries: ${r.aggregate.totalQueries}`,
     `- Total wall: ${r.aggregate.totalWallMs.toFixed(1)} ms`,
