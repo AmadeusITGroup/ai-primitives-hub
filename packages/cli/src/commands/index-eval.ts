@@ -12,8 +12,6 @@
 import * as fs from 'node:fs';
 import {
   createIndexSearcher,
-  SEARCH_PROFILES,
-  type SearchProfileId,
 } from '@ai-primitives-hub/app';
 import {
   defaultIndexFile,
@@ -33,6 +31,10 @@ import {
   type OutputFormat,
   RegistryError,
 } from '../framework';
+import {
+  profileId,
+  validateProfile,
+} from './search-profile-flag';
 
 /**
  * Index eval command class.
@@ -92,7 +94,7 @@ export class IndexEvalCommand extends Command {
     try {
       const raw = fs.readFileSync(this.gold, 'utf8');
       const parsed = JSON.parse(raw) as { cases: PatternCase[] };
-      const search = createIndexSearcher({ indexPath, profile: this.profile as SearchProfileId | undefined });
+      const search = createIndexSearcher({ indexPath, profile: profileId(this.profile) });
       report = await runPatternEvalWith(search, parsed.cases);
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : String(cause);
@@ -120,21 +122,4 @@ export class IndexEvalCommand extends Command {
     // Non-zero exit when any case failed so CI treats it as a fail.
     return report.aggregate.failed > 0 ? 1 : 0;
   }
-}
-
-/**
- * Check a `--profile` value against the shared profiles.
- * @param command Command name for the message.
- * @param profile Value of `--profile`, if given.
- * @returns A usage error, or undefined when the value is valid or absent.
- */
-export function validateProfile(command: string, profile: string | undefined): RegistryError | undefined {
-  if (profile === undefined || Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, profile)) {
-    return undefined;
-  }
-  return new RegistryError({
-    code: 'USAGE.INVALID_FLAG',
-    message: `${command}: unknown --profile ${profile}`,
-    hint: `Use one of: ${Object.keys(SEARCH_PROFILES).join(', ')}`
-  });
 }
