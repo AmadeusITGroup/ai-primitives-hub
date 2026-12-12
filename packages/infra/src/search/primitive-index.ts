@@ -90,7 +90,7 @@ interface InternalRecord {
  * @param p Primitive to tokenize.
  * @returns Tokenized fields for BM25 indexing.
  */
-function tokenizeFields(p: Primitive): FieldTokens {
+export function tokenizeFields(p: Primitive): FieldTokens {
   return {
     title: tokenize(p.title),
     tags: tokenize(p.tags.join(' ')),

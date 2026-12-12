@@ -1,0 +1,385 @@
+/**
+ * Read-only search over a SQLite primitive index, queried in place.
+ *
+ * Opening reads only the dictionaries and per-document columns; postings are
+ * read per query term, vectors on the first semantic query, and primitives
+ * for the returned page. Ranking reproduces {@link PrimitiveIndex.search}
+ * over the latest version of every bundle; {@link SqliteSearchIndex.get}
+ * still resolves every stored version.
+ * @module search/sqlite-search-index
+ */
+
+import {
+  isBundleRefInstalled,
+  normalizeInstalledBundleKeys,
+} from '@ai-primitives-hub/core';
+import type {
+  SqliteSearchMeta,
+} from '../stores/sqlite-index-store';
+import {
+  tokenize,
+} from './tokenizer';
+import {
+  BM25,
+  FIELD_WEIGHTS,
+  HYBRID_ALPHA,
+  SEARCHABLE_FIELDS,
+} from './tuning';
+import type {
+  IndexStats,
+  MatchExplanation,
+  Primitive,
+  SearchHit,
+  SearchQuery,
+  SearchResult,
+} from './types';
+
+type Database = import('node:sqlite').DatabaseSync;
+type Header = {
+  hubId?: string;
+  sourceRevision?: string | null;
+  sourceRevisions?: Record<string, string>;
+  searchProfileId?: string | null;
+  embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string; model?: string } | null;
+  search?: SqliteSearchMeta;
+};
+
+const POSTINGS_CACHE_SIZE = 4096;
+
+const sqlite = (): typeof import('node:sqlite') => process.getBuiltinModule('node:sqlite');
+
+// Copies so that typed views are aligned regardless of the BLOB's offset.
+const uint32 = (data: Uint8Array): Uint32Array => new Uint32Array(data.slice().buffer);
+
+/**
+ * Searchable view of a SQLite primitive index; see the module documentation.
+ */
+export class SqliteSearchIndex {
+  private readonly postingsCache = new Map<string, Uint32Array>();
+  private vectors?: Map<string, { matrix: Int8Array; scales: Float32Array; norms: Float64Array }>;
+  private readonly lowerTags: string[];
+  private readonly avgLens: number[];
+
+  private constructor(
+    private readonly db: Database,
+    private readonly header: Header,
+    private readonly meta: SqliteSearchMeta,
+    private readonly columns: Record<'ord' | 'kind' | 'bundle' | 'tagOffsets' | 'tags' | 'lens', Uint32Array>
+  ) {
+    this.lowerTags = meta.tags.map((tag) => tag.toLowerCase());
+    this.avgLens = meta.fieldTotals.map((total) => (meta.docCount > 0 ? total / meta.docCount : 0) || 1);
+  }
+
+  private filter(query: SearchQuery): Uint8Array {
+    const { kinds, bundles, tags, lowerTags } = { ...this.meta, lowerTags: this.lowerTags };
+    const allowed = <T>(list: T[], values: string[] | undefined, key: (item: T, i: number) => string): Uint8Array | undefined => {
+      if (!values || values.length === 0) {
+        return undefined;
+      }
+      const set = new Set(values);
+      return Uint8Array.from(list, (item, i) => (set.has(key(item, i)) ? 1 : 0));
+    };
+    const kindOk = allowed(kinds, query.kinds, (name) => name);
+    const sourceOk = allowed(bundles, query.sources, (ref) => ref.sourceId);
+    const bundleOk = allowed(bundles, query.bundles, (ref) => ref.bundleId);
+    const tagOk = allowed(tags, query.tags?.map((tag) => tag.toLowerCase()), (_tag, i) => lowerTags[i]);
+    let installedOk: Uint8Array | undefined;
+    if (query.installedOnly) {
+      const keys = query.installedBundleKeys && normalizeInstalledBundleKeys(query.installedBundleKeys);
+      installedOk = Uint8Array.from(bundles, (ref) => (
+        keys ? isBundleRefInstalled(ref, keys) : ref.installed
+      )
+        ? 1
+        : 0);
+    }
+
+    const { kind, bundle, tagOffsets, tags: docTags } = this.columns;
+    const candidates = new Uint8Array(this.meta.docCount);
+    for (let doc = 0; doc < candidates.length; doc++) {
+      if ((kindOk && !kindOk[kind[doc]])
+        || (sourceOk && !sourceOk[bundle[doc]])
+        || (bundleOk && !bundleOk[bundle[doc]])
+        || (installedOk && !installedOk[bundle[doc]])) {
+        continue;
+      }
+      if (tagOk && !docTags.subarray(tagOffsets[doc], tagOffsets[doc + 1]).some((tag) => tagOk[tag])) {
+        continue;
+      }
+      candidates[doc] = 1;
+    }
+    return candidates;
+  }
+
+  private postings(field: string, term: string): Uint32Array {
+    const key = `${field}\u0000${term}`;
+    let list = this.postingsCache.get(key);
+    if (list) {
+      this.postingsCache.delete(key);
+    } else {
+      const row = this.db.prepare('SELECT data FROM postings WHERE field = ? AND term = ?').get(field, term) as { data: Uint8Array } | undefined;
+      list = row ? uint32(row.data) : new Uint32Array(0);
+      if (this.postingsCache.size >= POSTINGS_CACHE_SIZE) {
+        this.postingsCache.delete(this.postingsCache.keys().next().value!);
+      }
+    }
+    this.postingsCache.set(key, list);
+    return list;
+  }
+
+  /**
+   * Final score, mirroring `PrimitiveIndex.computeScore`.
+   * @param doc Document number.
+   * @param raw Raw BM25 score.
+   * @param maxScore Highest raw BM25 score among the ranked documents.
+   * @param query Search query.
+   */
+  private computeScore(doc: number, raw: number, maxScore: number, query: SearchQuery): number {
+    const bm25Norm = maxScore > 0 ? raw / maxScore : 0;
+    const ranking = query.ranking ?? 'bm25';
+    const streams = this.meta.streams;
+    if (ranking === 'multi' && query.queryEmbeddings && streams.length > 0) {
+      const matching = streams.filter((stream) => query.queryEmbeddings?.[stream]);
+      if (matching.length === 0) {
+        return bm25Norm;
+      }
+      const weights = query.embeddingWeights ?? {};
+      const bm25Weight = weights.bm25 ?? HYBRID_ALPHA;
+      const total = matching.reduce((sum, stream) => sum + (weights[stream] ?? 0), 0);
+      const defaultWeight = total > 0 ? 0 : (1 - bm25Weight) / matching.length;
+      let multiScore = bm25Weight * bm25Norm;
+      for (const stream of matching) {
+        multiScore += (weights[stream] ?? defaultWeight) * Math.max(0, this.cosine(doc, stream, query.queryEmbeddings[stream]));
+      }
+      return multiScore;
+    }
+    let score = HYBRID_ALPHA * bm25Norm;
+    if (ranking === 'hybrid' && query.queryEmbedding && streams.includes('combined')) {
+      score += (1 - HYBRID_ALPHA) * Math.max(0, this.cosine(doc, 'combined', query.queryEmbedding));
+    }
+    return score;
+  }
+
+  /**
+   * Cosine similarity with the same float32 inputs and float64 accumulation as `PrimitiveIndex`.
+   * @param doc Document number.
+   * @param stream Embedding stream.
+   * @param query Query vector.
+   */
+  private cosine(doc: number, stream: string, query: Float32Array): number {
+    const { dim } = this.meta;
+    if (query.length !== dim || dim === 0) {
+      return 0;
+    }
+    const { matrix, scales, norms } = this.loadVectors().get(stream)!;
+    const scale = scales[doc];
+    let dot = 0;
+    let nb = 0;
+    for (let i = 0, base = doc * dim; i < dim; i++) {
+      dot += Math.fround(matrix[base + i] * scale) * query[i];
+      nb += query[i] * query[i];
+    }
+    const denom = Math.sqrt(norms[doc]) * Math.sqrt(nb);
+    return denom === 0 ? 0 : dot / denom;
+  }
+
+  private loadVectors(): NonNullable<SqliteSearchIndex['vectors']> {
+    if (!this.vectors) {
+      const { docCount, dim, streams } = this.meta;
+      const blob = this.db.prepare('SELECT data FROM blobs WHERE name = ?');
+      this.vectors = new Map(streams.map((stream) => {
+        const raw = (blob.get(`vec.${stream}`) as { data: Uint8Array }).data;
+        const matrix = new Int8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        const scales = new Float32Array((blob.get(`scale.${stream}`) as { data: Uint8Array }).data.slice().buffer);
+        const norms = new Float64Array(docCount);
+        for (let doc = 0; doc < docCount; doc++) {
+          let sum = 0;
+          for (let i = doc * dim; i < (doc + 1) * dim; i++) {
+            const value = Math.fround(matrix[i] * scales[doc]);
+            sum += value * value;
+          }
+          norms[doc] = sum;
+        }
+        return [stream, { matrix, scales, norms }];
+      }));
+    }
+    return this.vectors;
+  }
+
+  private facetCounts(candidates: Uint8Array): SearchResult['facets'] {
+    const facets: SearchResult['facets'] = { kinds: {}, sources: {}, tags: {} };
+    const increment = (counts: Record<string, number>, key: string): void => {
+      counts[key] = (counts[key] ?? 0) + 1;
+    };
+    const { kind, bundle, tagOffsets, tags } = this.columns;
+    for (const [doc, candidate] of candidates.entries()) {
+      if (!candidate) {
+        continue;
+      }
+      increment(facets.kinds, this.meta.kinds[kind[doc]]);
+      increment(facets.sources, this.meta.bundles[bundle[doc]].sourceId);
+      for (let t = tagOffsets[doc]; t < tagOffsets[doc + 1]; t++) {
+        increment(facets.tags, this.meta.tags[tags[t]]);
+      }
+    }
+    return facets;
+  }
+
+  /**
+   * Open a SQLite index written by `saveIndexSqlite`.
+   * @param filePath Path to the SQLite file.
+   */
+  public static open(filePath: string): SqliteSearchIndex {
+    const db = new (sqlite().DatabaseSync)(filePath, { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[];
+      const header = Object.fromEntries(rows.map((row) => [row.key, JSON.parse(row.value) as unknown])) as Header;
+      if (!header.search) {
+        throw new Error(`${filePath} has no search view`);
+      }
+      const blob = db.prepare('SELECT data FROM blobs WHERE name = ?');
+      const column = (name: string): Uint32Array => uint32((blob.get(`doc.${name}`) as { data: Uint8Array }).data);
+      return new SqliteSearchIndex(db, header, header.search, {
+        ord: column('ord'), kind: column('kind'), bundle: column('bundle'),
+        tagOffsets: column('tagOffsets'), tags: column('tags'), lens: column('lens')
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  /** Close the underlying database. */
+  public close(): void {
+    this.db.close();
+  }
+
+  /**
+   * Get a primitive of any stored version.
+   * @param primitiveId Primitive ID.
+   */
+  public get(primitiveId: string): Primitive | undefined {
+    const row = this.db.prepare('SELECT data FROM primitives WHERE id = ?').get(primitiveId) as { data: string } | undefined;
+    return row && parsePrimitive(row.data);
+  }
+
+  /** Statistics of the whole index, every version included. */
+  public stats(): IndexStats {
+    return { ...this.meta.stats };
+  }
+
+  /** Per-source revision map, when available. */
+  public getSourceRevisions(): Readonly<Record<string, string>> | undefined {
+    return this.header.sourceRevisions ? { ...this.header.sourceRevisions } : undefined;
+  }
+
+  /** Search metadata, as {@link PrimitiveIndex.getSearchMetadata}. */
+  public getSearchMetadata(): {
+    hubId?: string;
+    sourceRevision?: string;
+    searchProfileId?: string;
+    embeddingsMeta?: NonNullable<Header['embeddingsMeta']>;
+  } {
+    const { hubId, sourceRevision, searchProfileId, embeddingsMeta } = this.header;
+    return {
+      hubId,
+      sourceRevision: sourceRevision ?? undefined,
+      searchProfileId: searchProfileId ?? undefined,
+      embeddingsMeta: embeddingsMeta ? { ...embeddingsMeta } : undefined
+    };
+  }
+
+  /**
+   * Search the latest version of every bundle.
+   * @param query Search query.
+   */
+  public search(query: SearchQuery): SearchResult {
+    const t0 = Date.now();
+    const n = this.meta.docCount;
+    const candidates = this.filter(query);
+    const scores = new Float64Array(n);
+    const matched = new Uint8Array(n);
+    const explanations = query.explain ? new Map<number, MatchExplanation[]>() : undefined;
+    const qTokens = query.q ? tokenize(query.q) : [];
+    for (const [f, field] of SEARCHABLE_FIELDS.entries()) {
+      for (const term of new Set(qTokens)) {
+        const list = this.postings(field, term);
+        const idf = Math.max(Math.log(1 + (n - list.length / 2 + 0.5) / (list.length / 2 + 0.5)), 0);
+        if (list.length === 0 || idf === 0) {
+          continue;
+        }
+        for (let i = 0; i < list.length; i += 2) {
+          const doc = list[i];
+          if (!candidates[doc]) {
+            continue;
+          }
+          const tf = list[i + 1];
+          const norm = 1 - BM25.b + BM25.b * (this.columns.lens[f * n + doc] / this.avgLens[f]);
+          const contribution = FIELD_WEIGHTS[field] * idf * ((tf * (BM25.k1 + 1)) / (tf + BM25.k1 * norm));
+          scores[doc] += contribution;
+          matched[doc] = 1;
+          if (explanations) {
+            explanations.set(doc, [...explanations.get(doc) ?? [], { field, term, weight: FIELD_WEIGHTS[field], contribution }]);
+          }
+        }
+      }
+    }
+
+    const semantic = hasEmbeddingQuery(query);
+    const seedAll = qTokens.length === 0 || semantic;
+    let maxScore = 0;
+    const docs: number[] = [];
+    for (let doc = 0; doc < n; doc++) {
+      if (candidates[doc] && (seedAll || matched[doc])) {
+        docs.push(doc);
+        maxScore = Math.max(maxScore, scores[doc]);
+      }
+    }
+    let ranked = docs
+      .map((doc) => ({ doc, score: this.computeScore(doc, scores[doc], maxScore, query) }))
+      .toSorted((a, b) => b.score - a.score || a.doc - b.doc);
+    if ((query.minScore !== undefined || query.minRelativeScore !== undefined) && ranked.length > 0
+      && (query.q?.trim() || semantic)) {
+      const threshold = Math.max(query.minScore ?? 0, ranked[0].score * (query.minRelativeScore ?? 0));
+      ranked = ranked.filter((hit) => hit.score >= threshold);
+    }
+
+    const offset = query.offset ?? 0;
+    const installedKeys = query.installedBundleKeys && normalizeInstalledBundleKeys(query.installedBundleKeys);
+    const primitive = this.db.prepare('SELECT data FROM primitives WHERE ord = ?');
+    const hits = ranked.slice(offset, offset + (query.limit ?? 20)).map(({ doc, score }): SearchHit => {
+      const p = parsePrimitive((primitive.get(this.columns.ord[doc]) as { data: string }).data);
+      return {
+        primitive: installedKeys
+          ? { ...p, bundle: { ...p.bundle, installed: isBundleRefInstalled(p.bundle, installedKeys) } }
+          : p,
+        score,
+        matches: explanations?.get(doc)
+      };
+    });
+    return { total: ranked.length, hits, facets: this.facetCounts(candidates), tookMs: Date.now() - t0 };
+  }
+}
+
+/**
+ * Whether the query carries embeddings for semantic ranking, as in `PrimitiveIndex`.
+ * @param query Search query.
+ */
+function hasEmbeddingQuery(query: SearchQuery): boolean {
+  if (query.ranking === 'hybrid') {
+    return !!query.queryEmbedding;
+  }
+  return query.ranking === 'multi' && !!query.queryEmbeddings && Object.keys(query.queryEmbeddings).length > 0;
+}
+
+function parsePrimitive(data: string): Primitive {
+  const { embedding: _embedding, embeddings: _embeddings, ...primitive } = JSON.parse(data) as Primitive & Record<string, unknown>;
+  return primitive;
+}
+
+/**
+ * Open a SQLite primitive index for in-place search.
+ * @param filePath Path to the SQLite file.
+ */
+export function openSqliteIndex(filePath: string): SqliteSearchIndex {
+  return SqliteSearchIndex.open(filePath);
+}
