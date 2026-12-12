@@ -2,7 +2,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  compareSemverIfValid,
   getBundleRefKey,
   type Primitive,
 } from '@ai-primitives-hub/core';
@@ -72,18 +71,6 @@ function corpus(): Primitive[] {
   return primitives;
 }
 
-function latestOnly(primitives: Primitive[]): Primitive[] {
-  const latest = new Map<string, string>();
-  for (const p of primitives) {
-    const key = `${p.bundle.sourceId}/${p.bundle.bundleId}`;
-    const current = latest.get(key);
-    if (!current || compareSemverIfValid(p.bundle.bundleVersion, current)! > 0) {
-      latest.set(key, p.bundle.bundleVersion);
-    }
-  }
-  return primitives.filter((p) => latest.get(`${p.bundle.sourceId}/${p.bundle.bundleId}`) === p.bundle.bundleVersion);
-}
-
 const embedder: EmbeddingProvider = {
   name: 'fake',
   model: 'fake@1',
@@ -106,7 +93,6 @@ const view = (result: SearchResult): unknown => ({
 
 describe('SQLite search index', () => {
   const all = corpus();
-  const latest = latestOnly(all);
   const installedKeys = [getBundleRefKey({ sourceId: 'source-2', bundleId: 'bundle-2', bundleVersion: '1.10.0' })];
   const opened: SqliteSearchIndex[] = [];
   let dir: string;
@@ -132,7 +118,7 @@ describe('SQLite search index', () => {
     full: PrimitiveIndex; reference: PrimitiveIndex; file: string;
   }> => {
     const full = await PrimitiveIndex.buildFromPrimitives(all, { hubId: 'hub', sourceRevisions: { 'source-0': 'r0' }, ...opts });
-    const reference = PrimitiveIndex.fromJSON((await PrimitiveIndex.buildFromPrimitives(latest, opts)).toJSON());
+    const reference = PrimitiveIndex.fromJSON(full.toJSON());
     const file = path.join(dir, `${String(opts?.embeddingStrategy ?? 'bm25')}.sqlite`);
     saveIndexSqlite(full, file);
     return { full, reference, file };
@@ -151,7 +137,7 @@ describe('SQLite search index', () => {
     { installedOnly: true, installedBundleKeys: installedKeys },
     { q: 'data', installedBundleKeys: installedKeys },
     { q: 'absentword' }
-  ])('ranks the latest versions like PrimitiveIndex for %j', async (query) => {
+  ])('ranks the latest versions like a multi-version PrimitiveIndex for %j', async (query) => {
     const { reference, file } = await build({});
     expect(view(open(file).search(query))).toEqual(view(reference.search(query)));
   });

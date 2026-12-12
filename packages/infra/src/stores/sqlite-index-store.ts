@@ -17,10 +17,10 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  compareSemverIfValid,
   type Primitive,
 } from '@ai-primitives-hub/core';
 import {
+  latestBundleVersions,
   PrimitiveIndex,
   tokenizeFields,
 } from '../search/primitive-index';
@@ -237,18 +237,8 @@ export function toPrimitive(row: { id: string; bundle: string; data: string }): 
  * @param primitives Persisted primitives in index order.
  */
 function searchDocuments(primitives: PersistedPrimitive[]): number[] {
-  const latest = new Map<string, string>();
-  for (const { bundle } of primitives) {
-    const key = `${bundle.sourceId}\u0000${bundle.bundleId}`;
-    const current = latest.get(key);
-    if (current === undefined || (compareSemverIfValid(bundle.bundleVersion, current) ?? 0) >= 0) {
-      latest.set(key, bundle.bundleVersion);
-    }
-  }
-  const docs = [...primitives.keys()].filter((ord) => {
-    const { bundle } = primitives[ord];
-    return latest.get(`${bundle.sourceId}\u0000${bundle.bundleId}`) === bundle.bundleVersion;
-  });
+  const isLatest = latestBundleVersions(primitives.map((p) => p.bundle));
+  const docs = [...primitives.keys()].filter((ord) => isLatest(primitives[ord].bundle));
   return docs.toSorted((a, b) => {
     const pa = primitives[a];
     const pb = primitives[b];

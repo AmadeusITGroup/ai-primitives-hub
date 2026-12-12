@@ -154,9 +154,27 @@ function randomId(prefix: string): string {
  * PrimitiveIndex — BM25-powered search index for agentic primitives.
  * Supports text search via BM25 and optional hybrid search with embeddings.
  */
+/**
+ * Predicate selecting the latest version of every bundle, the only one search
+ * ranks; equal or unordered versions resolve to the last in index order.
+ * @param bundles Bundles of the indexed primitives, in index order.
+ */
+export function latestBundleVersions(bundles: Iterable<Primitive['bundle']>): (bundle: Primitive['bundle']) => boolean {
+  const key = (bundle: Primitive['bundle']): string => `${bundle.sourceId}\u0000${bundle.bundleId}`;
+  const latest = new Map<string, string>();
+  for (const bundle of bundles) {
+    const current = latest.get(key(bundle));
+    if (current === undefined || (compareSemverIfValid(bundle.bundleVersion, current) ?? 0) >= 0) {
+      latest.set(key(bundle), bundle.bundleVersion);
+    }
+  }
+  return (bundle) => latest.get(key(bundle)) === bundle.bundleVersion;
+}
+
 export class PrimitiveIndex {
   private records: InternalRecord[] = [];
   private byId = new Map<string, number>(); // primitiveId → records idx
+  private searchable = new Set<number>(); // records of the latest bundle versions
   private bm25!: Bm25Engine;
   private facets!: {
     kind: Map<string, Set<number>>;
@@ -528,8 +546,10 @@ export class PrimitiveIndex {
    * Rebuild the BM25 index from current records.
    */
   private rebuildBm25(): void {
+    const isLatest = latestBundleVersions(this.records.map((r) => r.primitive.bundle));
+    this.searchable = new Set(this.records.flatMap((r, i) => (isLatest(r.primitive.bundle) ? [i] : [])));
     this.bm25 = new Bm25Engine(
-      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields }))
+      this.records.map((r, i) => (this.searchable.has(i) ? { id: r.primitive.id, fields: r.fields } : undefined))
     );
   }
 
@@ -563,11 +583,7 @@ export class PrimitiveIndex {
    * @returns Set of record indices matching the filters.
    */
   private filter(query: SearchQuery): Set<number> {
-    const all = new Set<number>();
-    for (let i = 0; i < this.records.length; i++) {
-      all.add(i);
-    }
-    let candidates = all;
+    let candidates = this.searchable;
     candidates = intersectFacet(candidates, this.facets.kind, query.kinds);
     candidates = intersectFacet(candidates, this.facets.source, query.sources);
     candidates = intersectFacet(candidates, this.facets.bundle, query.bundles);
