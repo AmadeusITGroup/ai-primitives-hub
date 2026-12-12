@@ -36,7 +36,9 @@ const RANKING_V1: RankingConfig = {
 
 const RANKING_V2: RankingConfig = {
   ...RANKING_V1,
-  version: 2
+  version: 2,
+  // Plurals match their singular and letters split from digits (#796).
+  tokenize: (text) => tokenize(text, { stemmer: 'v2', splitDigits: true })
 };
 
 /**
