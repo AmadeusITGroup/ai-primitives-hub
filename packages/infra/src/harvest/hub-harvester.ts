@@ -55,6 +55,9 @@ import {
   PrimitiveIndex,
 } from '../search/primitive-index';
 import type {
+  RankingVersion,
+} from '../search/ranking';
+import type {
   BundleProvider,
   EmbeddingProvider,
   IndexStats,
@@ -242,6 +245,8 @@ export interface HubHarvestPipelineOptions {
   embeddingStrategy?: 'single' | 'dual';
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
+  /** Keyword ranking version of that profile. Default: 1. */
+  rankingVersion?: RankingVersion;
   /** Stable hub identity used by the shared namespaced index store. */
   hubId?: string;
   /** Optional shared namespaced index location resolver. */
@@ -703,6 +708,7 @@ async function runHarvester(
     embeddings: opts.embeddings,
     embeddingStrategy: opts.embeddingStrategy,
     searchProfileId: opts.searchProfileId,
+    rankingVersion: opts.rankingVersion,
     hubId,
     sourcePreflightRevisions,
     previousIndex
@@ -792,6 +798,8 @@ export interface HubHarvesterOptions {
   embeddingStrategy?: 'single' | 'dual';
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
+  /** Keyword ranking version of that profile. Default: 1. */
+  rankingVersion?: RankingVersion;
   /** Stable hub identity stored in index metadata. */
   hubId?: string;
   /** Optional prior index instance used to reuse embeddings on warm runs. */
@@ -891,6 +899,7 @@ export class HubHarvester {
       embeddings: this.opts.embeddings,
       embeddingStrategy: this.opts.embeddingStrategy,
       searchProfileId: this.opts.searchProfileId,
+      rankingVersion: this.opts.rankingVersion,
       onLog: this.opts.onLog
     });
     const summary = log.summary();

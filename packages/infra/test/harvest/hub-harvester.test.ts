@@ -394,6 +394,25 @@ items:
     expect(logs.filter((msg) => msg.startsWith('warning: source ac (awesome-copilot) has no collections/*.collection.yml at plugins-sha'))).toHaveLength(1);
   });
 
+  it('builds the index with the requested keyword ranking version', async () => {
+    const skillBytes = Buffer.from('---\nname: s\ndescription: d\n---\n', 'utf8');
+    const skillSha = computeGitBlobSha(skillBytes);
+    const client = new FakeGitHubApi();
+    seedRepo(client, 'o', 'r', 'sha1', [
+      { path: 'skills/s/SKILL.md', sha: skillSha, size: skillBytes.length }
+    ], new Map([[skillSha, skillBytes]]));
+    const h = new HubHarvester({
+      sources: [{ id: 'src', name: 'src', type: 'github', url: 'https://github.com/o/r', owner: 'o', repo: 'r', branch: 'main' }],
+      client,
+      cache: new BlobCache(path.join(tmp, 'blobs')),
+      progressFile: path.join(tmp, 'progress.jsonl'),
+      searchProfileId: 'bm25-v2',
+      rankingVersion: 2
+    });
+    const r = await h.run();
+    expect(r.index.getMetadata()).toMatchObject({ searchProfileId: 'bm25-v2', rankingVersion: 2 });
+  });
+
   it('extracts mcp-server primitives from a plugin with mcp.items', async () => {
     const manifestBody = Buffer.from(JSON.stringify({
       id: 'mcp-pl', name: 'mcp-pl', description: 'has mcp',
