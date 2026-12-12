@@ -149,12 +149,12 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
       query.ranking = 'hybrid';
       query.queryEmbedding = queryEmbedding;
     } else {
+      // Every stream is compared with the same query text, so embed it once.
       const names = streamNames(meta.embeddingsMeta.embeddingStrategy, true);
-      const inputs = names.map(() => query.q!);
-      const vectors = await provider.embed(inputs);
+      const [queryEmbedding] = await provider.embed([query.q!]);
       const queryEmbeddings: Record<string, Float32Array> = {};
-      for (const [i, name] of names.entries()) {
-        queryEmbeddings[name] = vectors[i]!;
+      for (const name of names) {
+        queryEmbeddings[name] = queryEmbedding;
       }
       query.ranking = 'multi';
       query.queryEmbeddings = queryEmbeddings;
