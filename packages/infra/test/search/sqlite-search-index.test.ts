@@ -17,7 +17,7 @@ import {
 } from '../../src/search/primitive-index';
 import {
   openSqliteIndex,
-  type SqliteSearchIndex,
+  SqliteSearchIndex,
 } from '../../src/search/sqlite-search-index';
 import type {
   EmbeddingProvider,
@@ -167,5 +167,31 @@ describe('SQLite search index', () => {
     expect(index.hasCompleteEmbeddings(['metadata', 'body'], embedder.dim)).toBe(true);
     expect(index.hasCompleteEmbeddings(['combined'], embedder.dim)).toBe(false);
     expect(index.hasCompleteEmbeddings(['metadata'], embedder.dim + 1)).toBe(false);
+  });
+
+  it.each<SearchQuery>([
+    { q: 'rust debug' },
+    {},
+    { q: 'cloud docs', explain: true, kinds: ['skill', 'prompt'] },
+    { q: 'security api', minScore: 0.2, minRelativeScore: 0.5 },
+    { q: 'agent', sources: ['source-2'] },
+    { q: 'data', installedOnly: true }
+  ])('searches a base and an overlay as one index for %j', async (query) => {
+    const opts = { embeddings: embedder, embeddingStrategy: 'dual' as const, vectorEncoding: 'i8' as const };
+    const { file } = await build(opts);
+    const shard = async (name: string, keep: (p: Primitive) => boolean): Promise<SqliteSearchIndex> => {
+      const shardFile = path.join(dir, `${name}.sqlite`);
+      saveIndexSqlite(await PrimitiveIndex.buildFromPrimitives(all.filter((p) => keep(p)), opts), shardFile);
+      return open(shardFile);
+    };
+    const base = await shard('base', (p) => p.bundle.sourceId !== 'source-2');
+    const overlay = await shard('overlay', (p) => p.bundle.sourceId === 'source-2');
+    const [vector] = await embedder.embed([query.q ?? '']);
+    const embedded: SearchQuery = { ...query, ranking: 'multi', queryEmbeddings: { metadata: vector, body: vector }, limit: 100 };
+    const unordered = (result: SearchResult): unknown => ({
+      ...view(result) as object,
+      hits: result.hits.map((h) => ({ id: h.primitive.id, score: h.score, matches: h.matches })).toSorted((a, b) => a.id.localeCompare(b.id))
+    });
+    expect(unordered(SqliteSearchIndex.searchAll([base, overlay], embedded))).toEqual(unordered(open(file).search(embedded)));
   });
 });

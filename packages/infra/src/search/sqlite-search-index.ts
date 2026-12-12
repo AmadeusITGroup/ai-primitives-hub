@@ -62,7 +62,6 @@ export class SqliteSearchIndex {
   private readonly postingsCache = new Map<string, Uint32Array>();
   private vectors?: Map<string, { matrix: Int8Array; scales: Float32Array; norms: Float64Array }>;
   private readonly lowerTags: string[];
-  private readonly avgLens: number[];
 
   private constructor(
     private readonly db: Database,
@@ -71,7 +70,6 @@ export class SqliteSearchIndex {
     private readonly columns: Record<'ord' | 'kind' | 'bundle' | 'tagOffsets' | 'tags' | 'lens', Uint32Array>
   ) {
     this.lowerTags = meta.tags.map((tag) => tag.toLowerCase());
-    this.avgLens = meta.fieldTotals.map((total) => (meta.docCount > 0 ? total / meta.docCount : 0) || 1);
   }
 
   private filter(query: SearchQuery): Uint8Array {
@@ -128,6 +126,57 @@ export class SqliteSearchIndex {
     }
     this.postingsCache.set(key, list);
     return list;
+  }
+
+  /**
+   * Raw BM25 scores of the candidates of `query` under shared corpus statistics.
+   * @param query Search query.
+   * @param terms Distinct query terms.
+   * @param idfs IDF per searchable field and term.
+   * @param avgLens Average length per searchable field.
+   * @param seedAll Whether unmatched candidates are ranked too.
+   */
+  private score(query: SearchQuery, terms: string[], idfs: number[][], avgLens: number[], seedAll: boolean): {
+    candidates: Uint8Array; ranked: Uint32Array; raw: Float64Array; maxScore: number; explanations?: Map<number, MatchExplanation[]>;
+  } {
+    const n = this.meta.docCount;
+    const candidates = this.filter(query);
+    const raw = new Float64Array(n);
+    const matched = new Uint8Array(n);
+    const explanations = query.explain ? new Map<number, MatchExplanation[]>() : undefined;
+    for (const [f, field] of SEARCHABLE_FIELDS.entries()) {
+      for (const [t, term] of terms.entries()) {
+        const idf = idfs[f][t];
+        const list = idf === 0 ? new Uint32Array(0) : this.postings(field, term);
+        for (let i = 0; i < list.length; i += 2) {
+          const doc = list[i];
+          if (!candidates[doc]) {
+            continue;
+          }
+          const tf = list[i + 1];
+          const norm = 1 - BM25.b + BM25.b * (this.columns.lens[f * n + doc] / avgLens[f]);
+          const contribution = FIELD_WEIGHTS[field] * idf * ((tf * (BM25.k1 + 1)) / (tf + BM25.k1 * norm));
+          raw[doc] += contribution;
+          matched[doc] = 1;
+          if (explanations) {
+            explanations.set(doc, [...explanations.get(doc) ?? [], { field, term, weight: FIELD_WEIGHTS[field], contribution }]);
+          }
+        }
+      }
+    }
+    let maxScore = 0;
+    const ranked: number[] = [];
+    for (const [doc, candidate] of candidates.entries()) {
+      if (candidate && (seedAll || matched[doc])) {
+        ranked.push(doc);
+        maxScore = Math.max(maxScore, raw[doc]);
+      }
+    }
+    return { candidates, ranked: Uint32Array.from(ranked), raw, maxScore, explanations };
+  }
+
+  private primitiveAt(doc: number): Primitive {
+    return parsePrimitive(this.db.prepare(`${PRIMITIVE_ROW} WHERE p.ord = ?`).get(this.columns.ord[doc]) as PrimitiveRow);
   }
 
   /**
@@ -319,70 +368,68 @@ export class SqliteSearchIndex {
    * @param query Search query.
    */
   public search(query: SearchQuery): SearchResult {
-    const t0 = Date.now();
-    const n = this.meta.docCount;
-    const candidates = this.filter(query);
-    const scores = new Float64Array(n);
-    const matched = new Uint8Array(n);
-    const explanations = query.explain ? new Map<number, MatchExplanation[]>() : undefined;
-    const qTokens = query.q ? tokenize(query.q) : [];
-    for (const [f, field] of SEARCHABLE_FIELDS.entries()) {
-      for (const term of new Set(qTokens)) {
-        const list = this.postings(field, term);
-        const idf = Math.max(Math.log(1 + (n - list.length / 2 + 0.5) / (list.length / 2 + 0.5)), 0);
-        if (list.length === 0 || idf === 0) {
-          continue;
-        }
-        for (let i = 0; i < list.length; i += 2) {
-          const doc = list[i];
-          if (!candidates[doc]) {
-            continue;
-          }
-          const tf = list[i + 1];
-          const norm = 1 - BM25.b + BM25.b * (this.columns.lens[f * n + doc] / this.avgLens[f]);
-          const contribution = FIELD_WEIGHTS[field] * idf * ((tf * (BM25.k1 + 1)) / (tf + BM25.k1 * norm));
-          scores[doc] += contribution;
-          matched[doc] = 1;
-          if (explanations) {
-            explanations.set(doc, [...explanations.get(doc) ?? [], { field, term, weight: FIELD_WEIGHTS[field], contribution }]);
-          }
-        }
-      }
-    }
+    return SqliteSearchIndex.searchAll([this], query);
+  }
 
-    const semantic = hasEmbeddingQuery(query);
-    const seedAll = qTokens.length === 0 || semantic;
-    let maxScore = 0;
-    const ranked: number[] = [];
-    for (const [doc, candidate] of candidates.entries()) {
-      if (candidate && (seedAll || matched[doc])) {
-        ranked.push(doc);
-        maxScore = Math.max(maxScore, scores[doc]);
-      }
+  /**
+   * Search several indexes as one: BM25 statistics, score normalization,
+   * thresholds, paging and facets span all of them. Ties keep index order.
+   * @param indexes Indexes built with the same search profile, e.g. a published base and a local overlay.
+   * @param query Search query.
+   */
+  public static searchAll(indexes: readonly SqliteSearchIndex[], query: SearchQuery): SearchResult {
+    const t0 = Date.now();
+    const n = indexes.reduce((sum, index) => sum + index.meta.docCount, 0);
+    const avgLens = SEARCHABLE_FIELDS.map((_field, f) =>
+      (n > 0 ? indexes.reduce((sum, index) => sum + index.meta.fieldTotals[f], 0) / n : 0) || 1);
+    const terms = [...new Set(query.q ? tokenize(query.q) : [])];
+    const idfs = SEARCHABLE_FIELDS.map((field) => terms.map((term) => {
+      const df = indexes.reduce((sum, index) => sum + index.postings(field, term).length / 2, 0);
+      return Math.max(Math.log(1 + (n - df + 0.5) / (df + 0.5)), 0);
+    }));
+    const seedAll = terms.length === 0 || hasEmbeddingQuery(query);
+    const scored = indexes.map((index) => index.score(query, terms, idfs, avgLens, seedAll));
+    const maxScore = scored.reduce((max, { maxScore: m }) => Math.max(max, m), 0);
+
+    const offsets: number[] = [];
+    const docs: number[] = [];
+    const final: number[] = [];
+    for (const [i, { ranked, raw }] of scored.entries()) {
+      offsets.push(i === 0 ? 0 : offsets[i - 1] + indexes[i - 1].meta.docCount);
+      docs.push(...ranked.map((doc) => offsets[i] + doc));
+      final.push(...indexes[i].finalScores(ranked, raw, maxScore, query));
     }
-    const docs = Uint32Array.from(ranked);
-    const final = this.finalScores(docs, scores, maxScore, query);
     let threshold = -Infinity;
     if ((query.minScore !== undefined || query.minRelativeScore !== undefined) && docs.length > 0
-      && (query.q?.trim() || semantic)) {
+      && (query.q?.trim() || hasEmbeddingQuery(query))) {
       const top = final.reduce((max, score) => Math.max(max, score), -Infinity);
       threshold = Math.max(query.minScore ?? 0, top * (query.minRelativeScore ?? 0));
     }
     const offset = query.offset ?? 0;
-    const page = topHits(docs, final, threshold, offset + (query.limit ?? 20));
+    const page = topHits(Uint32Array.from(docs), Float64Array.from(final), threshold, offset + (query.limit ?? 20));
     const installedKeys = query.installedBundleKeys && normalizeInstalledBundleKeys(query.installedBundleKeys);
-    const primitive = this.db.prepare(`${PRIMITIVE_ROW} WHERE p.ord = ?`);
     const hits = page.hits.slice(offset).map(({ doc, score }): SearchHit => {
-      const p = parsePrimitive(primitive.get(this.columns.ord[doc]) as PrimitiveRow);
+      const i = offsets.findLastIndex((start) => start <= doc);
+      const local = doc - offsets[i];
+      const p = indexes[i].primitiveAt(local);
       return {
         primitive: installedKeys
           ? { ...p, bundle: { ...p.bundle, installed: isBundleRefInstalled(p.bundle, installedKeys) } }
           : p,
         score,
-        matches: explanations?.get(doc)
+        matches: scored[i].explanations?.get(local)
       };
     });
-    return { total: page.total, hits, facets: this.facetCounts(candidates), tookMs: Date.now() - t0 };
+    const facets: SearchResult['facets'] = { kinds: {}, sources: {}, tags: {} };
+    for (const [i, index] of indexes.entries()) {
+      for (const [facet, counts] of Object.entries(index.facetCounts(scored[i].candidates))) {
+        const merged = facets[facet as keyof SearchResult['facets']];
+        for (const [name, count] of Object.entries(counts)) {
+          merged[name] = (merged[name] ?? 0) + count;
+        }
+      }
+    }
+    return { total: page.total, hits, facets, tookMs: Date.now() - t0 };
   }
 }
 
