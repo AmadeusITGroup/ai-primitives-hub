@@ -112,6 +112,27 @@ interface PrimitiveSearchDiagnostics {
   error?: string;
 }
 
+/**
+ * Notice shown under the search box when results do not come from the
+ * current search index, so they are not mistaken for its ranking (#792).
+ * @param snapshot Index that answered: the current one, an earlier one, or none.
+ * @param building Whether the index is still being prepared.
+ * @returns The notice, or undefined when the current index answered.
+ */
+export function primitiveSearchNotice(snapshot: 'current' | 'previous' | 'none', building: boolean): string | undefined {
+  if (snapshot === 'previous') {
+    return building
+      ? 'Results come from an earlier search index while the current one is built.'
+      : 'Results come from an earlier search index.';
+  }
+  if (snapshot === 'none') {
+    return building
+      ? 'The search index is being built. Until it is ready, search matches bundle names, descriptions and tags only.'
+      : 'The search index is not available. Search matches bundle names, descriptions and tags only.';
+  }
+  return undefined;
+}
+
 interface MarketplaceBundleIdentity {
   sourceId: string;
   bundleId: string;
@@ -867,7 +888,8 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
         type: 'primitiveSearchResults',
         query,
         bundleKeys,
-        diagnostics
+        diagnostics,
+        notice: primitiveSearchNotice(result.indexSnapshot, this.primitiveIndexService.isIndexBuilding())
       });
       this.logger.info(
         `Marketplace semantic search results delivered=${String(delivered)} query="${normalizedQuery}" `
@@ -887,7 +909,8 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
           primitiveHits: 0,
           bundleHits: 0,
           error: reason
-        }
+        },
+        notice: primitiveSearchNotice('none', this.primitiveIndexService.isIndexBuilding())
       });
     }
   }
