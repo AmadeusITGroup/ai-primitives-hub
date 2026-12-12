@@ -110,6 +110,53 @@ describe('searchIndex', () => {
     }
   });
 
+  describe('with a local overlay', () => {
+    let overlayRoot: string;
+
+    const buildOverlay = async (outFile: string, embed = false): Promise<string> => {
+      await buildIndex({ provider: new LocalFolderBundleProvider({ root: overlayRoot, sourceId: 'extra' }), outFile, embed });
+      return outFile;
+    };
+    const sourcesOf = (result: { hits: { primitive: { bundle: { sourceId: string } } }[] }): string[] =>
+      result.hits.map((hit) => hit.primitive.bundle.sourceId).toSorted();
+
+    beforeEach(async () => {
+      overlayRoot = path.join(tempDir, 'overlay');
+      const extraDir = path.join(overlayRoot, 'extra-foo', 'prompts');
+      await fs.promises.mkdir(extraDir, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(overlayRoot, 'extra-foo', 'deployment-manifest.yml'),
+        'id: extra-foo\nversion: 1.0.0\nname: Extra Foo\nitems:\n  - path: prompts/hello.prompt.md\n    kind: prompt\n'
+      );
+      await fs.promises.writeFile(path.join(extraDir, 'hello.prompt.md'), '# Hello Extra\n\nAnother diagnostic prompt.\n');
+    });
+
+    afterEach(() => {
+      clearIndexCache();
+    });
+
+    it('searches the overlay sources together with the base', async () => {
+      const overlayIndexPath = await buildOverlay(path.join(tempDir, 'overlay.sqlite'));
+
+      const result = await searchIndex({ indexPath: plainIndex, overlayIndexPath, query: { q: 'hello' } });
+
+      expect(sourcesOf(result)).toStrictEqual(['extra', 'local']);
+      expect(result.facets.sources).toStrictEqual({ extra: 1, local: 1 });
+    });
+
+    it('ignores an overlay that is missing, covers a base source or uses another profile', async () => {
+      const overlapping = path.join(tempDir, 'overlapping.sqlite');
+      saveIndexSqlite(loadIndex(plainIndex), overlapping);
+      const embedded = await buildOverlay(path.join(tempDir, 'embedded-overlay.sqlite'), true);
+
+      for (const overlayIndexPath of [path.join(tempDir, 'missing.sqlite'), overlapping, embedded]) {
+        const result = await searchIndex({ indexPath: plainIndex, overlayIndexPath, query: { q: 'hello' } });
+
+        expect(sourcesOf(result)).toStrictEqual(['local']);
+      }
+    });
+  });
+
   it('rejects hybrid ranking on a non-embedded index', async () => {
     await expect(searchIndex({
       indexPath: plainIndex,

@@ -36,6 +36,8 @@ import {
  */
 export function saveIndex(idx: PrimitiveIndex, filePath: string): void {
   if (filePath.endsWith('.sqlite')) {
+    // An open handle would block replacing the file on Windows.
+    clearIndexCache(filePath);
     saveIndexSqlite(idx, filePath);
     return;
   }

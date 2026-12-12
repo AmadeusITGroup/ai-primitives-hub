@@ -5,6 +5,7 @@
  * local embedding model for hybrid or multi-vector ranking.
  * @module search/search-index
  */
+import * as fs from 'node:fs';
 import type {
   PrimitiveIndexKey,
   PrimitiveIndexStore,
@@ -15,6 +16,7 @@ import type {
 } from '@ai-primitives-hub/infra';
 import {
   openSearchIndex,
+  searchIndexFiles,
 } from '@ai-primitives-hub/infra';
 import {
   resolveIndexPath,
@@ -32,6 +34,11 @@ import {
 export interface SearchIndexOptions {
   /** Path to the persisted primitive index (legacy override). */
   indexPath?: string;
+  /**
+   * Local index of sources missing from the base index, searched with it.
+   * Ignored when absent, built with another profile, or covering a base source.
+   */
+  overlayIndexPath?: string;
   /** Shared namespaced index location resolver. */
   indexStore?: PrimitiveIndexStore;
   /** Compatibility key used by `indexStore`. */
@@ -77,6 +84,35 @@ function validateIndexKey(
   }
 }
 
+type OpenedIndex = ReturnType<typeof openSearchIndex>;
+
+function persistedProfileIdOf(index: OpenedIndex): string {
+  const { searchProfileId, embeddingsMeta } = index.getSearchMetadata();
+  return searchProfileId
+    ?? (embeddingsMeta
+      ? (embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
+      : 'bm25-v1');
+}
+
+/**
+ * Source IDs covered by an index.
+ * @param index Opened index.
+ */
+export function indexSourceIds(index: OpenedIndex): string[] {
+  return Object.keys(index.getSourceRevisions() ?? index.stats().bySource);
+}
+
+function isUsableOverlay(base: OpenedIndex, overlayIndexPath: string | undefined): overlayIndexPath is string {
+  if (!overlayIndexPath || !fs.existsSync(overlayIndexPath)) {
+    return false;
+  }
+  const overlay = openSearchIndex(overlayIndexPath);
+  const baseSources = new Set(indexSourceIds(base));
+  return persistedProfileIdOf(overlay) === persistedProfileIdOf(base)
+    && overlay.getSearchMetadata().embeddingsMeta?.model === base.getSearchMetadata().embeddingsMeta?.model
+    && !indexSourceIds(overlay).some((sourceId) => baseSources.has(sourceId));
+}
+
 function streamNames(strategy: string | undefined, hasEmbeddings: boolean): string[] {
   if (!hasEmbeddings) {
     return [];
@@ -100,10 +136,7 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
   const indexMetadata = idx.getSearchMetadata();
   validateIndexKey(options.indexKey, indexMetadata);
   const query: SearchQuery = { ...options.query };
-  const persistedProfileId = indexMetadata.searchProfileId
-    ?? (indexMetadata.embeddingsMeta
-      ? (indexMetadata.embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
-      : 'bm25-v1');
+  const persistedProfileId = persistedProfileIdOf(idx);
   const persistedProfile = Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, persistedProfileId)
     ? getSearchProfile(persistedProfileId)
     : undefined;
@@ -177,7 +210,9 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     query.minRelativeScore ??= relevance.minRelativeScore;
   }
 
-  const result = idx.search(query);
+  const result = isUsableOverlay(idx, options.overlayIndexPath)
+    ? searchIndexFiles([indexPath, options.overlayIndexPath], query)
+    : idx.search(query);
   return {
     ...result,
     searchProfileId,
