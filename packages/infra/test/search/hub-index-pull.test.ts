@@ -16,12 +16,23 @@ import {
   unpinHubIndex,
 } from '../../src/search/hub-index-pull';
 import {
+  PrimitiveIndex,
+} from '../../src/search/primitive-index';
+import {
+  SqliteSearchIndex,
+} from '../../src/search/sqlite-search-index';
+import {
   encodeVector,
 } from '../../src/search/vector-codec';
 import {
   AppStoragePrimitiveIndexStore,
   XdgAppStorage,
 } from '../../src/storage';
+import {
+  clearIndexCache,
+  openSearchIndex,
+  saveIndexSqlite,
+} from '../../src/stores';
 
 const MODEL = '@ternlight/mini@0.1.1';
 const sha = (v: Buffer | string): string => createHash('sha256').update(v).digest('hex');
@@ -67,6 +78,16 @@ async function publish(dir: string, generation: string, title = 'Hello', model =
   return { manifest, bytes };
 }
 
+async function publishSearchDb(dir: string, generation: string, title = 'Hello'): Promise<Record<string, unknown>> {
+  const { manifest, bytes } = await publish(dir, generation, title);
+  const file = path.join(dir, 'hub-index.sqlite');
+  saveIndexSqlite(PrimitiveIndex.fromJSON(JSON.parse(bytes.toString('utf8'))), file);
+  const db = await fs.readFile(file);
+  const withDb = { ...manifest, searchDb: { name: 'hub-index.sqlite', size: db.length, sha256: sha(db) } };
+  await fs.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(withDb));
+  return withDb;
+}
+
 describe('pullHubIndex', () => {
   let tmp: string;
   let store: AppStoragePrimitiveIndexStore;
@@ -91,6 +112,32 @@ describe('pullHubIndex', () => {
 
     const second = await pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL });
     expect(second.status).toBe('up-to-date');
+  });
+
+  it('installs only the search database when the publication lists one', async () => {
+    await publishSearchDb(pub, '2026-01-01T00:00:00Z');
+    await fs.rm(path.join(pub, 'hub-index.json'));
+
+    const first = await pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL });
+    try {
+      const index = openSearchIndex(first.path);
+      expect(index).toBeInstanceOf(SqliteSearchIndex);
+      expect(index.search({ q: 'hello' }).hits[0].primitive.title).toBe('Hello');
+      expect(await store.findLatestIndexPath('hub', 'ternlight-dual-v1')).toBe(first.path);
+      expect((await pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL })).status).toBe('up-to-date');
+    } finally {
+      clearIndexCache(first.path);
+    }
+  });
+
+  it('refuses a search database that belongs to another publication', async () => {
+    const other = await publishSearchDb(path.join(tmp, 'other'), '2026-01-01T00:00:00Z', 'Other');
+    const manifest = await publishSearchDb(pub, '2026-01-01T00:00:00Z');
+    await fs.copyFile(path.join(tmp, 'other', 'hub-index.sqlite'), path.join(pub, 'hub-index.sqlite'));
+    await fs.writeFile(path.join(pub, 'manifest.json'), JSON.stringify({ ...manifest, searchDb: other.searchDb }));
+
+    await expect(pullHubIndex({ from: pub, hubId: 'hub', store, localModel: MODEL })).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' });
+    expect(await store.findLatestIndexPath('hub', 'ternlight-dual-v1')).toBeUndefined();
   });
 
   it('repairs a corrupted cached index even when the publication has not changed', async () => {

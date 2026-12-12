@@ -1,8 +1,10 @@
 /**
  * Install a search index published by a Hub instead of harvesting it locally.
  *
- * A Hub publication is a `manifest.json` plus the index file it describes. The
- * manifest is read first; the index is downloaded only when its digest differs
+ * A Hub publication is a `manifest.json` plus the index file it describes, and
+ * optionally an equivalent SQLite `searchDb` that clients with `node:sqlite`
+ * download instead and query in place. The manifest is read first; the index
+ * is downloaded only when its digest differs
  * from the installed one and its generation is newer. The download is checked
  * against the manifest (size, SHA-256, identity, profile, embedding model)
  * before it is written atomically into the shared index cache, where
@@ -28,11 +30,19 @@ import type {
   PublishedIndexEntry,
 } from '../storage/primitive-index-store';
 import {
+  isSqliteAvailable,
+  isSqliteFile,
+} from '../stores/sqlite-index-store';
+import {
   TernlightEmbeddingProvider,
 } from './embedding/ternlight-embedding-provider';
 import {
   PrimitiveIndex,
 } from './primitive-index';
+import {
+  openSqliteIndex,
+  type SqliteSearchIndex,
+} from './sqlite-search-index';
 
 export const HUB_INDEX_KIND = 'ai-primitives-hub/hub-index';
 export const HUB_INDEX_SCHEMA = 1;
@@ -42,6 +52,9 @@ const KNOWN_PROFILES = new Set(['bm25-v1', 'ternlight-single-v1', 'ternlight-dua
 const MAX_INDEX_BYTES = 256 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 120_000;
 const MANIFEST_FILE = 'manifest.json';
+
+/** A published index file. */
+export interface HubIndexArtifact { name: string; size: number; sha256: string }
 
 /** Publication manifest written next to a published index. */
 export interface HubIndexManifest {
@@ -56,7 +69,9 @@ export interface HubIndexManifest {
   searchProfileId: string;
   embeddings?: { provider?: string; dim?: number; model?: string | { package: string; version: string } } | null;
   totals?: { primitives: number; bundles: number };
-  file: { name: string; size: number; sha256: string };
+  file: HubIndexArtifact;
+  /** The same index as a SQLite file, preferred by clients that can query it in place. */
+  searchDb?: HubIndexArtifact;
   harvester?: { repository?: string; commit?: string };
 }
 
@@ -142,6 +157,19 @@ export function manifestModelName(model: unknown): string | undefined {
   return undefined;
 }
 
+function checkArtifact(label: string, file: Partial<HubIndexArtifact> | undefined, problems: string[]): void {
+  if (!file || typeof file.name !== 'string' || !/^[\w.-]+$/u.test(file.name)
+    || ['.', '..', MANIFEST_FILE].includes(file.name)) {
+    problems.push(`${label} name is not a plain file name`);
+  }
+  if (!Number.isInteger(file?.size) || (file?.size ?? 0) <= 0 || (file?.size ?? 0) > MAX_INDEX_BYTES) {
+    problems.push(`${label} size is invalid`);
+  }
+  if (!/^[0-9a-f]{64}$/u.test(file?.sha256 ?? '')) {
+    problems.push(`${label} sha256 is invalid`);
+  }
+}
+
 /**
  * Validate a publication manifest; throws listing every problem.
  * @param manifest Parsed `manifest.json`.
@@ -170,16 +198,9 @@ export function validateHubIndexManifest(manifest: unknown): asserts manifest is
   if (!KNOWN_PROFILES.has(m?.searchProfileId ?? '')) {
     problems.push(`unknown search profile ${String(m?.searchProfileId)}`);
   }
-  const file = m?.file;
-  if (!file || typeof file.name !== 'string' || !/^[\w.-]+$/u.test(file.name)
-    || ['.', '..', MANIFEST_FILE].includes(file.name)) {
-    problems.push('file name is not a plain file name');
-  }
-  if (!Number.isInteger(file?.size) || (file?.size ?? 0) <= 0 || (file?.size ?? 0) > MAX_INDEX_BYTES) {
-    problems.push('file size is invalid');
-  }
-  if (!/^[0-9a-f]{64}$/u.test(file?.sha256 ?? '')) {
-    problems.push('file sha256 is invalid');
+  checkArtifact('file', m?.file, problems);
+  if (m?.searchDb !== undefined) {
+    checkArtifact('searchDb', m.searchDb, problems);
   }
   if (problems.length > 0) {
     throw new HubIndexPullError('INVALID_MANIFEST', `Invalid Hub index manifest: ${problems.join('; ')}`);
@@ -331,11 +352,12 @@ async function resolveLocation(opts: HubIndexPullOptions): Promise<Location> {
   };
 }
 
-async function writeAtomic(file: string, content: Buffer | string): Promise<void> {
+async function writeAtomic(file: string, content: Buffer | string, verify?: (tmp: string) => Promise<void>): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${String(process.pid)}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(tmp, content);
+    await verify?.(tmp);
     await fs.rename(tmp, file);
   } finally {
     await fs.rm(tmp, { force: true });
@@ -401,19 +423,30 @@ function checkManifestModel(manifest: HubIndexManifest, localModel: string | und
   }
 }
 
-function checkIndex(bytes: Buffer, manifest: HubIndexManifest, localModel: string | undefined): void {
-  if (bytes.length !== manifest.file.size) {
-    throw new HubIndexPullError('INTEGRITY_FAILED', `Size mismatch: expected ${String(manifest.file.size)}, got ${String(bytes.length)}`);
+async function checkIndex(file: string, artifact: HubIndexArtifact, manifest: HubIndexManifest, localModel: string | undefined): Promise<void> {
+  const bytes = await fs.readFile(file);
+  if (bytes.length !== artifact.size) {
+    throw new HubIndexPullError('INTEGRITY_FAILED', `Size mismatch: expected ${String(artifact.size)}, got ${String(bytes.length)}`);
   }
-  if (sha256(bytes) !== manifest.file.sha256) {
+  if (sha256(bytes) !== artifact.sha256) {
     throw new HubIndexPullError('INTEGRITY_FAILED', 'SHA-256 mismatch: the index does not match its manifest');
   }
-  let index: PrimitiveIndex;
+  let index: PrimitiveIndex | SqliteSearchIndex;
   try {
-    index = PrimitiveIndex.fromJSON(JSON.parse(bytes.toString('utf8')));
+    index = isSqliteFile(file) ? openSqliteIndex(file) : PrimitiveIndex.fromJSON(JSON.parse(bytes.toString('utf8')));
   } catch (error) {
     throw new HubIndexPullError('INTEGRITY_FAILED', `Cannot load the published primitive index: ${(error as Error).message}`);
   }
+  try {
+    checkIdentity(index, manifest, localModel);
+  } finally {
+    if (!(index instanceof PrimitiveIndex)) {
+      index.close();
+    }
+  }
+}
+
+function checkIdentity(index: PrimitiveIndex | SqliteSearchIndex, manifest: HubIndexManifest, localModel: string | undefined): void {
   const { hubId, sourceRevision, searchProfileId, embeddingsMeta } = index.getSearchMetadata();
   const profile = searchProfileId ?? 'bm25-v1';
   if (hubId !== manifest.hubId || sourceRevision !== manifest.sourceRevision || profile !== manifest.searchProfileId) {
@@ -466,10 +499,11 @@ export async function pullHubIndex(opts: HubIndexPullOptions): Promise<HubIndexP
   const pin = opts.pin ?? true;
   const { store } = opts;
   const profileId = manifest.searchProfileId;
+  const artifact = manifest.searchDb && isSqliteAvailable() ? manifest.searchDb : manifest.file;
   const statePath = store.getPublishedStatePath(hubId);
-  const target = store.getPublishedIndexPath(hubId, profileId, manifest.file.sha256);
+  const target = store.getPublishedIndexPath(hubId, profileId, artifact.sha256);
   const sameArtifact = (entry: PublishedIndexEntry | undefined): boolean =>
-    entry?.fileSha256 === manifest.file.sha256 && entry.sourceRevision === manifest.sourceRevision;
+    entry?.fileSha256 === artifact.sha256 && entry.sourceRevision === manifest.sourceRevision;
   const checkRollback = (entry: PublishedIndexEntry | undefined): void => {
     if (entry && !sameArtifact(entry)
       && (entry.fileSha256 !== undefined || entry.indexDigest !== manifest.indexDigest)
@@ -484,7 +518,7 @@ export async function pullHubIndex(opts: HubIndexPullOptions): Promise<HubIndexP
   checkRollback(previous);
   let cached = false;
   try {
-    checkIndex(await fs.readFile(target), manifest, opts.localModel);
+    await checkIndex(target, artifact, manifest, opts.localModel);
     cached = true;
   } catch (error) {
     if (!(error instanceof HubIndexPullError && error.code === 'INTEGRITY_FAILED')
@@ -494,9 +528,8 @@ export async function pullHubIndex(opts: HubIndexPullOptions): Promise<HubIndexP
   }
 
   if (!cached) {
-    const bytes = await location.read(manifest.file.name, manifest.file.size);
-    checkIndex(bytes, manifest, opts.localModel);
-    await writeAtomic(target, bytes);
+    const bytes = await location.read(artifact.name, artifact.size);
+    await writeAtomic(target, bytes, async (file) => checkIndex(file, artifact, manifest, opts.localModel));
   }
   const status = await withPublicationLock(statePath, async () => {
     const state = await store.readPublishedState(hubId);
@@ -508,7 +541,7 @@ export async function pullHubIndex(opts: HubIndexPullOptions): Promise<HubIndexP
         && Date.parse(installed.generation) > Date.parse(manifest.generation);
       state.profiles[profileId] = {
         indexDigest: manifest.indexDigest,
-        fileSha256: manifest.file.sha256,
+        fileSha256: artifact.sha256,
         generation: keepGeneration ? installed.generation : manifest.generation,
         sourceRevision: manifest.sourceRevision,
         pinned: pin,
