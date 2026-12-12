@@ -116,6 +116,17 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
   const searchProfileId = profile?.id
     ?? (ranking === 'multi' ? 'ternlight-dual-v1' : (ranking === 'hybrid' ? 'ternlight-single-v1' : 'bm25-v1'));
 
+  // Keyword terms depend on the ranking version the index was built with.
+  const requestedRankingVersion = profile?.rankingVersion ?? 1;
+  const indexRankingVersion = indexMetadata.rankingVersion ?? 1;
+  if (profile && requestedRankingVersion !== indexRankingVersion) {
+    throw new SearchIndexError(
+      'PROFILE_MISMATCH',
+      `Search profile ${profile.id} uses keyword ranking version ${requestedRankingVersion}, `
+      + `but index profile ${persistedProfileId} was built with version ${indexRankingVersion}. Rebuild the index with the requested profile.`
+    );
+  }
+
   if ((ranking === 'hybrid' || ranking === 'multi') && !query.q) {
     throw new SearchIndexError('MISSING_QUERY', `${String(ranking)} ranking requires a text query`);
   }

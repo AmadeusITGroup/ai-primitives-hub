@@ -203,6 +203,26 @@ describe('searchIndex', () => {
     }
   });
 
+  it('searches an index built with a version 2 profile with that profile', async () => {
+    const v2Index = path.join(tempDir, 'bm25-v2.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'bm25-v2'
+    });
+    const result = await searchIndex({ indexPath: v2Index, query: { q: 'diagnostic prompt' } });
+    expect(result.searchProfileId).toBe('bm25-v2');
+    expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
+  });
+
+  it('rejects a profile whose keyword ranking version differs from the index', async () => {
+    await expect(searchIndex({
+      indexPath: plainIndex,
+      query: { q: 'diagnostic prompt' },
+      profile: 'bm25-v2'
+    })).rejects.toMatchObject({ code: 'PROFILE_MISMATCH' });
+  });
+
   it('creates a searcher that ranks like the extension, embeddings included', async () => {
     const search = createIndexSearcher({ indexPath: embeddedIndex });
     const result = await search({ q: 'diagnostic prompt', limit: 5 });
