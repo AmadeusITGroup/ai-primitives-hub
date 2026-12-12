@@ -51,9 +51,43 @@ export function stem(token: string): string {
   return token;
 }
 
+/**
+ * Stemmer of keyword ranking version 2. Plurals follow Porter step 1a
+ * (`sses` to `ss`, keep `ss`, otherwise drop the final `s`) before the other
+ * suffixes, so a plural matches its singular: `databases` and `database`
+ * both give `database`, where {@link stem} gives `databas` and `database`.
+ * @param token Lowercased token.
+ * @returns The stemmed token.
+ */
+export function stemV2(token: string): string {
+  if (token.length <= 3) {
+    return token;
+  }
+  if (token.length > 4 && (token.endsWith('ies') || token.endsWith('ied'))) {
+    return `${token.slice(0, -3)}y`;
+  }
+  let word = token;
+  if (word.endsWith('sses')) {
+    return word.slice(0, -2);
+  }
+  if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is')) {
+    word = word.slice(0, -1);
+  }
+  for (const suf of ['ingly', 'edly', 'ing', 'ier', 'ed', 'er', 'ly']) {
+    if (word.length > suf.length + 2 && word.endsWith(suf)) {
+      return word.slice(0, -suf.length);
+    }
+  }
+  return word;
+}
+
 export interface TokenizeOptions {
   stem?: boolean;
   keepStopwords?: boolean;
+  /** Stemmer: `v1` ({@link stem}, default) or `v2` ({@link stemV2}). */
+  stemmer?: 'v1' | 'v2';
+  /** Split letters from digits, so `react18` gives `react` and `18`. Default: false. */
+  splitDigits?: boolean;
 }
 
 function processToken(token: string, opts: TokenizeOptions): string | null {
@@ -63,7 +97,10 @@ function processToken(token: string, opts: TokenizeOptions): string | null {
   if (!opts.keepStopwords && STOPWORDS.has(token)) {
     return null;
   }
-  return opts.stem === false ? token : stem(token);
+  if (opts.stem === false) {
+    return token;
+  }
+  return opts.stemmer === 'v2' ? stemV2(token) : stem(token);
 }
 
 /**
@@ -93,7 +130,11 @@ function processRawParts(rawParts: string[], opts: TokenizeOptions): string[] {
 }
 
 function extractTokensFromPart(rawPart: string, opts: TokenizeOptions): string[] {
-  const subParts = splitCamel(rawPart).map((p) => p.toLowerCase());
+  const camelParts = splitCamel(rawPart);
+  const parts = opts.splitDigits
+    ? camelParts.flatMap((p) => p.split(/(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/u))
+    : camelParts;
+  const subParts = parts.map((p) => p.toLowerCase());
   const tokens: string[] = [];
   for (const token of subParts) {
     const processed = processToken(token, opts);
