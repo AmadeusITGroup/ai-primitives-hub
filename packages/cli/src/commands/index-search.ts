@@ -268,7 +268,10 @@ const renderSearchText = (r: SearchResult): string => {
   return lines.join('\n') + '\n';
 };
 
-async function resolveDefaultIndexPath(ctx: Context, ranking: string | undefined): Promise<string> {
+async function resolveDefaultIndexPath(
+  ctx: Context,
+  ranking: string | undefined
+): Promise<{ indexPath: string; overlayIndexPath?: string }> {
   const profileIds = ranking === 'hybrid'
     ? ['ternlight-single-v1']
     : (ranking === 'multi'
@@ -288,12 +291,13 @@ async function resolveDefaultIndexPath(ctx: Context, ranking: string | undefined
       for (const profileId of profileIds) {
         const latest = await store.findLatestIndexPath(indexHubId, profileId);
         if (latest !== undefined) {
-          return latest;
+          const pinned = latest === await store.findPinnedIndexPath(indexHubId, profileId);
+          return { indexPath: latest, overlayIndexPath: pinned ? store.getOverlayIndexPath(indexHubId, profileId) : undefined };
         }
       }
     }
   }
-  return defaultIndexFile(ctx.env);
+  return { indexPath: defaultIndexFile(ctx.env) };
 }
 
 /**
@@ -355,7 +359,9 @@ export class IndexSearchCommand extends Command {
     const { ctx } = this.commandContext;
 
     const fmt = (this.output ?? 'text') as OutputFormat;
-    const indexPath = this.index ?? await resolveDefaultIndexPath(ctx, this.ranking);
+    const { indexPath, overlayIndexPath } = this.index === undefined
+      ? await resolveDefaultIndexPath(ctx, this.ranking)
+      : { indexPath: this.index, overlayIndexPath: undefined };
 
     if (this.ranking !== undefined && this.ranking !== 'bm25' && this.ranking !== 'hybrid' && this.ranking !== 'multi') {
       return failWith(ctx, fmt, 'index.search', new RegistryError({
@@ -378,7 +384,7 @@ export class IndexSearchCommand extends Command {
         explain: this.explain,
         ranking: this.ranking
       };
-      const result = await searchIndex({ indexPath, query, ranking: query.ranking });
+      const result = await searchIndex({ indexPath, overlayIndexPath, query, ranking: query.ranking });
       formatOutput({
         ctx,
         command: 'index.search',

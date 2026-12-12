@@ -12,6 +12,7 @@ import {
   canonicalizeIndexHubId,
   createEmbeddingProvider,
   getSearchProfile,
+  indexSourceIds,
   resolveUserConfigPaths,
 } from '@ai-primitives-hub/app';
 import {
@@ -23,6 +24,7 @@ import {
   type HubHarvestPipelineResult,
   HubStore,
   isVectorEncoding,
+  openSearchIndex,
   VECTOR_ENCODINGS,
   XdgAppStorage,
 } from '@ai-primitives-hub/infra';
@@ -108,6 +110,35 @@ function applyHubRef(
   cmd.hubConfigFile = hubConfigFile;
 }
 
+/**
+ * When the hub has a pinned publication and the user did not scope the harvest,
+ * harvest only the sources the publication lacks, into its local overlay.
+ * @param cmd Harvest options.
+ * @param cmd.hubId
+ * @param cmd.outFile
+ * @param cmd.sourcesInclude
+ * @param cmd.sourcesExclude
+ * @param cmd.allVersions
+ * @param store Index store holding the publication state.
+ * @param searchProfileId Search profile of the harvest.
+ * @returns The overlay output file and the published sources to skip, if any.
+ */
+async function resolveOverlayHarvest(
+  cmd: { hubId?: string; outFile?: string; sourcesInclude?: string[]; sourcesExclude?: string[]; allVersions?: boolean },
+  store: AppStoragePrimitiveIndexStore,
+  searchProfileId: string
+): Promise<{ outFile: string; sourcesExclude: string[] } | undefined> {
+  if (cmd.hubId === undefined || cmd.outFile !== undefined || cmd.sourcesInclude !== undefined
+    || cmd.sourcesExclude !== undefined || cmd.allVersions === true) {
+    return undefined;
+  }
+  const hubId = canonicalizeIndexHubId(cmd.hubId);
+  const pinned = await store.findPinnedIndexPath(hubId, searchProfileId);
+  return pinned === undefined
+    ? undefined
+    : { outFile: store.getOverlayIndexPath(hubId, searchProfileId), sourcesExclude: indexSourceIds(openSearchIndex(pinned)) };
+}
+
 const buildHarvestError = (cause: unknown): RegistryError => {
   const message = cause instanceof Error ? cause.message : String(cause);
   const stableCode = typeof (cause as { code?: unknown } | undefined)?.code === 'string'
@@ -138,6 +169,10 @@ export class IndexHarvestCommand extends Command {
     category: 'Index & Search',
     details: `
       Usage: ai-primitives-hub index harvest [options]
+
+      When the active hub has a pinned index (see \`index pull\`) and no
+      --out-file or --sources-* option is given, only the sources the pinned
+      index lacks are harvested, into a local overlay searched alongside it.
 
       Options:
         --content-state      Content to index: branch (default, tip of each source
@@ -268,6 +303,12 @@ export class IndexHarvestCommand extends Command {
       ? undefined
       : ctx.env[this.tokenEnv];
 
+    const indexStore = new AppStoragePrimitiveIndexStore(new XdgAppStorage(ctx.env));
+    const searchProfileId = this.embed
+      ? (this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
+      : 'bm25-v1';
+    const overlay = await resolveOverlayHarvest(this, indexStore, searchProfileId);
+
     const pipelineOpts: HubHarvestPipelineOptions = {
       hubRepo: this.hubRepo,
       hubBranch: this.hubBranch,
@@ -275,13 +316,13 @@ export class IndexHarvestCommand extends Command {
       noHubConfig: this.noHubConfig,
       cacheDir: this.cacheDir,
       progressFile: this.progressFile,
-      outFile: this.outFile,
-      indexStore: new AppStoragePrimitiveIndexStore(new XdgAppStorage(ctx.env)),
+      outFile: overlay?.outFile ?? this.outFile,
+      indexStore,
       hubId: this.hubId === undefined ? undefined : canonicalizeIndexHubId(this.hubId),
       concurrency: this.concurrency ? Number.parseInt(this.concurrency, 10) : undefined,
       explicitToken,
       sourcesInclude: this.sourcesInclude,
-      sourcesExclude: this.sourcesExclude,
+      sourcesExclude: overlay?.sourcesExclude ?? this.sourcesExclude,
       extraSources: this.extraSources,
       force: this.force,
       dryRun: this.dryRun,
@@ -303,9 +344,7 @@ export class IndexHarvestCommand extends Command {
         ? createEmbeddingProvider(getSearchProfile(this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1'))
         : undefined,
       embeddingStrategy: this.embedStrategy as 'single' | 'dual' | undefined,
-      searchProfileId: this.embed
-        ? (this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
-        : 'bm25-v1',
+      searchProfileId,
       githubAppId: this.githubAppId,
       githubAppClientId: this.githubAppClientId,
       githubAppKeyFile: this.githubAppKeyFile,

@@ -34,6 +34,7 @@ import {
   HubStore,
   NodeFileSystem,
   NodeHttpClient,
+  XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -150,6 +151,38 @@ describe('index commands', () => {
     ])).exitCode).toBe(0);
   });
 
+  const pullPublishedIndex = async (): Promise<void> => {
+    const activeHub = new ActiveHubStore(
+      path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'active-hub.json'),
+      new NodeFileSystem()
+    );
+    await mkdir(path.join(workspace, 'xdg-config', 'ai-primitives-hub'), { recursive: true });
+    await activeHub.set('test-hub');
+
+    const published = path.join(workspace, 'published');
+    await mkdir(published);
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const revision = `hub-index-${digest}`;
+    const index = JSON.parse(await readFile(indexFile, 'utf8')) as Record<string, unknown>;
+    const bytes = Buffer.from(JSON.stringify({
+      ...index, hubId: 'publisher/hub', sourceRevision: revision, searchProfileId: 'bm25-v1'
+    }));
+    await writeFile(path.join(published, 'index.json'), bytes);
+    await writeFile(path.join(published, 'manifest.json'), JSON.stringify({
+      kind: 'ai-primitives-hub/hub-index',
+      schemaVersion: 1,
+      hubId: 'publisher/hub',
+      generation: '2026-01-01T00:00:00Z',
+      indexDigest: digest,
+      sourceRevision: revision,
+      searchProfileId: 'bm25-v1',
+      file: { name: 'index.json', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+    }));
+
+    const pull = await run(['index', 'pull', '--from', published, '-o', 'json']);
+    expect(pull.exitCode, pull.stderr).toBe(0);
+  };
+
   afterEach(async () => {
     await rm(workspace, { recursive: true, force: true });
   });
@@ -251,38 +284,25 @@ describe('index commands', () => {
     });
 
     it('pulls a published index and searches it through the active hub', async () => {
-      const activeHub = new ActiveHubStore(
-        path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'active-hub.json'),
-        new NodeFileSystem()
-      );
-      await mkdir(path.join(workspace, 'xdg-config', 'ai-primitives-hub'), { recursive: true });
-      await activeHub.set('test-hub');
-
-      const published = path.join(workspace, 'published');
-      await mkdir(published);
-      const digest = `sha256:${'a'.repeat(64)}`;
-      const revision = `hub-index-${digest}`;
-      const index = JSON.parse(await readFile(indexFile, 'utf8')) as Record<string, unknown>;
-      const bytes = Buffer.from(JSON.stringify({
-        ...index, hubId: 'publisher/hub', sourceRevision: revision, searchProfileId: 'bm25-v1'
-      }));
-      await writeFile(path.join(published, 'index.json'), bytes);
-      await writeFile(path.join(published, 'manifest.json'), JSON.stringify({
-        kind: 'ai-primitives-hub/hub-index',
-        schemaVersion: 1,
-        hubId: 'publisher/hub',
-        generation: '2026-01-01T00:00:00Z',
-        indexDigest: digest,
-        sourceRevision: revision,
-        searchProfileId: 'bm25-v1',
-        file: { name: 'index.json', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
-      }));
-
-      const pull = await run(['index', 'pull', '--from', published, '-o', 'json']);
-      expect(pull.exitCode, pull.stderr).toBe(0);
+      await pullPublishedIndex();
       const search = await run(['index', 'search', '--query', 'hello', '-o', 'json']);
       expect(search.exitCode, search.stderr).toBe(0);
       expect(parseJson<{ hits: unknown[] }>(search.stdout).data.hits.length).toBeGreaterThan(0);
+    });
+
+    it('searches the local overlay of a pinned index together with it', async () => {
+      await pullPublishedIndex();
+      const store = new AppStoragePrimitiveIndexStore(new XdgAppStorage({ XDG_CACHE_HOME: path.join(workspace, 'xdg-cache') }));
+      expect((await run([
+        'index', 'build', '--root', bundleDir, '--source-id', 'local-extra-src',
+        '--out', store.getOverlayIndexPath('test-hub', 'bm25-v1'), '-o', 'json'
+      ])).exitCode).toBe(0);
+
+      const search = await run(['index', 'search', '--query', 'hello', '-o', 'json']);
+
+      expect(search.exitCode, search.stderr).toBe(0);
+      const hits = parseJson<{ hits: { primitive: { bundle: { sourceId: string } } }[] }>(search.stdout).data.hits;
+      expect(hits.map((hit) => hit.primitive.bundle.sourceId).toSorted()).toEqual(['local-extra-src', 'local-foo-src']);
     });
 
     it('finds the seeded prompt by query text', async () => {
@@ -521,6 +541,31 @@ describe('index commands', () => {
   });
 
   describe('index harvest', () => {
+    it('harvests only the sources a pinned index lacks into its local overlay', async () => {
+      await pullPublishedIndex();
+      await new HubStore(resolveUserConfigPaths({ XDG_CONFIG_HOME: path.join(workspace, 'xdg-config') }).hubs, new NodeFileSystem()).save('test-hub', {
+        version: '1.0.0',
+        metadata: { name: 'Test Hub', description: 'Pinned hub', maintainer: 'tests', updatedAt: new Date().toISOString() },
+        sources: [{ id: 'local-foo-src', name: 'Published', type: 'github', url: 'https://github.com/example/foo', enabled: true, priority: 0, config: {} }],
+        profiles: []
+      }, { type: 'local', location: workspace });
+      const request = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockRejectedValue(new Error('published sources must not be harvested'));
+      try {
+        const result = await run([
+          'index', 'harvest',
+          '--progress-file', path.join(workspace, 'harvest-progress.jsonl'),
+          '--cache-dir', path.join(workspace, 'harvest-cache'),
+          '-o', 'json'
+        ]);
+
+        expect(result.exitCode, result.stdout).toBe(0);
+        const store = new AppStoragePrimitiveIndexStore(new XdgAppStorage({ XDG_CACHE_HOME: path.join(workspace, 'xdg-cache') }));
+        expect(parseJson<{ outFile: string }>(result.stdout).data.outFile).toBe(store.getOverlayIndexPath('test-hub', 'bm25-v1'));
+      } finally {
+        request.mockRestore();
+      }
+    });
+
     it('reports an incomplete released harvest as a structured error', async () => {
       const request = vi.spyOn(NodeHttpClient.prototype, 'fetch').mockRejectedValue(new Error('offline'));
       try {
