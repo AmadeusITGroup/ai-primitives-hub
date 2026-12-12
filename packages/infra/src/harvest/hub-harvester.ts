@@ -1087,6 +1087,15 @@ export class HubHarvester {
       spec, client, cache: this.opts.cache
     });
     const refs = await this.collectRefs(provider);
+    if (refs.length === 0) {
+      // github/awesome-copilot removed collections/ in February 2026; without this
+      // the source reports "done: 0 primitives" and looks healthy.
+      this.opts.onLog?.(
+        `warning: source ${spec.id} (awesome-copilot) has no ${spec.collectionsPath ?? 'collections'}/*.collection.yml `
+        + `at ${commitSha}, so nothing was indexed from it. For a repository laid out in agents/, instructions/ `
+        + 'or skills/ (such as github/awesome-copilot today), use a github or skills source instead.'
+      );
+    }
     const collectionConcurrency = Math.max(1, this.opts.concurrency ?? 4);
     const primsTotal = await this.harvestBatches(provider, refs, spec.id, commitSha, log, out, collectionConcurrency);
     await log.recordDone({
