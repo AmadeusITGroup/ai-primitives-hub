@@ -36,6 +36,7 @@ type PersistedPrimitive = Record<string, unknown> & {
 type PersistedIndex = Record<string, unknown> & { primitives: PersistedPrimitive[] };
 
 // 16 KiB pages keep primitive rows (often over 1 KiB) out of half-empty overflow pages.
+// Vectors are read back in rowid (write) order, which keeps each primitive's stream order.
 const SCHEMA = `
   PRAGMA page_size = 16384;
   PRAGMA journal_mode = OFF;
@@ -44,9 +45,7 @@ const SCHEMA = `
     ord INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
     source_id TEXT, bundle_id TEXT, bundle_version TEXT, data TEXT NOT NULL
   );
-  CREATE TABLE vectors (
-    ord INTEGER NOT NULL, stream TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (ord, stream)
-  ) WITHOUT ROWID;
+  CREATE TABLE vectors (ord INTEGER NOT NULL, stream TEXT NOT NULL, data BLOB NOT NULL);
 `;
 
 /**
@@ -127,7 +126,7 @@ export function loadIndexSqlite(filePath: string): PrimitiveIndex {
     delete header.formatVersion;
     const rows = db.prepare('SELECT data FROM primitives ORDER BY ord').all() as { data: string }[];
     const primitives = rows.map((row) => JSON.parse(row.data) as PersistedPrimitive);
-    for (const row of db.prepare('SELECT ord, stream, data FROM vectors').iterate() as Iterable<{ ord: number; stream: string; data: Uint8Array }>) {
+    for (const row of db.prepare('SELECT ord, stream, data FROM vectors ORDER BY rowid').iterate() as Iterable<{ ord: number; stream: string; data: Uint8Array }>) {
       const primitive = primitives[row.ord];
       if (!primitive) {
         throw new Error(`Vector row references missing primitive ${String(row.ord)}`);

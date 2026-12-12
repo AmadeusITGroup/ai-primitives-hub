@@ -21,6 +21,10 @@ import {
   PrimitiveIndex,
 } from '../../src/search/primitive-index';
 import {
+  loadIndex,
+  saveIndex,
+} from '../../src/stores/json-index-store';
+import {
   loadIndexSqlite,
   saveIndexSqlite,
 } from '../../src/stores/sqlite-index-store';
@@ -42,7 +46,7 @@ describe('sqlite index store', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('round-trips an i8 dual-embedding index to the same persisted document', async () => {
+  it('loads an i8 dual-embedding index exactly as the JSON store does', async () => {
     const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
     const idx = await PrimitiveIndex.buildFromPrimitives(prims, {
       embeddings: new TernlightEmbeddingProvider(), embeddingStrategy: 'dual', vectorEncoding: 'i8',
@@ -52,11 +56,12 @@ describe('sqlite index store', () => {
     const shortlist = idx.createShortlist('persisted');
     idx.addToShortlist(shortlist.id, prim.id);
 
+    const jsonFile = path.join(dir, 'primitive-index.v2.json');
+    saveIndex(idx, jsonFile);
     saveIndexSqlite(idx, file);
     const loaded = loadIndexSqlite(file);
 
-    // toEqual: undefined-valued fields are never persisted by either store.
-    expect(loaded.toJSON()).toEqual(idx.toJSON());
+    expect(JSON.stringify(loaded.toJSON())).toBe(JSON.stringify(loadIndex(jsonFile).toJSON()));
     expect(loaded.search({ q: 'rust', limit: 5 }).hits.map((h) => h.primitive.id))
       .toStrictEqual(idx.search({ q: 'rust', limit: 5 }).hits.map((h) => h.primitive.id));
   });
