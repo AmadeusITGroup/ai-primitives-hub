@@ -1143,6 +1143,24 @@ export class PrimitiveIndex {
   }
 
   /**
+   * Combine indexes over disjoint sources into one, reusing their records and embeddings.
+   * @param indexes Indexes built with the same search profile; the first supplies the metadata.
+   * @returns Combined PrimitiveIndex.
+   */
+  public static merge(indexes: readonly PrimitiveIndex[]): PrimitiveIndex {
+    const idx = new PrimitiveIndex();
+    idx.records = indexes.flatMap((index) => index.records);
+    idx.byId = new Map(idx.records.map((r, i) => [r.primitive.id, i]));
+    idx.rebuildBm25();
+    idx.rebuildFacets();
+    idx.meta = {
+      ...indexes[0].meta,
+      sourceRevisions: Object.fromEntries(indexes.flatMap((index) => Object.entries(index.meta.sourceRevisions ?? {})))
+    };
+    return idx;
+  }
+
+  /**
    * Deserialize an index from JSON.
    * @param raw JSON object.
    * @returns PrimitiveIndex instance.

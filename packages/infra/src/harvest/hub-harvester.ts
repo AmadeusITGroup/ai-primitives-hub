@@ -769,7 +769,7 @@ async function writeIndexWithIntegrity(index: PrimitiveIndex, outFile: string, e
   const signKey = env.PRIMITIVE_INDEX_SIGN_KEY;
   const signKeyId = env.PRIMITIVE_INDEX_SIGN_KEY_ID ?? 'default';
   if (signKey !== undefined && signKey.length > 0) {
-    const sigFile = outFile.replace(/\.json$/u, '.sig.json');
+    const sigFile = outFile.replace(/\.(json|sqlite)$/u, '.sig.json');
     saveIndexWithIntegrity(index.toJSON(), sigFile, { keyId: signKeyId, key: signKey });
   }
 }

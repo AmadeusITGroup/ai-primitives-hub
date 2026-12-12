@@ -28,8 +28,10 @@ import {
   loadIndex,
   openSearchIndex,
   saveIndex,
+  searchIndexFiles,
 } from '../../src/stores/json-index-store';
 import {
+  isSqliteFile,
   loadIndexSqlite,
   saveIndexSqlite,
 } from '../../src/stores/sqlite-index-store';
@@ -133,5 +135,30 @@ describe('sqlite index store', () => {
     expect(loadIndex(sqliteFile).toJSON()).toEqual(idx.toJSON());
     clearIndexCache();
     expect(() => fromSqlite.get('any')).toThrow();
+  });
+
+  it.each(['json', 'sqlite'])('searches a %s base and a SQLite overlay as one index', async (baseFormat) => {
+    const prims = await harvest(new FakeBundleProvider(createFixtureBundles()));
+    const opts = { embeddings: new TernlightEmbeddingProvider(), embeddingStrategy: 'dual' as const, vectorEncoding: 'i8' as const };
+    const build = (keep: (sourceId: string) => boolean): Promise<PrimitiveIndex> =>
+      PrimitiveIndex.buildFromPrimitives(prims.filter((p) => keep(p.bundle.sourceId)), opts);
+    const baseFile = path.join(dir, `base.${baseFormat}`);
+    const overlayFile = path.join(dir, 'overlay.sqlite');
+    saveIndex(await build((id) => id !== 'github-def'), baseFile);
+    saveIndex(await build((id) => id === 'github-def'), overlayFile);
+    // Saved vectors are quantized, so compare with the union as saved.
+    saveIndex(await build(() => true), file);
+    const union = openSearchIndex(file);
+    const [vector] = await opts.embeddings.embed(['rust']);
+    const query = { q: 'rust', ranking: 'multi' as const, queryEmbeddings: { metadata: vector, body: vector }, limit: 50 };
+    const ranked = (hits: { primitive: { id: string }; score: number }[]): unknown =>
+      hits.map((h) => [h.primitive.id, h.score]).toSorted();
+
+    const result = searchIndexFiles([baseFile, overlayFile], query);
+
+    expect(isSqliteFile(overlayFile)).toBe(true);
+    expect(result.total).toBe(union.search(query).total);
+    expect(ranked(result.hits)).toStrictEqual(ranked(union.search(query).hits));
+    expect(result.facets).toStrictEqual(union.search(query).facets);
   });
 });

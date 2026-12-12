@@ -16,19 +16,29 @@ import {
 } from '../search/primitive-index';
 import {
   openSqliteIndex,
-  type SqliteSearchIndex,
+  SqliteSearchIndex,
 } from '../search/sqlite-search-index';
+import type {
+  SearchQuery,
+  SearchResult,
+} from '../search/types';
 import {
   isSqliteFile,
   loadIndexSqlite,
+  saveIndexSqlite,
 } from './sqlite-index-store';
 
 /**
- * Serialise the index as pretty JSON to disk, creating parent dirs as needed.
+ * Serialise the index to disk, creating parent dirs as needed: as SQLite when
+ * the path ends with `.sqlite`, otherwise as pretty JSON.
  * @param idx - Index to serialise.
  * @param filePath - Destination file path.
  */
 export function saveIndex(idx: PrimitiveIndex, filePath: string): void {
+  if (filePath.endsWith('.sqlite')) {
+    saveIndexSqlite(idx, filePath);
+    return;
+  }
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const temporaryPath = path.join(
@@ -131,6 +141,32 @@ export function openSearchIndex(filePath: string): PrimitiveIndex | SqliteSearch
   return isSqliteFile(filePath)
     ? cached(searchCacheKey(filePath), filePath, () => openSqliteIndex(filePath))
     : loadIndex(filePath);
+}
+
+const merged = new WeakMap<PrimitiveIndex, { parts: PrimitiveIndex[]; index: PrimitiveIndex }>();
+
+/**
+ * Search index files over disjoint sources, such as a published base and a
+ * local overlay, as one index. SQLite files are queried in place; otherwise
+ * the loaded indexes are merged, and the merge is reused while they are cached.
+ * @param filePaths - Index files built with the same search profile.
+ * @param query - Search query.
+ * @returns Search result.
+ */
+export function searchIndexFiles(filePaths: readonly string[], query: SearchQuery): SearchResult {
+  if (filePaths.every((filePath) => isSqliteFile(filePath))) {
+    return SqliteSearchIndex.searchAll(filePaths.map((filePath) => openSearchIndex(filePath) as SqliteSearchIndex), query);
+  }
+  if (filePaths.length === 1) {
+    return loadIndex(filePaths[0]).search(query);
+  }
+  const parts = filePaths.map((filePath) => loadIndex(filePath));
+  let entry = merged.get(parts[0]);
+  if (entry?.parts.length !== parts.length || entry.parts.some((part, i) => part !== parts[i])) {
+    entry = { parts, index: PrimitiveIndex.merge(parts) };
+    merged.set(parts[0], entry);
+  }
+  return entry.index.search(query);
 }
 
 /**
