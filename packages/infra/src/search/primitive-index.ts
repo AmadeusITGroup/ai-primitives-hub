@@ -20,6 +20,7 @@ import {
   normalizeInstalledBundleKeys,
 } from '@ai-primitives-hub/core';
 import {
+  formatHarvestLimitWarning,
   harvest,
 } from '../harvest/harvester';
 import {
@@ -260,6 +261,9 @@ export class PrimitiveIndex {
         }
         opts.onHarvestError?.(ref, err);
         opts.onLog?.(`harvest error for bundle ${ref?.bundleId ?? 'unknown'}: ${message}`);
+      },
+      onLimit: (ref, kept, listed): void => {
+        opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
       }
     });
     if ('getSourceErrors' in provider && typeof (provider as { getSourceErrors?: unknown }).getSourceErrors === 'function') {
@@ -1017,7 +1021,12 @@ export class PrimitiveIndex {
     if (this.meta.embeddingsMeta && !opts.embeddings) {
       throw new Error('Refreshing an embedded index requires the embedding provider used to build it.');
     }
-    const incoming = await harvest(provider, { maxFilesPerBundle: opts.maxFilesPerBundle });
+    const incoming = await harvest(provider, {
+      maxFilesPerBundle: opts.maxFilesPerBundle,
+      onLimit: (ref, kept, listed): void => {
+        opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
+      }
+    });
     const nextById = new Map<string, Primitive>();
     for (const p of incoming) {
       const existing = nextById.get(p.id);

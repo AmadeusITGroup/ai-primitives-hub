@@ -104,7 +104,9 @@ import type {
   GitHubSourcePreflightReport,
 } from './github-source-preflight';
 import {
+  formatHarvestLimitWarning,
   harvestBundle,
+  type HarvestOptions,
 } from './harvester';
 import {
   parseHubConfig,
@@ -1109,13 +1111,21 @@ export class HubHarvester {
     });
     const refs = await this.collectRefs(provider);
     const ref = refs[0];
-    const prims = await harvestBundle(provider, ref);
+    const prims = await harvestBundle(provider, ref, this.harvestOptions());
     out.push(...prims);
     await log.recordDone({
       sourceId: spec.id, bundleId, commitSha,
       primitives: prims.length, ms: Date.now() - startedRepo
     });
     return prims.length;
+  }
+
+  private harvestOptions(): HarvestOptions {
+    return {
+      onLimit: (ref, kept, listed): void => {
+        this.opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
+      }
+    };
   }
 
   private async collectRefs(provider: BundleProvider): Promise<Parameters<typeof harvestBundle>[1][]> {
@@ -1141,7 +1151,7 @@ export class HubHarvester {
       await log.recordStart({
         sourceId, bundleId: ref.bundleId, commitSha
       });
-      const prims = await harvestBundle(provider, ref);
+      const prims = await harvestBundle(provider, ref, this.harvestOptions());
       const ms = Date.now() - perStart;
       out.push(...prims);
       await log.recordDone({

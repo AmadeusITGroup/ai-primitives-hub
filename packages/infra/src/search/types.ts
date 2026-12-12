@@ -193,7 +193,7 @@ export interface BuildOptions {
   embeddings?: EmbeddingProvider;
   /** Embedding strategy: `single` keeps one combined vector per primitive; `dual` stores separate metadata and body vectors. Default: `single`. */
   embeddingStrategy?: 'single' | 'dual';
-  /** Cap per-bundle file count to bound runaway sources. Default: 500. */
+  /** Cap per-bundle file count to bound runaway sources. Default: `DEFAULT_MAX_FILES_PER_BUNDLE` (5000). */
   maxFilesPerBundle?: number;
   /** Optional progress/diagnostic log sink. */
   onLog?: (msg: string) => void;
