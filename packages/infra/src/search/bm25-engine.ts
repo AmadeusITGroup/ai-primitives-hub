@@ -91,8 +91,11 @@ export class Bm25Engine {
    * Construct a BM25 engine from documents.
    * @param docs Array of BM25 documents.
    */
-  constructor(docs: Bm25Doc[]) {
+  private readonly fieldWeights: Readonly<Record<SearchableField, number>>;
+
+  constructor(docs: Bm25Doc[], opts: { fieldWeights?: Readonly<Record<SearchableField, number>> } = {}) {
     this.docs = docs;
+    this.fieldWeights = opts.fieldWeights ?? FIELD_WEIGHTS;
     const { postings, docLens } = this.initializeFieldMaps();
     this.indexDocuments(docs, postings, docLens);
     const avgLens = this.computeAverageLengths(docLens);
@@ -251,7 +254,7 @@ export class Bm25Engine {
     scores: Map<number, number>,
     explanations: Map<number, { field: SearchableField; term: string; weight: number; contribution: number }[]> | undefined
   ): void {
-    const fieldWeight = FIELD_WEIGHTS[field];
+    const fieldWeight = this.fieldWeights[field];
     const params: ScoreParams = { k1, b };
     const output: ScoreOutput = { scores, explanations };
     for (const term of uniqueTerms) {

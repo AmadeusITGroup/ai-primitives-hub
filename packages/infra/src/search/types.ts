@@ -155,6 +155,8 @@ export interface PrimitiveIndexMetadata {
   sourceRevision: string | null;
   sourceRevisions?: Readonly<Record<string, string>>;
   searchProfileId: string | null;
+  /** Keyword ranking version, present when it is not 1. */
+  rankingVersion?: import('./ranking').RankingVersion;
   embeddingsMeta: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
 }
 
@@ -190,6 +192,8 @@ export interface BuildOptions {
   changedSourceIds?: ReadonlySet<string>;
   /** Stable app-level search profile that produced this index. */
   searchProfileId?: string;
+  /** Keyword ranking version to build with (see `ranking.ts`). Default: 1. */
+  rankingVersion?: import('./ranking').RankingVersion;
   embeddings?: EmbeddingProvider;
   /** Embedding strategy: `single` keeps one combined vector per primitive; `dual` stores separate metadata and body vectors. Default: `single`. */
   embeddingStrategy?: 'single' | 'dual';
