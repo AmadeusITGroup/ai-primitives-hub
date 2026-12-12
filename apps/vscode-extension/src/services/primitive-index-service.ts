@@ -102,7 +102,7 @@ export class PrimitiveIndexService {
   private fallbackIndexPath?: string;
 
   public constructor(context: vscode.ExtensionContext, options: PrimitiveIndexServiceOptions) {
-    this.profile = options.profile ?? 'ternlight-dual-v1';
+    this.profile = options.profile ?? 'ternlight-single-v2';
     // Resolve eagerly so invalid profile configuration fails during activation,
     // rather than on the first search request.
     getSearchProfile(this.profile);
