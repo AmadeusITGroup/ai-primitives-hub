@@ -64,6 +64,8 @@ import {
 interface InternalRecord {
   primitive: Primitive;
   fields: FieldTokens;
+  /** Term counts of the whole body, for ranking versions that index it. */
+  bodyCounts?: ReadonlyMap<string, number>;
   /** Legacy single-vector embedding, kept for backward compatibility. */
   embedding?: Float32Array;
   /** Named embedding streams (e.g. combined, metadata, body). */
@@ -84,39 +86,53 @@ function tokenizeFields(p: Primitive, ranking: RankingConfig): FieldTokens {
     bundleTags: ranking.tokenize([...bundleTags].join(' ')),
     description: ranking.tokenize(p.description),
     bodyPreview: ranking.tokenize(p.bodyPreview),
-    body: ranking.indexBody ? ranking.tokenize(p.bodyText) : []
+    // The whole body is kept as term counts (InternalRecord.bodyCounts).
+    body: []
   };
 }
 
 /**
- * Encode body terms compactly for the persisted index: `term:count` pairs,
- * space-separated. Terms hold only letters and digits.
- * @param tokens Body terms.
- * @returns The encoded terms.
+ * Count the terms of the whole body, for ranking versions that index it.
+ * @param p Harvested primitive.
+ * @param ranking Ranking version of the index.
+ * @returns Term counts, or undefined when the body is not indexed.
  */
-function encodeTerms(tokens: string[]): string {
+function countBodyTerms(p: Primitive, ranking: RankingConfig): ReadonlyMap<string, number> | undefined {
+  if (!ranking.indexBody) {
+    return undefined;
+  }
   const counts = new Map<string, number>();
-  for (const t of tokens) {
+  for (const t of ranking.tokenize(p.bodyText)) {
     counts.set(t, (counts.get(t) ?? 0) + 1);
   }
+  return counts;
+}
+
+/**
+ * Encode body term counts compactly for the persisted index: `term:count`
+ * pairs, space-separated. Terms hold only letters and digits.
+ * @param counts Body term counts.
+ * @returns The encoded terms.
+ */
+function encodeTerms(counts: ReadonlyMap<string, number>): string {
   return [...counts].map(([t, n]) => `${t}:${n}`).join(' ');
 }
 
 /**
  * Decode terms written by {@link encodeTerms}.
  * @param encoded Encoded terms.
- * @returns The terms, each repeated by its count.
+ * @returns Term counts.
  */
-function decodeTerms(encoded: string): string[] {
-  const tokens: string[] = [];
+function decodeTerms(encoded: string): Map<string, number> {
+  const counts = new Map<string, number>();
   for (const pair of encoded.split(' ')) {
     const sep = pair.lastIndexOf(':');
     const count = Number(pair.slice(sep + 1));
     if (sep > 0 && Number.isInteger(count) && count > 0) {
-      tokens.push(...Array.from({ length: count }, () => pair.slice(0, sep)));
+      counts.set(pair.slice(0, sep), count);
     }
   }
-  return tokens;
+  return counts;
 }
 
 /**
@@ -511,13 +527,15 @@ export class PrimitiveIndex {
         return {
           primitive: withoutBodyText(primitive),
           fields: reusable.fields,
+          ...(reusable.bodyCounts ? { bodyCounts: reusable.bodyCounts } : {}),
           ...(reuseEmbeddings && reusable.embedding ? { embedding: reusable.embedding } : {}),
           ...(reuseEmbeddings && reusable.embeddings ? { embeddings: reusable.embeddings } : {})
         };
       }
       return {
         primitive: withoutBodyText(primitive),
-        fields: tokenizeFields(primitive, ranking)
+        fields: tokenizeFields(primitive, ranking),
+        bodyCounts: countBodyTerms(primitive, ranking)
       };
     });
     this.byId = new Map(this.records.map((r, i) => [r.primitive.id, i]));
@@ -544,7 +562,7 @@ export class PrimitiveIndex {
    */
   private rebuildBm25(): void {
     this.bm25 = new Bm25Engine(
-      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields })),
+      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields, ...(r.bodyCounts ? { counts: { body: r.bodyCounts } } : {}) })),
       { fieldWeights: this.ranking.fieldWeights, scoring: this.ranking.scoring }
     );
   }
@@ -1128,8 +1146,8 @@ export class PrimitiveIndex {
       embeddingsMeta: this.meta.embeddingsMeta ?? null,
       primitives: this.records.map((r) => {
         const entry: Record<string, unknown> = { ...r.primitive };
-        if (r.fields.body.length > 0) {
-          entry.bodyTerms = encodeTerms(r.fields.body);
+        if (r.bodyCounts && r.bodyCounts.size > 0) {
+          entry.bodyTerms = encodeTerms(r.bodyCounts);
         }
         if (r.embeddings && Object.keys(r.embeddings).length > 0) {
           entry.embeddings = Object.fromEntries(
@@ -1206,10 +1224,8 @@ export class PrimitiveIndex {
           rating: p.rating,
           updatedAt: p.updatedAt
         },
-        fields: {
-          ...tokenizeFields(p, idx.ranking),
-          body: idx.ranking.indexBody && typeof p.bodyTerms === 'string' ? decodeTerms(p.bodyTerms) : []
-        },
+        fields: tokenizeFields(p, idx.ranking),
+        bodyCounts: idx.ranking.indexBody && typeof p.bodyTerms === 'string' ? decodeTerms(p.bodyTerms) : undefined,
         embedding,
         embeddings: Object.keys(embeddings).length > 0 ? embeddings : undefined
       };

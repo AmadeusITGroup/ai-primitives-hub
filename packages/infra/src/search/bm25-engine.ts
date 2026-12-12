@@ -29,6 +29,11 @@ export type FieldTokens = Record<SearchableField, string[]>;
 export interface Bm25Doc {
   id: string;
   fields: FieldTokens;
+  /**
+   * Precomputed term counts for some fields, used instead of their tokens. A
+   * long field stored as counts need not be expanded into a token list.
+   */
+  counts?: Partial<Record<SearchableField, ReadonlyMap<string, number>>>;
 }
 
 /**
@@ -190,9 +195,17 @@ export class Bm25Engine {
     docLens: Record<SearchableField, number[]>
   ): void {
     for (const field of SEARCHABLE_FIELDS) {
+      const counts = doc.counts?.[field];
       const tokens = doc.fields[field] ?? [];
-      docLens[field][docIdx] = tokens.length;
-      const tf = this.buildTermFrequencyMap(tokens);
+      let length = tokens.length;
+      if (counts) {
+        length = 0;
+        for (const n of counts.values()) {
+          length += n;
+        }
+      }
+      docLens[field][docIdx] = length;
+      const tf = counts ?? this.buildTermFrequencyMap(tokens);
       for (const [term, count] of tf) {
         this.addPostingEntry(postings, field, term, docIdx, count);
       }
