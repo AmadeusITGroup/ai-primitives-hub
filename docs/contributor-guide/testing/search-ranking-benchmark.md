@@ -36,7 +36,7 @@ The benchmark builds an index per profile with `buildIndex` and runs each query 
 
 It also reports nDCG@10 for keyword and natural-language queries separately, and the median time of one `searchIndex` call.
 
-The corpus is laid out as one local bundle per folder (`agents`, `instructions`, `skills`), because harvesting keeps only the first 500 files of a bundle ([#793](https://github.com/AmadeusITGroup/ai-primitives-hub/issues/793)).
+The corpus is laid out as one local bundle per folder (`agents`, `instructions`, `skills`).
 
 ## Reading the results
 

@@ -80,8 +80,7 @@ function primitiveFiles(corpus, folder) {
 }
 
 /**
- * Lay out one local bundle per corpus folder. One bundle for the whole corpus would
- * lose every file after the 500th (#793).
+ * Lay out one local bundle per corpus folder (agents, instructions, skills).
  * @param {string} corpus - Corpus root.
  * @returns {string} Bundles root.
  */
