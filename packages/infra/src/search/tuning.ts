@@ -16,7 +16,9 @@ export const FIELD_WEIGHTS = {
   description: 1.5,
   bodyPreview: 1,
   /** The whole body; indexed only by keyword ranking versions that set a weight for it. */
-  body: 0
+  body: 0,
+  /** Bundle-level tags, when a ranking version separates them from the primitive's own tags. */
+  bundleTags: 0
 } as const;
 
 /**
@@ -40,4 +42,4 @@ export type SearchableField = keyof typeof FIELD_WEIGHTS;
 /**
  * List of all searchable fields.
  */
-export const SEARCHABLE_FIELDS: SearchableField[] = ['title', 'tags', 'description', 'bodyPreview', 'body'];
+export const SEARCHABLE_FIELDS: SearchableField[] = ['title', 'tags', 'description', 'bodyPreview', 'body', 'bundleTags'];

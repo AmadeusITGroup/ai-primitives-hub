@@ -95,3 +95,17 @@ describe('buildEmbeddingTexts', () => {
     expect(wordCount(texts.body)).toBeLessThanOrEqual(EMBEDDING_BUDGETS.body);
   });
 });
+
+describe('embedding text with separate bundle tags', () => {
+  const p = primitive({ tags: ['terraform', 'org-wide', 'platform'], bundleTags: ['org-wide', 'platform'] });
+
+  it('puts the description before the primitive\'s own tags and leaves bundle tags out', () => {
+    const { metadata } = buildEmbeddingTexts(p, 'dual', { separateBundleTags: true });
+    expect(metadata).toBe('Terraform Module Generator Generate Terraform modules from natural language. terraform');
+    expect(buildEmbeddingText(p, { separateBundleTags: true })).not.toContain('org-wide');
+  });
+
+  it('keeps the default text unchanged', () => {
+    expect(buildEmbeddingTexts(p, 'dual').metadata.startsWith('Terraform Module Generator terraform org-wide platform')).toBe(true);
+  });
+});

@@ -78,4 +78,21 @@ describe('keyword ranking versions', () => {
       expect(json.primitives[0]).not.toHaveProperty('bodyTerms');
     });
   });
+
+  it('does not let a bundle tag outweigh a primitive\'s own description (version 2)', () => {
+    const prims = (): Primitive[] => [
+      { ...mkP('deploy', 'release-checklist', 'Steps before a release'), tags: ['kubernetes'], bundleTags: ['kubernetes'] },
+      { ...mkP('k8s', 'cluster-debugging', 'Debug a kubernetes cluster'), tags: ['debugging'] },
+      { ...mkP('lint', 'linting', 'Lint a program'), tags: ['quality'] },
+      { ...mkP('test', 'testing', 'Test a program'), tags: ['quality'] }
+    ];
+    expect(PrimitiveIndex.fromPrimitives(prims()).search({ q: 'kubernetes' }).hits[0].primitive.id).toBe('deploy');
+    const v2 = PrimitiveIndex.fromPrimitives(prims(), { rankingVersion: 2 });
+    expect(v2.search({ q: 'kubernetes' }).hits.map((h) => h.primitive.id)).toEqual(['k8s', 'deploy']);
+  });
+
+  it('keeps bundle tags through save and load', () => {
+    const idx = PrimitiveIndex.fromPrimitives([{ ...mkP('a', 'x'), tags: ['org'], bundleTags: ['org'] }], { rankingVersion: 2 });
+    expect(PrimitiveIndex.fromJSON(structuredClone(idx.toJSON())).get('a')?.bundleTags).toEqual(['org']);
+  });
 });
