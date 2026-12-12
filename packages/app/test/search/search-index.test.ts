@@ -7,6 +7,7 @@ import {
 import {
   LocalFolderBundleProvider,
   PrimitiveIndex,
+  TernlightEmbeddingProvider,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -181,6 +182,24 @@ describe('searchIndex', () => {
       expect(toJSON).not.toHaveBeenCalled();
     } finally {
       toJSON.mockRestore();
+    }
+  });
+
+  it('embeds the query once for every stream of a dual index', async () => {
+    const dualIndex = path.join(tempDir, 'dual.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: dualIndex,
+      profile: 'ternlight-dual-v1'
+    });
+    const embed = vi.spyOn(TernlightEmbeddingProvider.prototype, 'embed');
+    try {
+      const result = await searchIndex({ indexPath: dualIndex, query: { q: 'diagnostic prompt' } });
+      expect(result.searchProfileId).toBe('ternlight-dual-v1');
+      expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
+      expect(embed.mock.calls.map(([texts]) => texts)).toEqual([['diagnostic prompt']]);
+    } finally {
+      embed.mockRestore();
     }
   });
 
