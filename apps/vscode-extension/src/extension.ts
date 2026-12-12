@@ -183,6 +183,13 @@ import {
   McpConfigLocator,
 } from './utils/mcp-config-locator';
 
+/**
+ * Search profile of Marketplace search. ternlight-single-v2 ranks at least as
+ * well as ternlight-dual-v1 on every metric of the search ranking benchmark
+ * (#787), with one embedding per primitive instead of two.
+ */
+const MARKETPLACE_SEARCH_PROFILE = 'ternlight-single-v2';
+
 export interface PrimitiveIndexLifecycleEvents {
   onSourceAdded: vscode.Event<unknown>;
   onSourceRemoved: vscode.Event<unknown>;
@@ -454,10 +461,10 @@ export class PromptRegistryExtension {
     });
     const sharedIndexStorage = new XdgAppStorage();
     this.primitiveIndexService = new PrimitiveIndexService(context, {
-      profile: 'ternlight-dual-v1',
+      profile: MARKETPLACE_SEARCH_PROFILE,
       indexStore: new AppStoragePrimitiveIndexStore(sharedIndexStorage),
-      indexKeyProvider: () => this.registryManager.getPrimitiveIndexKey('ternlight-dual-v1'),
-      sourceRevisionsProvider: () => this.registryManager.getPrimitiveIndexSourceRevisions('ternlight-dual-v1'),
+      indexKeyProvider: () => this.registryManager.getPrimitiveIndexKey(MARKETPLACE_SEARCH_PROFILE),
+      sourceRevisionsProvider: () => this.registryManager.getPrimitiveIndexSourceRevisions(MARKETPLACE_SEARCH_PROFILE),
       installedBundleKeysProvider: async () => {
         const installed = await this.registryManager.listInstalledBundles();
         return installed
@@ -471,7 +478,7 @@ export class PromptRegistryExtension {
       },
       providerFactory: () => this.registryManager.createPrimitiveBundleProvider(),
       initializationReady: this.initialSourceSyncReady,
-      searchIndexKeyProvider: () => this.registryManager.getCachedPrimitiveIndexKey('ternlight-dual-v1'),
+      searchIndexKeyProvider: () => this.registryManager.getCachedPrimitiveIndexKey(MARKETPLACE_SEARCH_PROFILE),
       searchIndexSourceIdsProvider: async () => (await this.registryManager.listSources())
         .filter((source) => source.enabled)
         .map((source) => source.id)
