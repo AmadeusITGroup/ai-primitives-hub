@@ -185,3 +185,20 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     embeddingUsed: ranking === 'hybrid' || ranking === 'multi'
   };
 }
+
+/**
+ * Create a searcher that runs every query through {@link searchIndex}, the
+ * path the extension uses, for `index eval` and `index bench`.
+ *
+ * A query without text is a facet listing with nothing to embed, so it runs
+ * with keyword ranking whatever the profile.
+ * @param options Index location and optional profile; the query is per call.
+ * @returns A function that searches the index with one query.
+ */
+export function createIndexSearcher(
+  options: Omit<SearchIndexOptions, 'query'>
+): (query: SearchQuery) => Promise<SearchResult> {
+  return (query) => (query.q?.trim()
+    ? searchIndex({ ...options, query })
+    : searchIndex({ ...options, profile: undefined, ranking: 'bm25', query: { ...query, ranking: 'bm25' } }));
+}

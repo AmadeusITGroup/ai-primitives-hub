@@ -17,6 +17,7 @@ import {
 import {
   buildIndex,
   canonicalizeIndexHubId,
+  createIndexSearcher,
   searchIndex,
   SearchIndexError,
   searchPrimitives,
@@ -168,6 +169,20 @@ describe('searchIndex', () => {
     expect(cliResult.searchProfileId).toBe(extensionResult.searchProfileId);
     expect(cliResult.ranking).toBe(extensionResult.ranking);
     expect(cliResult.embeddingUsed).toBe(extensionResult.embeddingUsed);
+  });
+
+  it('creates a searcher that ranks like the extension, embeddings included', async () => {
+    const search = createIndexSearcher({ indexPath: embeddedIndex });
+    const result = await search({ q: 'diagnostic prompt', limit: 5 });
+    expect(result.searchProfileId).toBe('ternlight-single-v1');
+    expect(result.embeddingUsed).toBe(true);
+  });
+
+  it('creates a searcher that lists an embedded index for a query without text', async () => {
+    const search = createIndexSearcher({ indexPath: embeddedIndex, profile: 'ternlight-single-v1' });
+    const result = await search({ kinds: ['prompt'] });
+    expect(result.hits.map((hit) => hit.primitive.kind)).toEqual(['prompt']);
+    expect(result.embeddingUsed).toBe(false);
   });
 });
 
