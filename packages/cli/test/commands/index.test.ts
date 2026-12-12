@@ -401,6 +401,25 @@ describe('index commands', () => {
       const result = await run(['index', 'eval', '--index', indexFile, '-o', 'json']);
       expect(result.exitCode).toBe(1);
     });
+
+    it('reports the search profile the queries ran with', async () => {
+      const goldFile = path.join(workspace, 'gold-profile.json');
+      await writeFile(goldFile, JSON.stringify({
+        cases: [{ id: 'case-1', query: { q: 'hello' }, mustMatch: [{ bundleId: 'local-foo' }] }]
+      }));
+      const result = await run(['index', 'eval', '--gold', goldFile, '--index', indexFile, '--profile', 'bm25-v1', '-o', 'json']);
+      expect(result.exitCode).toBe(0);
+      const envelope = parseJson<{ searchProfileId: string }>(result.stdout);
+      expect(envelope.data.searchProfileId).toBe('bm25-v1');
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const goldFile = path.join(workspace, 'gold-unknown-profile.json');
+      await writeFile(goldFile, JSON.stringify({ cases: [] }));
+      const result = await run(['index', 'eval', '--gold', goldFile, '--index', indexFile, '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
+    });
   });
 
   describe('index bench', () => {
@@ -413,6 +432,14 @@ describe('index commands', () => {
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ perCase: unknown[] }>(result.stdout);
       expect(envelope.data.perCase.length).toBe(1);
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const goldFile = path.join(workspace, 'gold-bench-unknown-profile.json');
+      await writeFile(goldFile, JSON.stringify({ cases: [] }));
+      const result = await run(['index', 'bench', '--gold', goldFile, '--index', indexFile, '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
     });
   });
 
