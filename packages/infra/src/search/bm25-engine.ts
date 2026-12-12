@@ -79,6 +79,23 @@ interface TermScoringContext {
  * BM25 search engine.
  * Computes BM25 scores for pre-tokenized documents with weighted fields.
  */
+/**
+ * How field matches combine into one score.
+ * - `per-field`: a BM25 per field, each with its own IDF, saturation and
+ *   length normalization, summed. A term found in several fields counts once
+ *   per field.
+ * - `bm25f`: weighted, length-normalized term frequencies of all fields are
+ *   added into one frequency, saturated once, with an IDF over documents.
+ */
+export type Bm25Scoring = 'per-field' | 'bm25f';
+
+export interface Bm25EngineOptions {
+  /** Weight of each field. Default: `FIELD_WEIGHTS`. */
+  fieldWeights?: Readonly<Record<SearchableField, number>>;
+  /** Default: `per-field`. */
+  scoring?: Bm25Scoring;
+}
+
 export class Bm25Engine {
   private readonly docs: Bm25Doc[];
   /** For each field: map term → postings. */
@@ -92,10 +109,12 @@ export class Bm25Engine {
    * @param docs Array of BM25 documents.
    */
   private readonly fieldWeights: Readonly<Record<SearchableField, number>>;
+  private readonly scoring: Bm25Scoring;
 
-  constructor(docs: Bm25Doc[], opts: { fieldWeights?: Readonly<Record<SearchableField, number>> } = {}) {
+  constructor(docs: Bm25Doc[], opts: Bm25EngineOptions = {}) {
     this.docs = docs;
     this.fieldWeights = opts.fieldWeights ?? FIELD_WEIGHTS;
+    this.scoring = opts.scoring ?? 'per-field';
     const { postings, docLens } = this.initializeFieldMaps();
     this.indexDocuments(docs, postings, docLens);
     const avgLens = this.computeAverageLengths(docLens);
@@ -395,6 +414,68 @@ export class Bm25Engine {
    * @param explain Whether to generate explanations.
    * @returns Score map and optional explanations.
    */
+  /**
+   * Score one term with BM25F: per document, add each field's weighted,
+   * length-normalized term frequency, saturate the sum once and multiply by
+   * the term's IDF over documents. Explanations split the term's score
+   * between fields in proportion to their share of the summed frequency.
+   * @param term Query term.
+   * @param k1 Saturation.
+   * @param b Length normalization.
+   * @param candidates Documents allowed by the filters.
+   * @param scores Scores to add to.
+   * @param explanations Per-field contributions, when requested.
+   */
+  private scoreTermBm25f(
+    term: string,
+    k1: number,
+    b: number,
+    candidates: Set<number> | undefined,
+    scores: Map<number, number>,
+    explanations: Map<number, { field: SearchableField; term: string; weight: number; contribution: number }[]> | undefined
+  ): void {
+    const perDoc = new Map<number, { field: SearchableField; part: number }[]>();
+    for (const field of SEARCHABLE_FIELDS) {
+      const weight = this.fieldWeights[field];
+      const list = this.postings[field].get(term);
+      if (!list || weight === 0) {
+        continue;
+      }
+      const lens = this.docLens[field];
+      const avg = this.avgLens[field] || 1;
+      for (const { docIdx, tf } of list) {
+        const part = (weight * tf) / (1 - b + b * (lens[docIdx] / avg));
+        const parts = perDoc.get(docIdx);
+        if (parts) {
+          parts.push({ field, part });
+        } else {
+          perDoc.set(docIdx, [{ field, part }]);
+        }
+      }
+    }
+    const n = this.docs.length;
+    const df = perDoc.size;
+    const idf = Math.max(Math.log(1 + (n - df + 0.5) / (df + 0.5)), 0);
+    if (idf === 0) {
+      return;
+    }
+    for (const [docIdx, parts] of perDoc) {
+      if (candidates && !candidates.has(docIdx)) {
+        continue;
+      }
+      const tfSum = parts.reduce((sum, p) => sum + p.part, 0);
+      const termScore = (idf * tfSum * (k1 + 1)) / (tfSum + k1);
+      scores.set(docIdx, (scores.get(docIdx) ?? 0) + termScore);
+      if (explanations) {
+        const arr = explanations.get(docIdx) ?? [];
+        for (const { field, part } of parts) {
+          arr.push({ field, term, weight: this.fieldWeights[field], contribution: termScore * (part / tfSum) });
+        }
+        explanations.set(docIdx, arr);
+      }
+    }
+  }
+
   public score(
     queryTokens: string[],
     candidates?: Set<number>,
@@ -411,7 +492,13 @@ export class Bm25Engine {
 
     const { k1, b } = BM25;
     const uniqueTerms = new Set(queryTokens);
-    this.scoreFields(uniqueTerms, k1, b, candidates, scores, explanations);
+    if (this.scoring === 'bm25f') {
+      for (const term of uniqueTerms) {
+        this.scoreTermBm25f(term, k1, b, candidates, scores, explanations);
+      }
+    } else {
+      this.scoreFields(uniqueTerms, k1, b, candidates, scores, explanations);
+    }
 
     return { scores, explanations };
   }
