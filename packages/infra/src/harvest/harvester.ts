@@ -22,10 +22,23 @@ import {
 } from './extractor';
 
 /**
+ * Default cap on manifest items harvested per bundle. It bounds a runaway
+ * provider; a whole repository harvested as one bundle (such as
+ * github/awesome-copilot, about 900 primitives) must fit under it.
+ */
+export const DEFAULT_MAX_FILES_PER_BUNDLE = 5000;
+
+/**
+ * Files of one bundle read at the same time. Each read can be a network
+ * request, so a large bundle must not start them all at once.
+ */
+export const HARVEST_READ_CONCURRENCY = 32;
+
+/**
  * Options for harvesting primitives.
  */
 export interface HarvestOptions {
-  /** Hard cap to bound runaway providers (default 500). */
+  /** Hard cap to bound runaway providers (default {@link DEFAULT_MAX_FILES_PER_BUNDLE}). */
   maxFilesPerBundle?: number;
   /**
    * If the provider cannot enumerate files, we derive the candidate file
@@ -36,6 +49,22 @@ export interface HarvestOptions {
   onBundle?: (ref: BundleRef, produced: number) => void;
   /** Optional error sink so a bad bundle does not abort the whole harvest. */
   onError?: (ref: BundleRef | null, err: unknown) => void;
+  /**
+   * Called when a bundle lists more items than `maxFilesPerBundle`, so the
+   * caller can report the items left out instead of dropping them silently.
+   */
+  onLimit?: (ref: BundleRef, kept: number, listed: number) => void;
+}
+
+/**
+ * Message for a bundle cut to the file cap, shared by every harvest caller.
+ * @param ref Bundle that was cut.
+ * @param kept Items harvested.
+ * @param listed Items the manifest lists.
+ * @returns A warning naming the bundle and both counts.
+ */
+export function formatHarvestLimitWarning(ref: BundleRef, kept: number, listed: number): string {
+  return `warning: bundle ${ref.bundleId} lists ${listed} items; harvested the first ${kept} (maxFilesPerBundle), the other ${listed - kept} are not indexed`;
 }
 
 /**
@@ -74,7 +103,7 @@ export async function harvestBundle(
   opts: HarvestOptions = {}
 ): Promise<Primitive[]> {
   const useItems = opts.useManifestItemPaths !== false;
-  const maxFiles = opts.maxFilesPerBundle ?? 500;
+  const maxFiles = opts.maxFilesPerBundle ?? DEFAULT_MAX_FILES_PER_BUNDLE;
 
   const manifest = await provider.readManifest(ref);
   const produced: Primitive[] = [];
@@ -115,10 +144,13 @@ async function harvestManifestItems(
   opts: HarvestOptions
 ): Promise<Primitive[]> {
   const produced: Primitive[] = [];
-  const paths = (manifest.items ?? [])
+  const listedPaths = (manifest.items ?? [])
     .map((i: unknown) => (i && typeof i === 'object' && 'path' in i && typeof i.path === 'string' ? i.path : ''))
-    .filter(Boolean)
-    .slice(0, maxFiles);
+    .filter(Boolean);
+  const paths = listedPaths.slice(0, maxFiles);
+  if (listedPaths.length > paths.length) {
+    opts.onLimit?.(ref, paths.length, listedPaths.length);
+  }
   const dedupedPaths = paths.filter((p: string) => {
     if (seenPaths.has(p)) {
       return false;
@@ -127,12 +159,11 @@ async function harvestManifestItems(
     return true;
   });
 
-  const settled = await Promise.allSettled(
-    dedupedPaths.map(async (relPath: string) => ({
-      relPath,
-      content: await provider.readFile(ref, relPath)
-    }))
-  );
+  const settled: PromiseSettledResult<string>[] = [];
+  for (let start = 0; start < dedupedPaths.length; start += HARVEST_READ_CONCURRENCY) {
+    const batch = dedupedPaths.slice(start, start + HARVEST_READ_CONCURRENCY);
+    settled.push(...await Promise.allSettled(batch.map((relPath: string) => provider.readFile(ref, relPath))));
+  }
 
   for (const [i, r] of settled.entries()) {
     const relPath = dedupedPaths[i];
@@ -140,7 +171,7 @@ async function harvestManifestItems(
       opts.onError?.(ref, r.reason);
       continue;
     }
-    const prim = extractFromFile({ ref, manifest }, { path: relPath, content: r.value.content });
+    const prim = extractFromFile({ ref, manifest }, { path: relPath, content: r.value });
     if (prim) {
       produced.push(prim);
     }

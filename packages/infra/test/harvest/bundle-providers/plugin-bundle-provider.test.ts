@@ -97,6 +97,7 @@ describe('plugin-bundle-provider', () => {
     const m1 = await provider.readManifest(byId.get('p1')!);
     expect(m1.id).toBe('p1');
     expect(m1.version).toBe(commitSha);
+    expect(m1.tags, 'the source type is not a search tag').toEqual([]);
     expect(m1.items?.some((i) => i.path === 'plugins/p1/skills/a/SKILL.md')).toBe(true);
     expect(m1.items?.some((i) => i.path === 'plugins/p1/.github/plugin/plugin.json')).toBe(true);
 

@@ -20,6 +20,7 @@ import {
   normalizeInstalledBundleKeys,
 } from '@ai-primitives-hub/core';
 import {
+  formatHarvestLimitWarning,
   harvest,
 } from '../harvest/harvester';
 import {
@@ -30,8 +31,10 @@ import {
   buildEmbeddingTexts,
 } from './embedding-text';
 import {
-  tokenize,
-} from './tokenizer';
+  getRankingConfig,
+  type RankingConfig,
+  type RankingVersion,
+} from './ranking';
 import {
   HYBRID_ALPHA,
   type SearchableField,
@@ -42,6 +45,7 @@ import type {
   IndexStats,
   MatchExplanation,
   Primitive,
+  PrimitiveIndexMetadata,
   RefreshOptions,
   RefreshReport,
   SearchHit,
@@ -60,6 +64,8 @@ import {
 interface InternalRecord {
   primitive: Primitive;
   fields: FieldTokens;
+  /** Term counts of the whole body, for ranking versions that index it. */
+  bodyCounts?: ReadonlyMap<string, number>;
   /** Legacy single-vector embedding, kept for backward compatibility. */
   embedding?: Float32Array;
   /** Named embedding streams (e.g. combined, metadata, body). */
@@ -69,15 +75,119 @@ interface InternalRecord {
 /**
  * Tokenize all searchable fields of a primitive.
  * @param p Primitive to tokenize.
+ * @param ranking Ranking version of the index.
  * @returns Tokenized fields for BM25 indexing.
  */
-function tokenizeFields(p: Primitive): FieldTokens {
+function tokenizeFields(p: Primitive, ranking: RankingConfig): FieldTokens {
+  const bundleTags = ranking.separateBundleTags ? new Set(p.bundleTags) : new Set<string>();
   return {
-    title: tokenize(p.title),
-    tags: tokenize(p.tags.join(' ')),
-    description: tokenize(p.description),
-    bodyPreview: tokenize(p.bodyPreview)
+    title: ranking.tokenize(p.title),
+    tags: ranking.tokenize(p.tags.filter((t) => !bundleTags.has(t)).join(' ')),
+    bundleTags: ranking.tokenize([...bundleTags].join(' ')),
+    description: ranking.tokenize(p.description),
+    bodyPreview: ranking.tokenize(p.bodyPreview),
+    // The whole body is kept as term counts (InternalRecord.bodyCounts).
+    body: []
   };
+}
+
+/**
+ * Count the terms of the whole body, for ranking versions that index it.
+ * @param p Harvested primitive.
+ * @param ranking Ranking version of the index.
+ * @returns Term counts, or undefined when the body is not indexed.
+ */
+function countBodyTerms(p: Primitive, ranking: RankingConfig): ReadonlyMap<string, number> | undefined {
+  if (!ranking.indexBody) {
+    return undefined;
+  }
+  const counts = new Map<string, number>();
+  for (const t of ranking.tokenize(p.bodyText)) {
+    counts.set(t, (counts.get(t) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Encode body term counts compactly for the persisted index: `term:count`
+ * pairs, space-separated. Terms hold only letters and digits.
+ * @param counts Body term counts.
+ * @returns The encoded terms.
+ */
+function encodeTerms(counts: ReadonlyMap<string, number>): string {
+  return [...counts].map(([t, n]) => `${t}:${n}`).join(' ');
+}
+
+/**
+ * Decode terms written by {@link encodeTerms}.
+ * @param encoded Encoded terms.
+ * @returns Term counts.
+ */
+function decodeTerms(encoded: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const pair of encoded.split(' ')) {
+    const sep = pair.lastIndexOf(':');
+    const count = Number(pair.slice(sep + 1));
+    if (sep > 0 && Number.isInteger(count) && count > 0) {
+      counts.set(pair.slice(0, sep), count);
+    }
+  }
+  return counts;
+}
+
+/**
+ * Encode a vector as base64 of its little-endian float32 bytes: 4 bytes per
+ * value instead of about 20 characters of decimal JSON.
+ * @param v Vector.
+ * @returns Base64 text.
+ */
+function encodeVector(v: Float32Array): string {
+  const bytes = Buffer.alloc(v.length * 4);
+  for (const [i, x] of v.entries()) {
+    bytes.writeFloatLE(x, i * 4);
+  }
+  return bytes.toString('base64');
+}
+
+/**
+ * Decode a vector written as a JSON array or by {@link encodeVector}.
+ * @param v Persisted vector.
+ * @returns The vector.
+ */
+function decodeVector(v: number[] | string): Float32Array {
+  if (typeof v !== 'string') {
+    return new Float32Array(v);
+  }
+  const bytes = Buffer.from(v, 'base64');
+  const out = new Float32Array(Math.floor(bytes.length / 4));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = bytes.readFloatLE(i * 4);
+  }
+  return out;
+}
+
+/**
+ * Index file schema for a ranking version. Version 1 indexes keep schema 1.
+ * Schema 2 adds the ranking version and base64 vectors; a build that only
+ * knows schema 1 refuses the file instead of ranking it wrongly.
+ * @param ranking Ranking version of the index.
+ * @returns Schema version to write.
+ */
+function schemaVersionFor(ranking: RankingConfig): number {
+  return ranking.version === 1 ? 1 : 2;
+}
+
+/**
+ * Drop the whole body text from a primitive once its terms are indexed.
+ * @param p Harvested primitive.
+ * @returns The primitive without `bodyText`.
+ */
+function withoutBodyText(p: Primitive): Primitive {
+  if (p.bodyText === undefined) {
+    return p;
+  }
+  const { bodyText: _bodyText, ...rest } = p;
+  return rest;
 }
 
 function getPrimitiveSearchSignature(p: Primitive): string {
@@ -87,6 +197,7 @@ function getPrimitiveSearchSignature(p: Primitive): string {
     p.title,
     p.description,
     p.tags.join('\u0000'),
+    (p.bundleTags ?? []).join('\u0000'),
     p.bodyPreview,
     p.bodySummary ?? ''
   ].join('\u0000');
@@ -105,10 +216,15 @@ function cosine(a: Float32Array, b: Float32Array): number {
   let dot = 0;
   let na = 0;
   let nb = 0;
-  for (const [i, element] of a.entries()) {
-    dot += element * b[i];
-    na += element * element;
-    nb += b[i] * b[i];
+  // `entries()` allocates a pair per element and a typed-array for-of is
+  // nearly as slow; this loop runs for every candidate and stream per query.
+  // eslint-disable-next-line unicorn/no-for-loop -- about 6 times faster than for-of here
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
   }
   const denom = Math.sqrt(na) * Math.sqrt(nb);
   return denom === 0 ? 0 : dot / denom;
@@ -140,6 +256,8 @@ export class PrimitiveIndex {
   };
 
   private readonly shortlists = new Map<string, Shortlist>();
+  /** Tokenizer and scoring of this index, from its recorded ranking version. */
+  private ranking: RankingConfig = getRankingConfig(undefined);
   private meta: {
     schemaVersion: number;
     builtAt: string;
@@ -147,6 +265,8 @@ export class PrimitiveIndex {
     sourceRevision?: string;
     sourceRevisions?: Record<string, string>;
     searchProfileId?: string;
+    /** Keyword ranking version; absent means version 1. */
+    rankingVersion?: RankingVersion;
     embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string };
   } = { schemaVersion: 1, builtAt: new Date().toISOString(), hubId: 'my-hub-id' };
 
@@ -254,6 +374,9 @@ export class PrimitiveIndex {
         }
         opts.onHarvestError?.(ref, err);
         opts.onLog?.(`harvest error for bundle ${ref?.bundleId ?? 'unknown'}: ${message}`);
+      },
+      onLimit: (ref, kept, listed): void => {
+        opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
       }
     });
     if ('getSourceErrors' in provider && typeof (provider as { getSourceErrors?: unknown }).getSourceErrors === 'function') {
@@ -336,7 +459,7 @@ export class PrimitiveIndex {
         const textsByStream: Record<string, string[]> = {};
         const streamNames: string[] = [];
         for (const r of recordsToEmbed) {
-          const texts = buildEmbeddingTexts(r.primitive, strategy);
+          const texts = buildEmbeddingTexts(r.primitive, strategy, { separateBundleTags: this.ranking.separateBundleTags });
           for (const [name, text] of Object.entries(texts)) {
             if (!textsByStream[name]) {
               textsByStream[name] = [];
@@ -426,9 +549,12 @@ export class PrimitiveIndex {
       }
     }
 
+    const ranking = getRankingConfig(opts.rankingVersion);
+    this.ranking = ranking;
     const reusableByIdAndHash = new Map<string, InternalRecord>();
     const reuseEmbeddings = this.canReuseEmbeddingsFrom(opts.previousIndex, opts);
-    if (opts.previousIndex) {
+    // Terms depend on the ranking version, so only reuse them from an index of the same version.
+    if (opts.previousIndex && opts.previousIndex.ranking.version === ranking.version) {
       for (const prevRecord of opts.previousIndex.records) {
         reusableByIdAndHash.set(
           getPrimitiveSearchSignature(prevRecord.primitive),
@@ -441,15 +567,17 @@ export class PrimitiveIndex {
       const reusable = reusableByIdAndHash.get(getPrimitiveSearchSignature(primitive));
       if (reusable) {
         return {
-          primitive,
+          primitive: withoutBodyText(primitive),
           fields: reusable.fields,
+          ...(reusable.bodyCounts ? { bodyCounts: reusable.bodyCounts } : {}),
           ...(reuseEmbeddings && reusable.embedding ? { embedding: reusable.embedding } : {}),
           ...(reuseEmbeddings && reusable.embeddings ? { embeddings: reusable.embeddings } : {})
         };
       }
       return {
-        primitive,
-        fields: tokenizeFields(primitive)
+        primitive: withoutBodyText(primitive),
+        fields: tokenizeFields(primitive, ranking),
+        bodyCounts: countBodyTerms(primitive, ranking)
       };
     });
     this.byId = new Map(this.records.map((r, i) => [r.primitive.id, i]));
@@ -459,12 +587,13 @@ export class PrimitiveIndex {
     this.rebuildFacets();
     this.meta = {
       ...this.meta,
-      schemaVersion: 1,
+      schemaVersion: schemaVersionFor(ranking),
       builtAt: new Date().toISOString(),
       hubId: opts.hubId ?? this.meta.hubId,
       sourceRevision: opts.sourceRevision ?? this.meta.sourceRevision,
       sourceRevisions: opts.sourceRevisions ? { ...opts.sourceRevisions } : this.meta.sourceRevisions,
       searchProfileId: opts.searchProfileId ?? (opts.embeddings ? inferSearchProfileId(opts) : 'bm25-v1'),
+      rankingVersion: ranking.version === 1 ? undefined : ranking.version,
       embeddingsMeta: opts.embeddings ? this.meta.embeddingsMeta : undefined
     };
     log?.(`built BM25 index and facet maps in ${Date.now() - startedAt}ms`);
@@ -475,7 +604,8 @@ export class PrimitiveIndex {
    */
   private rebuildBm25(): void {
     this.bm25 = new Bm25Engine(
-      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields }))
+      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields, ...(r.bodyCounts ? { counts: { body: r.bodyCounts } } : {}) })),
+      { fieldWeights: this.ranking.fieldWeights, scoring: this.ranking.scoring }
     );
   }
 
@@ -596,7 +726,10 @@ export class PrimitiveIndex {
     recordEmbeddings: Record<string, Float32Array> | undefined,
     recordEmbedding: Float32Array<ArrayBufferLike> | undefined
   ): number {
-    const bm25Norm = maxScore > 0 ? raw / maxScore : 0;
+    const scale = this.ranking.keywordScale;
+    const bm25Norm = scale.kind === 'saturate' && this.hasEmbeddingQuery(query)
+      ? raw / (raw + scale.k)
+      : (maxScore > 0 ? raw / maxScore : 0);
     const ranking = query.ranking ?? 'bm25';
 
     if (ranking === 'multi' && query.queryEmbeddings && recordEmbeddings) {
@@ -685,7 +818,7 @@ export class PrimitiveIndex {
    * @returns Ranking result without facets or timing.
    */
   private rank(query: SearchQuery, candidates: Set<number>): Omit<SearchResult, 'facets' | 'tookMs'> {
-    const qTokens = query.q ? tokenize(query.q) : [];
+    const qTokens = query.q ? this.ranking.tokenize(query.q) : [];
     const { scores, explanations } = this.bm25.score(qTokens, candidates, !!query.explain);
 
     // BM25 only inserts docs that matched a query term. For semantic ranking
@@ -813,6 +946,24 @@ export class PrimitiveIndex {
   }
 
   // --- Queries -----------------------------------------------------------
+
+  /**
+   * Index metadata, as written by {@link toJSON}, without copying the
+   * primitives or their embeddings. Searches read it on every query.
+   * @returns A copy of the metadata.
+   */
+  public getMetadata(): PrimitiveIndexMetadata {
+    return {
+      schemaVersion: this.meta.schemaVersion,
+      builtAt: this.meta.builtAt,
+      hubId: this.meta.hubId,
+      sourceRevision: this.meta.sourceRevision ?? null,
+      ...(this.meta.sourceRevisions ? { sourceRevisions: { ...this.meta.sourceRevisions } } : {}),
+      searchProfileId: this.meta.searchProfileId ?? null,
+      ...(this.meta.rankingVersion ? { rankingVersion: this.meta.rankingVersion } : {}),
+      embeddingsMeta: this.meta.embeddingsMeta ? { ...this.meta.embeddingsMeta } : null
+    };
+  }
 
   /**
    * Per-source revision map stored in index metadata, when available.
@@ -994,7 +1145,12 @@ export class PrimitiveIndex {
     if (this.meta.embeddingsMeta && !opts.embeddings) {
       throw new Error('Refreshing an embedded index requires the embedding provider used to build it.');
     }
-    const incoming = await harvest(provider, { maxFilesPerBundle: opts.maxFilesPerBundle });
+    const incoming = await harvest(provider, {
+      maxFilesPerBundle: opts.maxFilesPerBundle,
+      onLimit: (ref, kept, listed): void => {
+        opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
+      }
+    });
     const nextById = new Map<string, Primitive>();
     for (const p of incoming) {
       const existing = nextById.get(p.id);
@@ -1008,6 +1164,7 @@ export class PrimitiveIndex {
 
     await this.reset(Array.from(nextById.values()), {
       ...opts,
+      rankingVersion: opts.rankingVersion ?? this.ranking.version,
       previousIndex: opts.previousIndex ?? this
     });
     return { added: changes.added, updated: changes.updated, removed: changes.removed, unchanged: changes.unchanged };
@@ -1027,16 +1184,23 @@ export class PrimitiveIndex {
       sourceRevision: this.meta.sourceRevision ?? null,
       ...(this.meta.sourceRevisions ? { sourceRevisions: this.meta.sourceRevisions } : {}),
       searchProfileId: this.meta.searchProfileId ?? null,
+      ...(this.meta.rankingVersion ? { rankingVersion: this.meta.rankingVersion } : {}),
       embeddingsMeta: this.meta.embeddingsMeta ?? null,
       primitives: this.records.map((r) => {
         const entry: Record<string, unknown> = { ...r.primitive };
+        if (r.bodyCounts && r.bodyCounts.size > 0) {
+          entry.bodyTerms = encodeTerms(r.bodyCounts);
+        }
+        const persistVector = this.meta.schemaVersion >= 2 ? encodeVector : (v: Float32Array): number[] => Array.from(v);
         if (r.embeddings && Object.keys(r.embeddings).length > 0) {
           entry.embeddings = Object.fromEntries(
-            Object.entries(r.embeddings).map(([k, v]) => [k, Array.from(v)])
+            Object.entries(r.embeddings).map(([k, v]) => [k, persistVector(v)])
           );
         }
-        if (r.embedding) {
-          entry.embedding = Array.from(r.embedding);
+        // Schema 1 keeps the legacy single vector next to `embeddings.combined`;
+        // schema 2 stores it once and restores the legacy field on load.
+        if (r.embedding && (this.meta.schemaVersion < 2 || !r.embeddings?.combined)) {
+          entry.embedding = persistVector(r.embedding);
         }
         return entry;
       }),
@@ -1058,13 +1222,15 @@ export class PrimitiveIndex {
       sourceRevision?: string | null;
       sourceRevisions?: Record<string, string> | null;
       searchProfileId?: string | null;
+      rankingVersion?: number;
       embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
-      primitives: (Primitive & { embedding?: number[]; embeddings?: Record<string, number[]> })[];
+      primitives: (Primitive & { embedding?: number[] | string; embeddings?: Record<string, number[] | string>; bodyTerms?: string })[];
       shortlists?: Shortlist[];
     };
-    if (!data?.schemaVersion || data.schemaVersion !== 1) {
+    if (!data?.schemaVersion || (data.schemaVersion !== 1 && data.schemaVersion !== 2)) {
       throw new Error(`Unsupported primitive-index schemaVersion: ${String(data?.schemaVersion)}`);
     }
+    idx.ranking = getRankingConfig(data.rankingVersion);
     const primitives = data.primitives.map((p) => {
       // Runtime validation: kind must be recognised.
       if (!PRIMITIVE_KINDS.includes(p.kind)) {
@@ -1076,10 +1242,10 @@ export class PrimitiveIndex {
       const embeddings: Record<string, Float32Array> = {};
       if (p.embeddings) {
         for (const [k, v] of Object.entries(p.embeddings)) {
-          embeddings[k] = new Float32Array(v);
+          embeddings[k] = decodeVector(v);
         }
       }
-      const embedding = p.embedding ? new Float32Array(p.embedding) : undefined;
+      const embedding = p.embedding ? decodeVector(p.embedding) : embeddings.combined;
       if (embedding && !embeddings.combined) {
         embeddings.combined = embedding;
       }
@@ -1092,6 +1258,7 @@ export class PrimitiveIndex {
           title: p.title,
           description: p.description,
           tags: p.tags,
+          bundleTags: p.bundleTags,
           authors: p.authors,
           applyTo: p.applyTo,
           tools: p.tools,
@@ -1102,7 +1269,8 @@ export class PrimitiveIndex {
           rating: p.rating,
           updatedAt: p.updatedAt
         },
-        fields: tokenizeFields(p),
+        fields: tokenizeFields(p, idx.ranking),
+        bodyCounts: idx.ranking.indexBody && typeof p.bodyTerms === 'string' ? decodeTerms(p.bodyTerms) : undefined,
         embedding,
         embeddings: Object.keys(embeddings).length > 0 ? embeddings : undefined
       };
@@ -1111,12 +1279,13 @@ export class PrimitiveIndex {
     idx.rebuildBm25();
     idx.rebuildFacets();
     idx.meta = {
-      schemaVersion: 1,
+      schemaVersion: schemaVersionFor(idx.ranking),
       builtAt: data.builtAt ?? new Date(0).toISOString(),
       hubId: data.hubId,
       sourceRevision: data.sourceRevision ?? undefined,
       sourceRevisions: data.sourceRevisions ?? undefined,
       searchProfileId: data.searchProfileId ?? undefined,
+      rankingVersion: idx.ranking.version === 1 ? undefined : idx.ranking.version,
       embeddingsMeta: data.embeddingsMeta ?? undefined
     };
     for (const sl of data.shortlists ?? []) {

@@ -325,6 +325,8 @@ export function extractFromFile(
   const title = extractTitle(fm, hint, parsed.body, file.path);
   const description = extractDescription(fm, hint);
   const tags = extractTags(ctx.manifest, hint, fm);
+  const ownTags = new Set(extractTags({ ...ctx.manifest, tags: [] }, hint, fm));
+  const bundleTags = tags.filter((t) => !ownTags.has(t));
   const authors = extractAuthors(fm, ctx.manifest);
   const applyTo = typeof fm.applyTo === 'string' ? fm.applyTo : undefined;
   const tools = asStringArray(fm.tools);
@@ -338,12 +340,14 @@ export function extractFromFile(
     title: title.trim(),
     description: description.trim(),
     tags,
+    bundleTags: bundleTags.length > 0 ? bundleTags : undefined,
     authors: authors.length > 0 ? authors : undefined,
     applyTo,
     tools: tools.length > 0 ? tools : undefined,
     model,
     bodyPreview: buildBodyPreview(parsed.body),
     bodySummary: buildBodySummary(parsed.body),
+    bodyText: cleanBodyText(parsed.body),
     contentHash: hashContent(file.content)
   };
 }

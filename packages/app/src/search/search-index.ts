@@ -96,12 +96,7 @@ function streamNames(strategy: string | undefined, hasEmbeddings: boolean): stri
 export async function searchIndex(options: SearchIndexOptions): Promise<SearchResult> {
   const indexPath = resolveIndexPath(options);
   const idx = loadIndex(indexPath);
-  const indexMetadata = idx.toJSON() as {
-    hubId?: string;
-    sourceRevision?: string | null;
-    searchProfileId?: string | null;
-    embeddingsMeta?: { provider: string; dim: number; embeddingStrategy?: string } | null;
-  };
+  const indexMetadata = idx.getMetadata();
   validateIndexKey(options.indexKey, {
     hubId: indexMetadata.hubId,
     sourceRevision: indexMetadata.sourceRevision ?? undefined
@@ -114,12 +109,26 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
   const persistedProfile = Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, persistedProfileId)
     ? getSearchProfile(persistedProfileId)
     : undefined;
+  // Without an explicit profile, search with the index's own profile when the
+  // requested ranking (if any) is the one it was built for.
+  const requestedRanking = options.ranking ?? query.ranking;
   const profile = options.profile
     ? getSearchProfile(options.profile)
-    : (!options.ranking && !query.ranking ? persistedProfile : undefined);
+    : (persistedProfile && (!requestedRanking || persistedProfile.ranking === requestedRanking) ? persistedProfile : undefined);
   const ranking = profile?.ranking ?? options.ranking ?? query.ranking ?? 'bm25';
   const searchProfileId = profile?.id
     ?? (ranking === 'multi' ? 'ternlight-dual-v1' : (ranking === 'hybrid' ? 'ternlight-single-v1' : 'bm25-v1'));
+
+  // Keyword terms depend on the ranking version the index was built with.
+  const requestedRankingVersion = profile?.rankingVersion ?? 1;
+  const indexRankingVersion = indexMetadata.rankingVersion ?? 1;
+  if (profile && requestedRankingVersion !== indexRankingVersion) {
+    throw new SearchIndexError(
+      'PROFILE_MISMATCH',
+      `Search profile ${profile.id} uses keyword ranking version ${requestedRankingVersion}, `
+      + `but index profile ${persistedProfileId} was built with version ${indexRankingVersion}. Rebuild the index with the requested profile.`
+    );
+  }
 
   if ((ranking === 'hybrid' || ranking === 'multi') && !query.q) {
     throw new SearchIndexError('MISSING_QUERY', `${String(ranking)} ranking requires a text query`);
@@ -154,12 +163,12 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
       query.ranking = 'hybrid';
       query.queryEmbedding = queryEmbedding;
     } else {
+      // Every stream is compared with the same query text, so embed it once.
       const names = streamNames(meta.embeddingsMeta.embeddingStrategy, true);
-      const inputs = names.map(() => query.q!);
-      const vectors = await provider.embed(inputs);
+      const [queryEmbedding] = await provider.embed([query.q!]);
       const queryEmbeddings: Record<string, Float32Array> = {};
-      for (const [i, name] of names.entries()) {
-        queryEmbeddings[name] = vectors[i]!;
+      for (const name of names) {
+        queryEmbeddings[name] = queryEmbedding;
       }
       query.ranking = 'multi';
       query.queryEmbeddings = queryEmbeddings;
@@ -184,4 +193,21 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     ranking,
     embeddingUsed: ranking === 'hybrid' || ranking === 'multi'
   };
+}
+
+/**
+ * Create a searcher that runs every query through {@link searchIndex}, the
+ * path the extension uses, for `index eval` and `index bench`.
+ *
+ * A query without text is a facet listing with nothing to embed, so it runs
+ * with keyword ranking whatever the profile.
+ * @param options Index location and optional profile; the query is per call.
+ * @returns A function that searches the index with one query.
+ */
+export function createIndexSearcher(
+  options: Omit<SearchIndexOptions, 'query'>
+): (query: SearchQuery) => Promise<SearchResult> {
+  return (query) => (query.q?.trim()
+    ? searchIndex({ ...options, query })
+    : searchIndex({ ...options, profile: undefined, ranking: 'bm25', query: { ...query, ranking: 'bm25' } }));
 }

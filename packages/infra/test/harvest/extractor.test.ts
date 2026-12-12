@@ -239,6 +239,24 @@ describe('extractFromFile', () => {
     }
   });
 
+  it('records the tags that come only from the bundle manifest', () => {
+    const tagged: ExtractContext = { ref, manifest: { ...manifest, tags: ['org-wide', 'terraform'] } };
+    const own = extractFromFile(tagged, { path: 'tf.prompt.md', content: '---\ntitle: TF\ntags: [terraform]\n---\nBody' });
+    expect(own?.tags).toEqual(['org-wide', 'terraform']);
+    expect(own?.bundleTags).toEqual(['org-wide']);
+    const untagged = extractFromFile(ctx, { path: 'tf.prompt.md', content: '---\ntitle: TF\ntags: [terraform]\n---\nBody' });
+    expect(untagged?.bundleTags).toBeUndefined();
+  });
+
+  it('keeps the whole body as plain text, past the preview', () => {
+    const body = `# Guide\n\n${'Intro text. '.repeat(60)}\n\nUse \`flamegraph\` tooling and **profile** often.`;
+    const result = extractFromFile(ctx, { path: 'guide.prompt.md', content: `---\ntitle: Guide\n---\n${body}` });
+    expect(result?.bodyPreview.length).toBeLessThanOrEqual(400);
+    expect(result?.bodyText).toContain('profile');
+    expect(result?.bodyText).not.toContain('**');
+    expect(result?.bodyText?.length).toBeGreaterThan(600);
+  });
+
   it('extracts primitive from file without frontmatter', () => {
     const file: HarvestedFile = {
       path: 'test.prompt.md',

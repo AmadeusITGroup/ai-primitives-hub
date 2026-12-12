@@ -57,6 +57,10 @@ import {
 import {
   installBundleWithSource,
 } from './install';
+import {
+  profileId,
+  validateProfile,
+} from './search-profile-flag';
 
 type SearchCandidate = { bundleId: string; version: string; source: RegistrySource };
 
@@ -264,12 +268,18 @@ const renderSearchText = (r: SearchResult): string => {
   return lines.join('\n') + '\n';
 };
 
-async function resolveDefaultIndexPath(ctx: Context, ranking: string | undefined): Promise<string> {
-  const profileIds = ranking === 'hybrid'
-    ? ['ternlight-single-v1']
-    : (ranking === 'multi'
-      ? ['ternlight-dual-v1']
-      : ['ternlight-dual-v1', 'ternlight-single-v1', 'bm25-v1']);
+async function resolveDefaultIndexPath(ctx: Context, ranking: string | undefined, profile: string | undefined): Promise<string> {
+  // Newer profiles first, so an index built for a v2 profile is preferred.
+  let profileIds: string[];
+  if (profile !== undefined) {
+    profileIds = [profile];
+  } else if (ranking === 'hybrid') {
+    profileIds = ['ternlight-single-v2', 'ternlight-single-v1'];
+  } else if (ranking === 'multi') {
+    profileIds = ['ternlight-dual-v2', 'ternlight-dual-v1'];
+  } else {
+    profileIds = ['ternlight-dual-v2', 'ternlight-dual-v1', 'ternlight-single-v2', 'ternlight-single-v1', 'bm25-v2', 'bm25-v1'];
+  }
   const userPaths = resolveUserConfigPaths(ctx.env);
   const legacyRoot = path.join(path.dirname(userPaths.root), 'prompt-registry');
   const activePointers = [
@@ -281,8 +291,8 @@ async function resolveDefaultIndexPath(ctx: Context, ranking: string | undefined
     const activeHubId = await new ActiveHubStore(activePointer, ctx.fs).get();
     if (activeHubId !== null) {
       const indexHubId = canonicalizeIndexHubId(activeHubId);
-      for (const profileId of profileIds) {
-        const latest = await store.findLatestIndexPath(indexHubId, profileId);
+      for (const candidateProfileId of profileIds) {
+        const latest = await store.findLatestIndexPath(indexHubId, candidateProfileId);
         if (latest !== undefined) {
           return latest;
         }
@@ -316,7 +326,9 @@ export class IndexSearchCommand extends Command {
         --limit <n>              Limit number of results
         --offset <n>             Skip first n results
         --explain                 Show search scoring explanation
-        --ranking <bm25|hybrid|multi>  Ranking strategy (default: bm25)
+        --ranking <bm25|hybrid|multi>  Ranking strategy (default: the index's own)
+        --profile <id>           Search profile, such as ternlight-dual-v2; the index
+                                 must have been built for it
         --install                Install matching primitives
         --interactive            Interactive mode for installation
         --install-target <name>  Target name for installation
@@ -342,6 +354,7 @@ export class IndexSearchCommand extends Command {
   public offset = Option.String('--offset');
   public explain = Option.Boolean('--explain');
   public ranking = Option.String('--ranking');
+  public profile = Option.String('--profile');
   public install = Option.Boolean('--install', false);
   public interactive = Option.Boolean('--interactive', false);
   public installTarget = Option.String('--install-target');
@@ -351,7 +364,11 @@ export class IndexSearchCommand extends Command {
     const { ctx } = this.commandContext;
 
     const fmt = (this.output ?? 'text') as OutputFormat;
-    const indexPath = this.index ?? await resolveDefaultIndexPath(ctx, this.ranking);
+    const profileError = validateProfile('index search', this.profile);
+    if (profileError) {
+      return failWith(ctx, fmt, 'index.search', profileError);
+    }
+    const indexPath = this.index ?? await resolveDefaultIndexPath(ctx, this.ranking, this.profile);
 
     if (this.ranking !== undefined && this.ranking !== 'bm25' && this.ranking !== 'hybrid' && this.ranking !== 'multi') {
       return failWith(ctx, fmt, 'index.search', new RegistryError({
@@ -374,7 +391,7 @@ export class IndexSearchCommand extends Command {
         explain: this.explain,
         ranking: this.ranking
       };
-      const result = await searchIndex({ indexPath, query, ranking: query.ranking });
+      const result = await searchIndex({ indexPath, query, ranking: query.ranking, profile: profileId(this.profile) });
       formatOutput({
         ctx,
         command: 'index.search',

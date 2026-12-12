@@ -7,6 +7,7 @@ import {
   type BenchCase,
   renderBenchReportMarkdown,
   runBench,
+  runBenchWith,
 } from '../../src/search/bench';
 import {
   PrimitiveIndex,
@@ -50,5 +51,18 @@ describe('bench', () => {
     expect(md.includes('Search microbenchmark')).toBe(true);
     expect(md.includes('Throughput:')).toBe(true);
     expect(md.includes('| `q1` | 1 |')).toBe(true);
+  });
+
+  it('runBenchWith times each query through the searcher and reports its profile', async () => {
+    const idx = PrimitiveIndex.fromPrimitives([mkP('a', 'code-review'), mkP('b', 'azure-pricing')]);
+    let calls = 0;
+    const r = await runBenchWith((query) => {
+      calls += 1;
+      return Promise.resolve({ ...idx.search(query), searchProfileId: 'ternlight-single-v1' });
+    }, [{ id: 'q1', query: { q: 'code' } }, { id: 'q2', query: { q: 'azure' } }], 4);
+    expect(calls).toBe(8);
+    expect(r.searchProfileId).toBe('ternlight-single-v1');
+    expect(r.perCase.map((c) => [c.id, c.total, c.iterations])).toEqual([['q1', 1, 4], ['q2', 1, 4]]);
+    expect(renderBenchReportMarkdown(r)).toContain('Search profile: ternlight-single-v1');
   });
 });

@@ -6,6 +6,8 @@ import {
 } from '@ai-primitives-hub/core';
 import {
   LocalFolderBundleProvider,
+  PrimitiveIndex,
+  TernlightEmbeddingProvider,
 } from '@ai-primitives-hub/infra';
 import {
   afterEach,
@@ -13,10 +15,12 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   buildIndex,
   canonicalizeIndexHubId,
+  createIndexSearcher,
   searchIndex,
   SearchIndexError,
   searchPrimitives,
@@ -168,6 +172,81 @@ describe('searchIndex', () => {
     expect(cliResult.searchProfileId).toBe(extensionResult.searchProfileId);
     expect(cliResult.ranking).toBe(extensionResult.ranking);
     expect(cliResult.embeddingUsed).toBe(extensionResult.embeddingUsed);
+  });
+
+  it('reads the index metadata without serializing the index', async () => {
+    const toJSON = vi.spyOn(PrimitiveIndex.prototype, 'toJSON');
+    try {
+      const result = await searchIndex({ indexPath: embeddedIndex, query: { q: 'diagnostic prompt' } });
+      expect(result.searchProfileId).toBe('ternlight-single-v1');
+      expect(toJSON).not.toHaveBeenCalled();
+    } finally {
+      toJSON.mockRestore();
+    }
+  });
+
+  it('embeds the query once for every stream of a dual index', async () => {
+    const dualIndex = path.join(tempDir, 'dual.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: dualIndex,
+      profile: 'ternlight-dual-v1'
+    });
+    const embed = vi.spyOn(TernlightEmbeddingProvider.prototype, 'embed');
+    try {
+      const result = await searchIndex({ indexPath: dualIndex, query: { q: 'diagnostic prompt' } });
+      expect(result.searchProfileId).toBe('ternlight-dual-v1');
+      expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
+      expect(embed.mock.calls.map(([texts]) => texts)).toEqual([['diagnostic prompt']]);
+    } finally {
+      embed.mockRestore();
+    }
+  });
+
+  it('searches an index built with a version 2 profile with that profile', async () => {
+    const v2Index = path.join(tempDir, 'bm25-v2.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'bm25-v2'
+    });
+    const result = await searchIndex({ indexPath: v2Index, query: { q: 'diagnostic prompt' } });
+    expect(result.searchProfileId).toBe('bm25-v2');
+    expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
+  });
+
+  it('searches a version 2 index with its own profile when only the ranking is given', async () => {
+    const v2Index = path.join(tempDir, 'single-v2.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'ternlight-single-v2'
+    });
+    const result = await searchIndex({ indexPath: v2Index, ranking: 'hybrid', query: { q: 'diagnostic prompt' } });
+    expect(result.searchProfileId).toBe('ternlight-single-v2');
+    expect(result.embeddingUsed).toBe(true);
+  });
+
+  it('rejects a profile whose keyword ranking version differs from the index', async () => {
+    await expect(searchIndex({
+      indexPath: plainIndex,
+      query: { q: 'diagnostic prompt' },
+      profile: 'bm25-v2'
+    })).rejects.toMatchObject({ code: 'PROFILE_MISMATCH' });
+  });
+
+  it('creates a searcher that ranks like the extension, embeddings included', async () => {
+    const search = createIndexSearcher({ indexPath: embeddedIndex });
+    const result = await search({ q: 'diagnostic prompt', limit: 5 });
+    expect(result.searchProfileId).toBe('ternlight-single-v1');
+    expect(result.embeddingUsed).toBe(true);
+  });
+
+  it('creates a searcher that lists an embedded index for a query without text', async () => {
+    const search = createIndexSearcher({ indexPath: embeddedIndex, profile: 'ternlight-single-v1' });
+    const result = await search({ kinds: ['prompt'] });
+    expect(result.hits.map((hit) => hit.primitive.kind)).toEqual(['prompt']);
+    expect(result.embeddingUsed).toBe(false);
   });
 });
 

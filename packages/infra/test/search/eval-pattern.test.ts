@@ -8,6 +8,7 @@ import {
   type PatternCase,
   renderPatternReportMarkdown,
   runPatternEval,
+  runPatternEvalWith,
 } from '../../src/search/eval-pattern';
 import {
   PrimitiveIndex,
@@ -100,5 +101,24 @@ describe('eval-pattern', () => {
     expect(md.includes('Passed: 1 / 1')).toBe(true);
     expect(md.includes('100.0%')).toBe(true);
     expect(md.includes('✓')).toBe(true);
+  });
+
+  it('runPatternEvalWith runs each case through the searcher and reports its profile', async () => {
+    const idx = PrimitiveIndex.fromPrimitives([
+      mkPrimitive({ id: 'p1', title: 'code-review', description: 'review the code' }),
+      mkPrimitive({ id: 'p2', title: 'azure-pricing', description: 'azure price' })
+    ]);
+    const seen: string[] = [];
+    const report = await runPatternEvalWith((query) => {
+      seen.push(query.q ?? '');
+      return Promise.resolve({ ...idx.search(query), searchProfileId: query.q ? 'ternlight-dual-v1' : 'bm25-v1' });
+    }, [
+      { id: 'listing', query: { kinds: ['skill'] }, mustMatch: [{}] },
+      { id: 'code-review', query: { q: 'code review' }, mustMatch: [{ title: 'code-review' }] }
+    ]);
+    expect(seen).toEqual(['', 'code review']);
+    expect(report.searchProfileId, 'a listing does not decide the profile').toBe('ternlight-dual-v1');
+    expect(report.aggregate.passed).toBe(2);
+    expect(renderPatternReportMarkdown(report)).toContain('Search profile: ternlight-dual-v1');
   });
 });

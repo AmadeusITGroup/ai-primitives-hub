@@ -169,11 +169,7 @@ function isMatchingIndexSnapshot(
   if (stats.primitives === 0) {
     return false;
   }
-  const meta = index.toJSON() as {
-    hubId?: string;
-    sourceRevision?: string | null;
-    searchProfileId?: string | null;
-  };
+  const meta = index.getMetadata();
   if (meta.hubId && meta.hubId !== key.hubId) {
     return false;
   }
@@ -305,7 +301,7 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
         ? computeCarryOverSourceOutcomes(existing, options.provider.getSourceIds())
         : new Map<string, SourceOutcome>();
       const existingStats = existing.stats();
-      const existingMeta = existing.toJSON() as { embeddingsMeta?: { provider: string; dim: number } | null };
+      const existingMeta = existing.getMetadata();
       options.onLog?.(`reused existing index snapshot (${existingStats.primitives} primitives from ${existingStats.bundles} bundles)`);
       return {
         outFile,
@@ -381,6 +377,7 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
     previousIndex,
     changedSourceIds,
     searchProfileId: profile?.id,
+    rankingVersion: profile?.rankingVersion,
     embeddings,
     embeddingStrategy,
     onLog: options.onLog,
@@ -407,7 +404,7 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
   if (stats.primitives > 0 || options.persistEmpty !== false) {
     saveIndex(idx, outFile);
   }
-  const meta = idx.toJSON() as { embeddingsMeta?: { provider: string; dim: number } | null };
+  const meta = idx.getMetadata();
   return {
     outFile,
     primitives: stats.primitives,
