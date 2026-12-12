@@ -1197,7 +1197,9 @@ export class PrimitiveIndex {
             Object.entries(r.embeddings).map(([k, v]) => [k, persistVector(v)])
           );
         }
-        if (r.embedding) {
+        // Schema 1 keeps the legacy single vector next to `embeddings.combined`;
+        // schema 2 stores it once and restores the legacy field on load.
+        if (r.embedding && (this.meta.schemaVersion < 2 || !r.embeddings?.combined)) {
           entry.embedding = persistVector(r.embedding);
         }
         return entry;
@@ -1243,7 +1245,7 @@ export class PrimitiveIndex {
           embeddings[k] = decodeVector(v);
         }
       }
-      const embedding = p.embedding ? decodeVector(p.embedding) : undefined;
+      const embedding = p.embedding ? decodeVector(p.embedding) : embeddings.combined;
       if (embedding && !embeddings.combined) {
         embeddings.combined = embedding;
       }

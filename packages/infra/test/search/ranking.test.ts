@@ -131,13 +131,15 @@ describe('keyword ranking versions', () => {
     const build = (rankingVersion: 1 | 2): Promise<PrimitiveIndex> =>
       PrimitiveIndex.buildFromPrimitives([mkP('a', 'alpha'), mkP('b', 'beta')], { embeddings, rankingVersion });
 
-    it('writes version 2 indexes with schema 2 and base64 vectors that load back exactly', async () => {
-      const json = (await build(2)).toJSON() as { schemaVersion: number; primitives: { embedding?: unknown }[] };
+    it('writes version 2 indexes with schema 2 and base64 vectors, once each, that load back exactly', async () => {
+      type Persisted = { schemaVersion: number; primitives: { embedding?: unknown; embeddings?: { combined?: unknown } }[] };
+      const json = (await build(2)).toJSON() as Persisted;
       expect(json.schemaVersion).toBe(2);
-      expect(typeof json.primitives[0].embedding).toBe('string');
+      expect(typeof json.primitives[0].embeddings?.combined).toBe('string');
+      expect(json.primitives[0]).not.toHaveProperty('embedding');
       const loaded = PrimitiveIndex.fromJSON(structuredClone(json));
-      const reloaded = loaded.toJSON() as { primitives: { embedding?: unknown }[] };
-      expect(reloaded.primitives.map((p) => p.embedding)).toEqual(json.primitives.map((p) => p.embedding));
+      const reloaded = loaded.toJSON() as Persisted;
+      expect(reloaded.primitives.map((p) => p.embeddings?.combined)).toEqual(json.primitives.map((p) => p.embeddings?.combined));
       const res = loaded.search({ q: 'alpha', ranking: 'hybrid', queryEmbedding: vectors[0] });
       expect(res.hits[0].primitive.id).toBe('a');
     });
@@ -146,6 +148,7 @@ describe('keyword ranking versions', () => {
       const json = (await build(1)).toJSON() as { schemaVersion: number; primitives: { embedding?: unknown }[] };
       expect(json.schemaVersion).toBe(1);
       expect(json.primitives[0].embedding).toEqual(Array.from(vectors[0]));
+      expect(json.primitives[0]).toHaveProperty('embeddings.combined');
     });
 
     it('refuses an unknown schema version', () => {
