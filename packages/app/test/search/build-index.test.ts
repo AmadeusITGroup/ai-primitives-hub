@@ -19,6 +19,7 @@ import {
 } from 'vitest';
 import {
   buildIndex,
+  buildOverlayIndex,
 } from '../../src/search/build-index';
 
 describe('buildIndex', () => {
@@ -389,5 +390,47 @@ describe('buildIndex', () => {
     });
     expect(emptySourceCalls).toBe(1);
     expect(res4.report.shortCircuited).toBe(true);
+  });
+
+  describe('buildOverlayIndex', () => {
+    const throwingSource: BundleProvider = {
+      async* listBundles(): AsyncIterable<BundleRef> {
+        yield* [];
+        throw new Error('a source of the base index must not be harvested');
+      },
+      readManifest: async (): Promise<BundleManifest> => ({ id: 'a', version: '1.0.0' }),
+      readFile: async (): Promise<string> => ''
+    };
+    const local = (sourceId: string) => ({ sourceId, provider: new LocalFolderBundleProvider({ root: tempDir, sourceId }) });
+
+    it('harvests only the sources missing from the base index into a SQLite overlay', async () => {
+      await buildIndex({ provider: new CompositeBundleProvider([local('base')]), outFile });
+      const overlayFile = path.join(tempDir, 'overlay', 'primitive-index.sqlite');
+
+      const result = await buildOverlayIndex({
+        provider: new CompositeBundleProvider([{ sourceId: 'base', provider: throwingSource }, local('extra')]),
+        baseIndexPath: outFile,
+        outFile: overlayFile
+      });
+
+      expect(result?.primitives).toBe(1);
+      expect(result?.report.sourceCoverage.map((source) => source.sourceId)).toStrictEqual(['extra']);
+      expect(fs.readFileSync(overlayFile).subarray(0, 15).toString()).toBe('SQLite format 3');
+    });
+
+    it('removes the overlay once the base index covers every source', async () => {
+      await buildIndex({ provider: new CompositeBundleProvider([local('base')]), outFile });
+      const overlayFile = path.join(tempDir, 'primitive-index.sqlite');
+      await fs.promises.writeFile(overlayFile, 'stale');
+
+      const result = await buildOverlayIndex({
+        provider: new CompositeBundleProvider([{ sourceId: 'base', provider: throwingSource }]),
+        baseIndexPath: outFile,
+        outFile: overlayFile
+      });
+
+      expect(result).toBeUndefined();
+      expect(fs.existsSync(overlayFile)).toBe(false);
+    });
   });
 });

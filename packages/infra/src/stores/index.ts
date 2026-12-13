@@ -8,4 +8,5 @@ export * from './hub-store';
 export * from './json-index-store';
 export * from './layout-config-store';
 export * from './profile-activation-store';
+export * from './sqlite-index-store';
 export * from './target-store';

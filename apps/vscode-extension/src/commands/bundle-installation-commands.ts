@@ -3,6 +3,9 @@
  * Handles bundle installation and uninstallation operations
  */
 
+import type {
+  BundleRef,
+} from '@ai-primitives-hub/core';
 import * as vscode from 'vscode';
 import {
   RegistryManager,
@@ -37,8 +40,9 @@ export class BundleInstallationCommands {
   /**
    * Install a specific bundle
    * @param bundleId
+   * @param indexedRelease
    */
-  public async installBundle(bundleId?: string): Promise<void> {
+  public async installBundle(bundleId?: string, indexedRelease?: BundleRef): Promise<void> {
     try {
       // If no bundleId, let user search
       if (!bundleId) {
@@ -86,7 +90,8 @@ export class BundleInstallationCommands {
       const options: InstallOptions = {
         scope: scopeSelection.scope,
         version: 'latest',
-        commitMode: scopeSelection.commitMode
+        commitMode: scopeSelection.commitMode,
+        ...(indexedRelease ? { indexedRelease } : {})
       };
 
       // Install with progress

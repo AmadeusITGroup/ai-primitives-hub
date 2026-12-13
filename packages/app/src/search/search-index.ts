@@ -5,6 +5,7 @@
  * local embedding model for hybrid or multi-vector ranking.
  * @module search/search-index
  */
+import * as fs from 'node:fs';
 import type {
   PrimitiveIndexKey,
   PrimitiveIndexStore,
@@ -14,7 +15,8 @@ import type {
   SearchResult,
 } from '@ai-primitives-hub/infra';
 import {
-  loadIndex,
+  openSearchIndex,
+  searchIndexFiles,
 } from '@ai-primitives-hub/infra';
 import {
   resolveIndexPath,
@@ -32,6 +34,11 @@ import {
 export interface SearchIndexOptions {
   /** Path to the persisted primitive index (legacy override). */
   indexPath?: string;
+  /**
+   * Local index of sources missing from the base index, searched with it.
+   * Ignored when absent, built with another profile, or covering a base source.
+   */
+  overlayIndexPath?: string;
   /** Shared namespaced index location resolver. */
   indexStore?: PrimitiveIndexStore;
   /** Compatibility key used by `indexStore`. */
@@ -77,6 +84,35 @@ function validateIndexKey(
   }
 }
 
+type OpenedIndex = ReturnType<typeof openSearchIndex>;
+
+function persistedProfileIdOf(index: OpenedIndex): string {
+  const { searchProfileId, embeddingsMeta } = index.getSearchMetadata();
+  return searchProfileId
+    ?? (embeddingsMeta
+      ? (embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
+      : 'bm25-v1');
+}
+
+/**
+ * Source IDs covered by an index.
+ * @param index Opened index.
+ */
+export function indexSourceIds(index: OpenedIndex): string[] {
+  return Object.keys(index.getSourceRevisions() ?? index.stats().bySource);
+}
+
+function isUsableOverlay(base: OpenedIndex, overlayIndexPath: string | undefined): overlayIndexPath is string {
+  if (!overlayIndexPath || !fs.existsSync(overlayIndexPath)) {
+    return false;
+  }
+  const overlay = openSearchIndex(overlayIndexPath);
+  const baseSources = new Set(indexSourceIds(base));
+  return persistedProfileIdOf(overlay) === persistedProfileIdOf(base)
+    && overlay.getSearchMetadata().embeddingsMeta?.model === base.getSearchMetadata().embeddingsMeta?.model
+    && !indexSourceIds(overlay).some((sourceId) => baseSources.has(sourceId));
+}
+
 function streamNames(strategy: string | undefined, hasEmbeddings: boolean): string[] {
   if (!hasEmbeddings) {
     return [];
@@ -91,26 +127,16 @@ function streamNames(strategy: string | undefined, hasEmbeddings: boolean): stri
  * Load a primitive index and run a search.
  * @param options Search options.
  * @returns Search result.
- * @throws {SearchIndexError} if hybrid/multi ranking is requested on a non-embedded index.
+ * @throws {SearchIndexError} if hybrid/multi ranking is requested on a non-embedded index,
+ *   or on an index embedded with a different model.
  */
 export async function searchIndex(options: SearchIndexOptions): Promise<SearchResult> {
   const indexPath = resolveIndexPath(options);
-  const idx = loadIndex(indexPath);
-  const indexMetadata = idx.toJSON() as {
-    hubId?: string;
-    sourceRevision?: string | null;
-    searchProfileId?: string | null;
-    embeddingsMeta?: { provider: string; dim: number; embeddingStrategy?: string } | null;
-  };
-  validateIndexKey(options.indexKey, {
-    hubId: indexMetadata.hubId,
-    sourceRevision: indexMetadata.sourceRevision ?? undefined
-  });
+  const idx = openSearchIndex(indexPath);
+  const indexMetadata = idx.getSearchMetadata();
+  validateIndexKey(options.indexKey, indexMetadata);
   const query: SearchQuery = { ...options.query };
-  const persistedProfileId = indexMetadata.searchProfileId
-    ?? (indexMetadata.embeddingsMeta
-      ? (indexMetadata.embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
-      : 'bm25-v1');
+  const persistedProfileId = persistedProfileIdOf(idx);
   const persistedProfile = Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, persistedProfileId)
     ? getSearchProfile(persistedProfileId)
     : undefined;
@@ -148,6 +174,13 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     if (!provider) {
       throw new SearchIndexError('EMBEDDING_UNAVAILABLE', `No embedding provider is registered for ${String(ranking)} ranking`);
     }
+    const indexModel = meta.embeddingsMeta.model;
+    if (indexModel !== undefined && provider.model !== undefined && indexModel !== provider.model) {
+      throw new SearchIndexError(
+        'EMBEDDING_MODEL_MISMATCH',
+        `The index was embedded with ${indexModel}, but queries are embedded with ${provider.model}. Rebuild the index or pull one built with ${provider.model}.`
+      );
+    }
 
     if (ranking === 'hybrid') {
       const [queryEmbedding] = await provider.embed([query.q!]);
@@ -177,7 +210,9 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     query.minRelativeScore ??= relevance.minRelativeScore;
   }
 
-  const result = idx.search(query);
+  const result = isUsableOverlay(idx, options.overlayIndexPath)
+    ? searchIndexFiles([indexPath, options.overlayIndexPath], query)
+    : idx.search(query);
   return {
     ...result,
     searchProfileId,

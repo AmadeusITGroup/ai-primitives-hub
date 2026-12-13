@@ -80,7 +80,9 @@ interface TermScoringContext {
  * Computes BM25 scores for pre-tokenized documents with weighted fields.
  */
 export class Bm25Engine {
-  private readonly docs: Bm25Doc[];
+  private readonly docs: (Bm25Doc | undefined)[];
+  /** Number of indexed documents. */
+  private readonly count: number;
   /** For each field: map term → postings. */
   private readonly postings: Record<SearchableField, Map<string, PostingEntry[]>>;
   /** For each field: per-doc length (token count). */
@@ -89,10 +91,12 @@ export class Bm25Engine {
 
   /**
    * Construct a BM25 engine from documents.
-   * @param docs Array of BM25 documents.
+   * @param docs BM25 documents by index; an undefined slot is not indexed and
+   * does not count towards the corpus statistics.
    */
-  constructor(docs: Bm25Doc[]) {
+  constructor(docs: (Bm25Doc | undefined)[]) {
     this.docs = docs;
+    this.count = docs.filter(Boolean).length;
     const { postings, docLens } = this.initializeFieldMaps();
     this.indexDocuments(docs, postings, docLens);
     const avgLens = this.computeAverageLengths(docLens);
@@ -189,7 +193,7 @@ export class Bm25Engine {
     for (const field of SEARCHABLE_FIELDS) {
       const lens = docLens[field];
       const total = lens.reduce((acc, n) => acc + n, 0);
-      avgLens[field] = lens.length > 0 ? total / lens.length : 0;
+      avgLens[field] = this.count > 0 ? total / this.count : 0;
     }
     return avgLens;
   }
@@ -201,12 +205,14 @@ export class Bm25Engine {
    * @param docLens Document lengths map to update.
    */
   private indexDocuments(
-    docs: Bm25Doc[],
+    docs: (Bm25Doc | undefined)[],
     postings: Record<SearchableField, Map<string, PostingEntry[]>>,
     docLens: Record<SearchableField, number[]>
   ): void {
     for (const [i, doc] of docs.entries()) {
-      this.processDocument(i, doc, postings, docLens);
+      if (doc) {
+        this.processDocument(i, doc, postings, docLens);
+      }
     }
   }
 
@@ -264,7 +270,7 @@ export class Bm25Engine {
    * @returns Document count.
    */
   public get size(): number {
-    return this.docs.length;
+    return this.count;
   }
 
   /**
@@ -278,7 +284,7 @@ export class Bm25Engine {
     if (!postings) {
       return 0;
     }
-    const n = this.docs.length;
+    const n = this.count;
     const df = postings.length;
     const raw = Math.log(1 + (n - df + 0.5) / (df + 0.5));
     return Math.max(raw, 0);
@@ -402,7 +408,7 @@ export class Bm25Engine {
   } {
     const scores = new Map<number, number>();
     const explanations = explain ? new Map<number, { field: SearchableField; term: string; weight: number; contribution: number }[]>() : undefined;
-    if (queryTokens.length === 0 || this.docs.length === 0) {
+    if (queryTokens.length === 0 || this.count === 0) {
       return { scores, explanations };
     }
 

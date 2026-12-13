@@ -10,7 +10,7 @@ import type {
 } from '@ai-primitives-hub/infra';
 import {
   defaultIndexFile,
-  loadIndex,
+  openSearchIndex,
 } from '@ai-primitives-hub/infra';
 import {
   Command,
@@ -49,7 +49,7 @@ export class IndexStatsCommand extends Command {
     const fmt = (this.output ?? 'text') as OutputFormat;
     const indexPath = this.indexFile ?? defaultIndexFile(ctx.env);
     try {
-      const idx = loadIndex(indexPath);
+      const idx = openSearchIndex(indexPath);
       const stats = idx.stats();
       formatOutput({
         ctx,

@@ -5,12 +5,15 @@
  * Kept logic-free: all search/indexing concerns stay in `@ai-primitives-hub/infra`.
  * @module search/build-index
  */
+import * as fs from 'node:fs';
 import type {
   BundleProvider,
   PrimitiveIndexKey,
   PrimitiveIndexStore,
 } from '@ai-primitives-hub/core';
 import {
+  clearIndexCache,
+  openSearchIndex,
   PrimitiveIndex,
   saveIndex,
   tryLoadIndex,
@@ -21,6 +24,9 @@ import {
 import type {
   SourceCoverage,
 } from './primitive-search';
+import {
+  indexSourceIds,
+} from './search-index';
 import {
   createEmbeddingProvider,
   getSearchProfile,
@@ -422,4 +428,28 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
       sourceOutcomes
     )
   };
+}
+
+/**
+ * Harvest only the sources missing from a base index, such as a pinned Hub
+ * publication, into a local overlay searched with it. Removes the overlay
+ * once the base covers every source.
+ * @param options Build options; `outFile` should end with `.sqlite` so the overlay is searched in place.
+ * @returns Build result, or undefined when no overlay is needed.
+ */
+export async function buildOverlayIndex(
+  options: Omit<BuildIndexOptions, 'indexStore' | 'indexKey'> & { baseIndexPath: string; outFile: string }
+): Promise<BuildIndexResult | undefined> {
+  const { provider, baseIndexPath, outFile } = options;
+  if (!isSourceCoverageProvider(provider) || typeof provider.filterSources !== 'function') {
+    throw new TypeError('A local overlay needs a provider that can filter its sources');
+  }
+  const baseSources = new Set(indexSourceIds(openSearchIndex(baseIndexPath)));
+  const missing = new Set(provider.getSourceIds().filter((sourceId) => !baseSources.has(sourceId)));
+  if (missing.size === 0) {
+    clearIndexCache(outFile);
+    fs.rmSync(outFile, { force: true });
+    return undefined;
+  }
+  return buildIndex({ ...options, provider: provider.filterSources(missing) });
 }

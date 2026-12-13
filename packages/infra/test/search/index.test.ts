@@ -1,6 +1,9 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  Primitive,
+} from '@ai-primitives-hub/core';
 import {
   describe,
   expect,
@@ -139,6 +142,29 @@ describe('PrimitiveIndex', () => {
     expect(res.hits).toHaveLength(1);
     expect(res.hits[0].primitive.bundle.installed).toBe(true);
     expect(res.hits[0].primitive.title).toBe('Newer Skill Title');
+  });
+
+  it('ranks only the latest version of a bundle and serves every version', () => {
+    const primitive = (version: string, title: string): Primitive => ({
+      id: `skill@${version}`,
+      bundle: { sourceId: 'src', sourceType: 'github', bundleId: 'b', bundleVersion: version, installed: false },
+      kind: 'skill',
+      title,
+      description: 'Rust helper',
+      path: 'skills/rust/SKILL.md',
+      tags: [],
+      bodyPreview: '',
+      contentHash: version
+    });
+    const other = { ...primitive('1.0.0', 'Rust linter'), id: 'other', bundle: { ...primitive('1.0.0', '').bundle, bundleId: 'c' } };
+    const versioned = PrimitiveIndex.fromPrimitives([primitive('1.10.0', 'Rust tester'), primitive('1.9.0', 'Rust tester'), other]);
+    const latest = PrimitiveIndex.fromPrimitives([primitive('1.10.0', 'Rust tester'), other]);
+
+    const res = versioned.search({ q: 'rust tester' });
+    expect(res.hits.map((h) => h.primitive.id)).toEqual(['skill@1.10.0', 'other']);
+    expect(res.hits.map((h) => h.score)).toEqual(latest.search({ q: 'rust tester' }).hits.map((h) => h.score));
+    expect(versioned.search({}).facets).toEqual(latest.search({}).facets);
+    expect(versioned.get('skill@1.9.0')?.bundle.bundleVersion).toBe('1.9.0');
   });
 
   it('explain mode attaches matches', async () => {

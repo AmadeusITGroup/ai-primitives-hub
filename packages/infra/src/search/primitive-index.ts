@@ -52,6 +52,25 @@ import type {
 import {
   PRIMITIVE_KINDS,
 } from './types';
+import {
+  decodeVector,
+  encodeVector,
+  isLossyVectorEncoding,
+  type PersistedVectorEncoding,
+  toPersistedVectorEncoding,
+} from './vector-codec';
+
+/** Embedding metadata persisted with an embedded index. */
+interface IndexEmbeddingsMeta {
+  provider: string;
+  dim: number;
+  strategy?: string;
+  embeddingStrategy?: string;
+  /** Exact embedding model identity; absent in indexes written before it was recorded. */
+  model?: string;
+}
+
+const PERSISTED_VECTOR_ENCODINGS = new Set<string>(['f32-base64', 'i8-base64']);
 
 /**
  * Internal record for indexed primitives.
@@ -71,7 +90,7 @@ interface InternalRecord {
  * @param p Primitive to tokenize.
  * @returns Tokenized fields for BM25 indexing.
  */
-function tokenizeFields(p: Primitive): FieldTokens {
+export function tokenizeFields(p: Primitive): FieldTokens {
   return {
     title: tokenize(p.title),
     tags: tokenize(p.tags.join(' ')),
@@ -81,9 +100,17 @@ function tokenizeFields(p: Primitive): FieldTokens {
 }
 
 function getPrimitiveSearchSignature(p: Primitive): string {
+  return [p.id, p.contentHash, getContentSignature(p)].join('\u0000');
+}
+
+/**
+ * Key of the fields that tokens and embeddings derive from, so that versions
+ * with unchanged content share them.
+ * @param p Primitive.
+ * @returns Content signature.
+ */
+function getContentSignature(p: Primitive): string {
   return [
-    p.id,
-    p.contentHash,
     p.title,
     p.description,
     p.tags.join('\u0000'),
@@ -127,9 +154,27 @@ function randomId(prefix: string): string {
  * PrimitiveIndex — BM25-powered search index for agentic primitives.
  * Supports text search via BM25 and optional hybrid search with embeddings.
  */
+/**
+ * Predicate selecting the latest version of every bundle, the only one search
+ * ranks; equal or unordered versions resolve to the last in index order.
+ * @param bundles Bundles of the indexed primitives, in index order.
+ */
+export function latestBundleVersions(bundles: Iterable<Primitive['bundle']>): (bundle: Primitive['bundle']) => boolean {
+  const key = (bundle: Primitive['bundle']): string => `${bundle.sourceId}\u0000${bundle.bundleId}`;
+  const latest = new Map<string, string>();
+  for (const bundle of bundles) {
+    const current = latest.get(key(bundle));
+    if (current === undefined || (compareSemverIfValid(bundle.bundleVersion, current) ?? 0) >= 0) {
+      latest.set(key(bundle), bundle.bundleVersion);
+    }
+  }
+  return (bundle) => latest.get(key(bundle)) === bundle.bundleVersion;
+}
+
 export class PrimitiveIndex {
   private records: InternalRecord[] = [];
   private byId = new Map<string, number>(); // primitiveId → records idx
+  private searchable = new Set<number>(); // records of the latest bundle versions
   private bm25!: Bm25Engine;
   private facets!: {
     kind: Map<string, Set<number>>;
@@ -147,7 +192,8 @@ export class PrimitiveIndex {
     sourceRevision?: string;
     sourceRevisions?: Record<string, string>;
     searchProfileId?: string;
-    embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string };
+    embeddingsMeta?: IndexEmbeddingsMeta;
+    vectorEncoding?: PersistedVectorEncoding;
   } = { schemaVersion: 1, builtAt: new Date().toISOString(), hubId: 'my-hub-id' };
 
   /**
@@ -172,9 +218,28 @@ export class PrimitiveIndex {
     }
     const prevMeta = prev.meta.embeddingsMeta;
     const prevStrategy = prevMeta.embeddingStrategy ?? 'single';
+    // Vectors from another (or an unrecorded) model are not comparable.
+    if (opts.embeddings.model !== undefined && prevMeta.model !== opts.embeddings.model) {
+      return false;
+    }
+    // Quantized vectors are only reused into an index persisted the same way.
+    if (isLossyVectorEncoding(prev.meta.vectorEncoding)
+      && prev.meta.vectorEncoding !== this.persistedVectorEncoding(opts)) {
+      return false;
+    }
     return prevMeta.provider === requestedProvider
       && prevMeta.dim === opts.embeddings.dim
       && prevStrategy === requestedStrategy;
+  }
+
+  /**
+   * Persisted vector encoding requested by `opts`, else the current one.
+   * @param opts Build options.
+   */
+  private persistedVectorEncoding(opts: BuildOptions): PersistedVectorEncoding | undefined {
+    return opts.vectorEncoding === undefined
+      ? this.meta.vectorEncoding
+      : toPersistedVectorEncoding(opts.vectorEncoding);
   }
 
   /**
@@ -334,16 +399,24 @@ export class PrimitiveIndex {
         );
 
         const textsByStream: Record<string, string[]> = {};
+        const slotsByStream: Record<string, number[]> = {};
         const streamNames: string[] = [];
         for (const r of recordsToEmbed) {
           const texts = buildEmbeddingTexts(r.primitive, strategy);
           for (const [name, text] of Object.entries(texts)) {
             if (!textsByStream[name]) {
               textsByStream[name] = [];
+              slotsByStream[name] = [];
               streamNames.push(name);
             }
             textsByStream[name].push(text);
           }
+        }
+        // Embed each distinct text once; bundle versions often repeat content.
+        for (const name of streamNames) {
+          const unique = new Map<string, number>();
+          slotsByStream[name] = textsByStream[name].map((text) => unique.get(text) ?? unique.set(text, unique.size).size - 1);
+          textsByStream[name] = [...unique.keys()];
         }
 
         const batchSize = 32;
@@ -363,7 +436,7 @@ export class PrimitiveIndex {
         recordsToEmbed.forEach((r, i) => {
           const embeddings: Record<string, Float32Array> = {};
           for (const name of streamNames) {
-            embeddings[name] = vectorsByStream[name][i];
+            embeddings[name] = vectorsByStream[name][slotsByStream[name][i]];
           }
           r.embeddings = embeddings;
           // Keep the legacy single-vector field populated for older callers.
@@ -375,7 +448,7 @@ export class PrimitiveIndex {
         });
 
         log?.(
-          `computed ${recordsToEmbed.length * streamNames.length} embeddings `
+          `computed ${streamNames.reduce((n, name) => n + textsByStream[name].length, 0)} embeddings `
           + `(reused ${reusedRecords * expectedStreams.length}) (${strategy}) in ${Date.now() - startMs}ms`
         );
       } else {
@@ -386,7 +459,8 @@ export class PrimitiveIndex {
         provider,
         dim: opts.embeddings.dim,
         strategy: 'summary',
-        embeddingStrategy: strategy
+        embeddingStrategy: strategy,
+        ...(opts.embeddings.model === undefined ? {} : { model: opts.embeddings.model })
       };
     }
   }
@@ -426,19 +500,16 @@ export class PrimitiveIndex {
       }
     }
 
-    const reusableByIdAndHash = new Map<string, InternalRecord>();
+    const reusableByContent = new Map<string, InternalRecord>();
     const reuseEmbeddings = this.canReuseEmbeddingsFrom(opts.previousIndex, opts);
     if (opts.previousIndex) {
       for (const prevRecord of opts.previousIndex.records) {
-        reusableByIdAndHash.set(
-          getPrimitiveSearchSignature(prevRecord.primitive),
-          prevRecord
-        );
+        reusableByContent.set(getContentSignature(prevRecord.primitive), prevRecord);
       }
     }
 
     this.records = Array.from(byId.values()).map((primitive) => {
-      const reusable = reusableByIdAndHash.get(getPrimitiveSearchSignature(primitive));
+      const reusable = reusableByContent.get(getContentSignature(primitive));
       if (reusable) {
         return {
           primitive,
@@ -465,7 +536,8 @@ export class PrimitiveIndex {
       sourceRevision: opts.sourceRevision ?? this.meta.sourceRevision,
       sourceRevisions: opts.sourceRevisions ? { ...opts.sourceRevisions } : this.meta.sourceRevisions,
       searchProfileId: opts.searchProfileId ?? (opts.embeddings ? inferSearchProfileId(opts) : 'bm25-v1'),
-      embeddingsMeta: opts.embeddings ? this.meta.embeddingsMeta : undefined
+      embeddingsMeta: opts.embeddings ? this.meta.embeddingsMeta : undefined,
+      vectorEncoding: this.persistedVectorEncoding(opts)
     };
     log?.(`built BM25 index and facet maps in ${Date.now() - startedAt}ms`);
   }
@@ -474,8 +546,10 @@ export class PrimitiveIndex {
    * Rebuild the BM25 index from current records.
    */
   private rebuildBm25(): void {
+    const isLatest = latestBundleVersions(this.records.map((r) => r.primitive.bundle));
+    this.searchable = new Set(this.records.flatMap((r, i) => (isLatest(r.primitive.bundle) ? [i] : [])));
     this.bm25 = new Bm25Engine(
-      this.records.map((r) => ({ id: r.primitive.id, fields: r.fields }))
+      this.records.map((r, i) => (this.searchable.has(i) ? { id: r.primitive.id, fields: r.fields } : undefined))
     );
   }
 
@@ -509,11 +583,7 @@ export class PrimitiveIndex {
    * @returns Set of record indices matching the filters.
    */
   private filter(query: SearchQuery): Set<number> {
-    const all = new Set<number>();
-    for (let i = 0; i < this.records.length; i++) {
-      all.add(i);
-    }
-    let candidates = all;
+    let candidates = this.searchable;
     candidates = intersectFacet(candidates, this.facets.kind, query.kinds);
     candidates = intersectFacet(candidates, this.facets.source, query.sources);
     candidates = intersectFacet(candidates, this.facets.bundle, query.bundles);
@@ -821,6 +891,29 @@ export class PrimitiveIndex {
     return this.meta.sourceRevisions ? { ...this.meta.sourceRevisions } : undefined;
   }
 
+  /** Read search metadata without serializing primitives or embedding vectors. */
+  public getSearchMetadata(): {
+    hubId?: string;
+    sourceRevision?: string;
+    searchProfileId?: string;
+    embeddingsMeta?: IndexEmbeddingsMeta;
+  } {
+    const { hubId, sourceRevision, searchProfileId, embeddingsMeta } = this.meta;
+    return { hubId, sourceRevision, searchProfileId, embeddingsMeta: embeddingsMeta && { ...embeddingsMeta } };
+  }
+
+  /**
+   * Verify that every record can be ranked using the expected embedding streams.
+   * @param streams
+   * @param dimension
+   */
+  public hasCompleteEmbeddings(streams: readonly string[], dimension: number): boolean {
+    return this.records.every((record) => streams.every((stream) => {
+      const vector = record.embeddings?.[stream];
+      return vector?.length === dimension && vector.every((component) => Number.isFinite(component));
+    }));
+  }
+
   /**
    * Get a primitive by its ID.
    * @param primitiveId Primitive ID.
@@ -1020,28 +1113,51 @@ export class PrimitiveIndex {
    * @returns JSON-serializable object.
    */
   public toJSON(): unknown {
+    const encoding = this.meta.embeddingsMeta ? this.meta.vectorEncoding : undefined;
+    const vector = (v: Float32Array): number[] | string => (encoding ? encodeVector(v, encoding) : Array.from(v));
     return {
-      schemaVersion: this.meta.schemaVersion,
+      schemaVersion: encoding ? 2 : 1,
       builtAt: this.meta.builtAt,
       hubId: this.meta.hubId,
       sourceRevision: this.meta.sourceRevision ?? null,
       ...(this.meta.sourceRevisions ? { sourceRevisions: this.meta.sourceRevisions } : {}),
       searchProfileId: this.meta.searchProfileId ?? null,
       embeddingsMeta: this.meta.embeddingsMeta ?? null,
+      ...(encoding ? { vectorEncoding: encoding } : {}),
       primitives: this.records.map((r) => {
         const entry: Record<string, unknown> = { ...r.primitive };
         if (r.embeddings && Object.keys(r.embeddings).length > 0) {
           entry.embeddings = Object.fromEntries(
-            Object.entries(r.embeddings).map(([k, v]) => [k, Array.from(v)])
+            Object.entries(r.embeddings).map(([k, v]) => [k, vector(v)])
           );
         }
-        if (r.embedding) {
-          entry.embedding = Array.from(r.embedding);
+        // In schema 2 the legacy field would duplicate `embeddings.combined`; readers restore it.
+        // Schema 1 keeps it for older readers.
+        if (r.embedding && !(encoding && r.embeddings?.combined)) {
+          entry.embedding = vector(r.embedding);
         }
         return entry;
       }),
       shortlists: Array.from(this.shortlists.values())
     };
+  }
+
+  /**
+   * Combine indexes over disjoint sources into one, reusing their records and embeddings.
+   * @param indexes Indexes built with the same search profile; the first supplies the metadata.
+   * @returns Combined PrimitiveIndex.
+   */
+  public static merge(indexes: readonly PrimitiveIndex[]): PrimitiveIndex {
+    const idx = new PrimitiveIndex();
+    idx.records = indexes.flatMap((index) => index.records);
+    idx.byId = new Map(idx.records.map((r, i) => [r.primitive.id, i]));
+    idx.rebuildBm25();
+    idx.rebuildFacets();
+    idx.meta = {
+      ...indexes[0].meta,
+      sourceRevisions: Object.fromEntries(indexes.flatMap((index) => Object.entries(index.meta.sourceRevisions ?? {})))
+    };
+    return idx;
   }
 
   /**
@@ -1058,13 +1174,28 @@ export class PrimitiveIndex {
       sourceRevision?: string | null;
       sourceRevisions?: Record<string, string> | null;
       searchProfileId?: string | null;
-      embeddingsMeta?: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
-      primitives: (Primitive & { embedding?: number[]; embeddings?: Record<string, number[]> })[];
+      embeddingsMeta?: IndexEmbeddingsMeta | null;
+      vectorEncoding?: string | null;
+      primitives: (Primitive & { embedding?: number[] | string; embeddings?: Record<string, number[] | string> })[];
       shortlists?: Shortlist[];
     };
-    if (!data?.schemaVersion || data.schemaVersion !== 1) {
+    if (data?.schemaVersion !== 1 && data?.schemaVersion !== 2) {
       throw new Error(`Unsupported primitive-index schemaVersion: ${String(data?.schemaVersion)}`);
     }
+    const encoding = data.schemaVersion === 2 ? data.vectorEncoding : undefined;
+    if (data.schemaVersion === 2 && (typeof encoding !== 'string' || !PERSISTED_VECTOR_ENCODINGS.has(encoding))) {
+      throw new Error(`Unsupported primitive-index vectorEncoding: ${String(data.vectorEncoding)}`);
+    }
+    const vectorEncoding = encoding as PersistedVectorEncoding | undefined;
+    const readVector = (v: number[] | string): Float32Array => {
+      if (vectorEncoding) {
+        if (typeof v !== 'string') {
+          throw new TypeError(`Expected ${vectorEncoding} vectors`);
+        }
+        return decodeVector(v, vectorEncoding);
+      }
+      return new Float32Array(v as number[]);
+    };
     const primitives = data.primitives.map((p) => {
       // Runtime validation: kind must be recognised.
       if (!PRIMITIVE_KINDS.includes(p.kind)) {
@@ -1076,10 +1207,10 @@ export class PrimitiveIndex {
       const embeddings: Record<string, Float32Array> = {};
       if (p.embeddings) {
         for (const [k, v] of Object.entries(p.embeddings)) {
-          embeddings[k] = new Float32Array(v);
+          embeddings[k] = readVector(v);
         }
       }
-      const embedding = p.embedding ? new Float32Array(p.embedding) : undefined;
+      const embedding = p.embedding ? readVector(p.embedding) : embeddings.combined;
       if (embedding && !embeddings.combined) {
         embeddings.combined = embedding;
       }
@@ -1117,7 +1248,8 @@ export class PrimitiveIndex {
       sourceRevision: data.sourceRevision ?? undefined,
       sourceRevisions: data.sourceRevisions ?? undefined,
       searchProfileId: data.searchProfileId ?? undefined,
-      embeddingsMeta: data.embeddingsMeta ?? undefined
+      embeddingsMeta: data.embeddingsMeta ?? undefined,
+      vectorEncoding
     };
     for (const sl of data.shortlists ?? []) {
       idx.shortlists.set(sl.id, { ...sl });

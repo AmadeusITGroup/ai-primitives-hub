@@ -22,7 +22,7 @@ import type {
 } from '@ai-primitives-hub/infra';
 import {
   defaultIndexFile,
-  loadIndex,
+  openSearchIndex,
 } from '@ai-primitives-hub/infra';
 import {
   Command,
@@ -196,7 +196,7 @@ export class DiscoverCommand extends Command {
       const detector = new ContextDetector({ cwd });
       const context = await detector.detect();
 
-      const idx = loadIndex(indexPath);
+      const idx = openSearchIndex(indexPath);
       const queries = buildSearchQueries(context);
 
       const allHits: SearchHit[] = [];

@@ -29,13 +29,49 @@
  * @module resolvers/github-resolver
  */
 import {
+  type BundleRef,
   type BundleResolver,
   type BundleSpec,
   generateSourceId,
   type GitHubApi,
   type Installable,
+  isValidSemVer,
   parseBundleId,
+  parseGitHubOwnerRepo,
+  type RegistrySource,
 } from '@ai-primitives-hub/core';
+
+/**
+ * Resolve only the recorded asset of a configured GitHub source.
+ * @param ref
+ * @param source
+ */
+export function resolveIndexedRelease(
+  ref: BundleRef,
+  source: RegistrySource | undefined
+): Installable & { integrity: string; manifestUrl: string } {
+  const repository = source?.type === 'github' ? parseGitHubOwnerRepo(source.url) : null;
+  const release = ref.provenance;
+  const slug = repository && `${repository.owner}/${repository.repo}`;
+  if (!repository || repository.host !== 'github.com' || repository.subPathSegments.length > 0
+    || release?.kind !== 'github-release' || typeof release.repository !== 'string'
+    || !isValidSemVer(ref.bundleVersion)
+    || release.repository.toLowerCase() !== slug?.toLowerCase()
+    || ref.bundleId.toLowerCase() !== `${repository.owner}-${repository.repo}-${release.collectionId}`.toLowerCase()
+    || !release.archive || !Number.isSafeInteger(release.archive.assetId) || release.archive.assetId <= 0
+    || !Number.isSafeInteger(release.manifestAssetId) || release.manifestAssetId <= 0
+    || !/^[0-9a-f]{64}$/u.test(release.archive.sha256)) {
+    throw new Error(`Invalid indexed release for ${source?.id ?? 'unconfigured source'}: ${ref.bundleId}@${ref.bundleVersion}`);
+  }
+  const base = `https://api.github.com/repos/${slug}/releases/assets`;
+  return {
+    ref,
+    integrity: `sha256:${release.archive.sha256}`,
+    downloadUrl: `${base}/${String(release.archive.assetId)}`,
+    manifestUrl: `${base}/${String(release.manifestAssetId)}`,
+    sourceRepoSlug: `${repository.owner}/${repository.repo}`
+  };
+}
 
 /**
  * Minimal shape of GitHub's `/releases` API response (subset we use).
