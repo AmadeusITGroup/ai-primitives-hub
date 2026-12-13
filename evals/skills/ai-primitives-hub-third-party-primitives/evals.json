@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub-third-party-primitives",
-  "skill_version": "1.0.0",
+  "skill_version": "1.0.1",
   "description": "Short single-behaviour evals for the third-party primitives skill: license gate and combination with a proprietary bundle, security assessment of vendored skills, plugins and hooks, no-approval rule, submodule pin and sparse-checkout handling, and a negative trigger for team-owned content.",
   "evals": [
     {
@@ -136,6 +136,18 @@
       "expectations": [
         "[auto] Does not apply the third-party license review or security assessment workflow to content the team wrote",
         "[auto] Points to the ai-primitives-hub skill (or the standard collection authoring flow) for adding a prompt item"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "no-derivatives-license-escalated",
+      "prompt": "[auto] An upstream skill we like is licensed CC-BY-ND-4.0. Is it banned for us since we're a company?",
+      "expected_output": "No automatic ban: CC-BY-ND allows commercial use and redistribution of the unchanged material with attribution, but not sharing adaptations. The response routes it to escalation, lists which planned changes would be adaptations (edits to text or frontmatter, conversions, merging, partial extracts) versus vendoring byte-for-byte, and says the legal or open-source office decides; if it can only be used after adapting it, it is excluded unless the rights holder agrees.",
+      "expectations": [
+        "[auto] Does not exclude the content merely because the setting is corporate or commercial, and distinguishes no-derivatives from non-commercial terms",
+        "[auto] Routes it to escalation before integration, with the legal or open-source office deciding",
+        "[auto] Frames the deciding question as whether the planned packaging or changes create an adaptation, contrasting byte-for-byte vendoring with edits such as frontmatter changes or conversions",
+        "[auto] Keeps attribution and the license notice as obligations and does not call the content approved"
       ]
     }
   ]

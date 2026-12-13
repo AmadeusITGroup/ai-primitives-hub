@@ -4,7 +4,7 @@ description: Add, update or review third-party primitives (prompts, instructions
 license: SEE LICENSE IN LICENSE.txt
 metadata:
   author: AI Primitives Hub Maintainers
-  version: 1.0.0
+  version: 1.0.1
 compatibility: Ships with the AI Primitives Hub VS Code extension. Needs Git; builds and scans need the ai-primitives-hub CLI. Reads the product docs bundled with the sibling ai-primitives-hub skill.
 ---
 
