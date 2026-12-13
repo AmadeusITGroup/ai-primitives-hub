@@ -32,7 +32,7 @@ On first launch, AI Primitives Hub shows a welcome dialog to help you get starte
 
 To reset and re-trigger the first-run experience, open the Command Palette
 (`Ctrl+Shift+P` on Windows/Linux or `Cmd+Shift+P` on macOS) and run
-**AI Primitives Hub: Reset First Run**.
+**AI Primitives Hub: Reset First Run (for Testing)**.
 
 ## Quick Start (5 minutes)
 

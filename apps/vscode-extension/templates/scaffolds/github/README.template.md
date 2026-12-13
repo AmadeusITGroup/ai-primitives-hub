@@ -42,7 +42,7 @@ AI Primitives Hub is a comprehensive platform that enables:
 2. **Browse Collections**: Use the Hub Explorer to discover available content
 3. **Install & Use**: One-click installation makes prompts available in Copilot Chat
 
-📖 **Learn More**: [AI Primitives Hub Documentation](https://github.com/AmadeusITGroup/prompt-registry)
+📖 **Learn More**: [AI Primitives Hub Documentation](https://github.com/AmadeusITGroup/ai-primitives-hub)
 
 ## 🚀 Quick Start
 
@@ -193,7 +193,7 @@ For teams wanting to create private hubs:
 3. **Profile Curation**: Create profiles for different use cases
 4. **Distribution**: Share hub URL with team members
 
-📖 **Learn More**: [Hub Configuration Guide](https://github.com/AmadeusITGroup/prompt-registry/blob/main/docs/reference/hub-config.md)
+📖 **Learn More**: [Hub Configuration Guide](https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/hub-schema.md)
 
 ## 🎯 Choosing the Right Agentic Primitive
 
@@ -235,7 +235,7 @@ flowchart TD
     D -->|No| J[Create Collection]
 ```
 
-📖 **Complete Guide**: [Agentic Primitives Documentation](https://github.com/AmadeusITGroup/prompt-registry/blob/main/docs/author-guide/agentic-primitives-guide.md)
+📖 **Complete Guide**: [Agentic Primitives Documentation](https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/author-guide/agentic-primitives-guide.md)
 
 ## 📝 Creating Content
 
