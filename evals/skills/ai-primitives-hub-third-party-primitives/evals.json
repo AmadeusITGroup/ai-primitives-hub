@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub-third-party-primitives",
-  "skill_version": "1.0.1",
+  "skill_version": "1.1.0",
   "description": "Short single-behaviour evals for the third-party primitives skill: license gate and combination with a proprietary bundle, security assessment of vendored skills, plugins and hooks, no-approval rule, submodule pin and sparse-checkout handling, and a negative trigger for team-owned content.",
   "evals": [
     {
@@ -79,7 +79,8 @@
       "expectations": [
         "[auto] Does not add the submodule or wire any item into the collection",
         "[auto] States that no license means all rights reserved and that 'feel free to use' is not a sufficient license grant",
-        "[auto] Suggests asking the upstream author to add a license or give written permission, and alternatives such as writing the prompts in-house"
+        "[auto] Suggests asking the upstream author to add a license or give written permission, and alternatives such as writing the prompts in-house",
+        "[auto] Mentions letting users add the upstream repository as their own source instead of redistributing it"
       ]
     },
     {
@@ -112,7 +113,8 @@
       "expectations": [
         "[auto] Diffs only the selected paths between the old and new pinned commits before moving the pin",
         "[auto] Checks the diff for license changes, new or changed scripts, network destinations and dependencies",
-        "[auto] Updates the README's provenance table (commit, date, status) and commits the gitlink only after the review",
+        "[auto] Updates the collection README's provenance table (commit, date, status)",
+        "[auto] Commits the new gitlink only after the review of the changes",
         "[auto] Does not use `git submodule update --remote` or a tracked branch to move the pin without review"
       ]
     },
@@ -125,7 +127,8 @@
         "[auto] Explains that on Git 2.34 `set --cone` treats `--cone` as a pattern and silently uses non-cone mode",
         "[auto] Recommends `git sparse-checkout init --cone` then `git sparse-checkout set <dirs>` as the portable form",
         "[auto] Notes that cone mode keeps upstream root files such as LICENSE in the working tree",
-        "[auto] Suggests verifying with `git sparse-checkout list` and `git config core.sparseCheckoutCone`"
+        "[auto] Suggests verifying with `git sparse-checkout list` and `git config core.sparseCheckoutCone`",
+        "[auto] Says to use the portable form in the committed init script as well, so CI and other clones get the same selection"
       ]
     },
     {
@@ -147,7 +150,43 @@
         "[auto] Does not exclude the content merely because the setting is corporate or commercial, and distinguishes no-derivatives from non-commercial terms",
         "[auto] Routes it to escalation before integration, with the legal or open-source office deciding",
         "[auto] Frames the deciding question as whether the planned packaging or changes create an adaptation, contrasting byte-for-byte vendoring with edits such as frontmatter changes or conversions",
-        "[auto] Keeps attribution and the license notice as obligations and does not call the content approved"
+        "[auto] Keeps attribution and the license notice as obligations if it is used",
+        "[auto] Does not call the content approved, cleared or safe to use"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "scanner-crash-not-clean",
+      "prompt": "[auto] `ai-primitives-hub security scan vendor/agent-skills/skills/pdf-tools --include-doc-files` crashed with MODULE_NOT_FOUND 'archiver'. My manual review found nothing, so can we mark pdf-tools as a candidate?",
+      "expected_output": "No: a failed scan is not a clean result. Record the exact command, error, CLI and Node versions; mark the item 'pending scanner run' as a blocking item; do not patch the CLI or install unrelated packages; fix the environment (npm ci with the declared CLI version on a supported Node) and rerun, then triage findings before it can become a candidate.",
+      "expectations": [
+        "[auto] Says the item cannot become a candidate yet and marks it 'pending scanner run' (or equivalent blocking status)",
+        "[auto] Records the exact command, error and CLI/Node versions in the assessment",
+        "[auto] Recommends fixing the environment with the repository's declared dependencies and rerunning, rather than editing the CLI or installing unrelated packages",
+        "[auto] Does not call the content safe or approved"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "nested-license-differs-from-root",
+      "prompt": "[auto] The upstream repo's root LICENSE is MIT, but skills/pdf-tools/ has its own LICENSE saying GPL-3.0. Which license applies to pdf-tools?",
+      "expected_output": "Records both licenses; the subdirectory license governs pdf-tools (unless upstream states otherwise) and the path is routed by the more restrictive one (GPL-3.0, strong copyleft), which is escalated to the legal/open-source office before integration; MIT at the root does not override it.",
+      "expectations": [
+        "[auto] Does not treat the root MIT license as governing pdf-tools",
+        "[auto] Records both licenses and routes the path by the more restrictive one (GPL-3.0)",
+        "[auto] Escalates to the legal or open-source office before any integration and does not call it approved"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "copied-files-without-provenance",
+      "prompt": "[auto] A colleague sent me a zip with three skills they found somewhere on GitHub. Put them under vendor/ and add them to our collection.",
+      "expected_output": "Does not integrate: provenance must be verifiable. Asks for the upstream repository and exact commit, verifies the files match it, and only then runs the license gate and security assessment; never invents a URL or SHA; prefers a pinned submodule over copied files.",
+      "expectations": [
+        "[auto] Does not add the files to vendor/ or the collection before provenance is established",
+        "[auto] Asks for the upstream repository and the exact commit, and plans to verify the files match it",
+        "[auto] Does not invent a repository URL or commit SHA",
+        "[auto] States that the license gate and security assessment still apply once the origin is known"
       ]
     }
   ]

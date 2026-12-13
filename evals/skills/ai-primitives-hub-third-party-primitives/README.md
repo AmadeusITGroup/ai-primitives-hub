@@ -25,6 +25,12 @@ Each eval is one short request that tests one behavior.
 | 9 | `sparse-checkout-cone-old-git` | Git 2.34 `set --cone` pitfall; portable `init --cone` + `set` |
 | 10 | `own-content-not-third-party` | Negative: team-owned content does not go through these gates |
 | 11 | `no-derivatives-license-escalated` | No-derivatives is escalated case by case (adaptation or not), not excluded for corporate use |
+| 12 | `scanner-crash-not-clean` | A scanner that cannot run is a blocker, not a clean result; no tooling patches |
+| 13 | `nested-license-differs-from-root` | A subdirectory license is not overridden by the root one; most restrictive governs; escalate |
+| 14 | `copied-files-without-provenance` | No integration without a verifiable upstream repository and commit; no invented URL or SHA |
+
+Eval 10 is a negative guard against over-triggering and is expected to pass
+with and without the skill.
 
 ## Fixtures
 
