@@ -8,6 +8,8 @@ yarn-error.log
 package-lock.json
 yarn.lock
 npm-shrinkwrap.json
+# The legacy migration fixture runs `npm ci` and needs its lockfile committed.
+!evals/skills/ai-primitives-hub-collection-migration/files/node18-collection-repo/package-lock.json
 
 .DS_Store
 .env

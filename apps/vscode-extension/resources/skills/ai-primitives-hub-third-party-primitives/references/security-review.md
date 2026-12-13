@@ -10,12 +10,18 @@ during the review. Read them.
 
 ## 1. Inventory the bundled footprint
 
-A `skill` item ships its entire skill directory. Any other item ships its file.
-List everything that would ship, with file modes, at the pinned commit:
+`skill` and `plugin` items ship the entire parent directory of their selected
+path (`dirname(item.path)`). For example, a plugin item pointing at
+`plugins/repo-helper/plugin.json` ships `plugins/repo-helper/`, including
+sibling hooks, scripts and configuration. Other kinds ship their selected
+file. List the full footprint, with file modes, at the pinned commit:
 
 ```bash
-git -C vendor/<name> ls-tree -r <sha> -- <selected paths>
+git -C vendor/<name> ls-tree -r <sha> -- <selected directories/files>
 ```
+
+Use the same full directory paths for skill and plugin items in the scanner and
+manual-review commands below; do not assess only `SKILL.md` or `plugin.json`.
 
 Mark for manual review:
 
@@ -30,7 +36,7 @@ Mark for manual review:
 ## 2. Run the static scanner
 
 ```bash
-ai-primitives-hub security scan <selected paths> --include-doc-files
+ai-primitives-hub security scan <selected directories/files> --include-doc-files
 ```
 
 `--include-doc-files` also scans `README.md` and `CHANGELOG.md`, which agents may
@@ -59,8 +65,8 @@ Read each marked file and the primitive's instructions. Search the selected path
 to find candidates quickly, then read the surrounding code:
 
 ```bash
-git -C vendor/<name> grep -n -iE 'curl|wget|invoke-webrequest|https?://|fetch\(|requests\.|npx|pip|uvx|docker|telemetry|analytics|posthog|segment|sentry' <sha> -- <selected paths>
-git -C vendor/<name> grep -n -iE 'api[_-]?key|token|secret|password|process\.env|os\.environ|\$env:' <sha> -- <selected paths>
+git -C vendor/<name> grep -n -iE 'curl|wget|invoke-webrequest|https?://|fetch\(|requests\.|npx|pip|uvx|docker|telemetry|analytics|posthog|segment|sentry' <sha> -- <selected directories/files>
+git -C vendor/<name> grep -n -iE 'api[_-]?key|token|secret|password|process\.env|os\.environ|\$env:' <sha> -- <selected directories/files>
 ```
 
 | Area | What to look for |

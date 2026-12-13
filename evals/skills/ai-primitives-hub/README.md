@@ -65,8 +65,10 @@ folder as the user's repository:
 | [`invalid-kind-and-route/`](files/invalid-kind-and-route/) | eval 6 | Error for deprecated kind `chatmode`; warning for a `skill` under the `plugins/` route |
 | [`plugin-directory-path/`](files/plugin-directory-path/) | eval 7 | Error for a `plugin` item whose path is the directory, not `plugin.json` |
 
-If the validator's messages change, re-run it in a copy of each fixture and update
-the prompt of eval 6, which quotes the output:
+If the validator's messages change, maintainers can re-run it in a fixture copy
+and update the prompt of eval 6, which quotes the output. This is a
+repository-maintainer task, not collection-author setup. From the Hub repository
+root, first run `pnpm -C packages -r build`:
 
 ```bash
 tmp=$(mktemp -d) && cp -r evals/skills/ai-primitives-hub/files/invalid-kind-and-route/. "$tmp"

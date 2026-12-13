@@ -175,8 +175,13 @@ security assessment, which a tooling migration does not perform.
    migration or applying broad automatic fixes.
 2. Build a representative bundle into an isolated output directory and check its
    expected files; for a vendored item, check that it contains the real files
-   rather than Git LFS pointers. For changed publishing logic, test preview and
-   release arguments with a temporary fixture and a mocked release command:
+   rather than Git LFS pointers. The CLI reads committed `HEAD`, not staged or
+   uncommitted changes. Verify the migrated state from a disposable isolated
+   snapshot with a temporary commit made only there; do not commit the user's
+   working repository. If a safe snapshot is not feasible, report the build as
+   unverified and ask before committing in that repository. For changed
+   publishing logic, test preview and release arguments with a temporary
+   fixture and a mocked release command:
    multiple collections, paths with spaces, differing IDs and filenames, valid
    warning responses, no changes, missing or invalid refs and CLI failures.
    Exercise manual dispatch and initial-push behavior where supported. Do not
