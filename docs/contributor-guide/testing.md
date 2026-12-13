@@ -132,6 +132,15 @@ Use synthetic credentials only, and cover positive cases, near misses,
 redaction, limits, worker isolation, cancellation, and report writes.
 See [Security Scanner Maintenance](./security-scanner-maintenance.md).
 
+## Agent Skill Evals
+
+The extension bundles the `ai-primitives-hub` agent skill
+(`apps/vscode-extension/resources/skills/ai-primitives-hub/`). Its evaluation cases
+are in `evals/skills/ai-primitives-hub/`; they are run with the Copilot
+`skill-eval-runner` skill, not by the test suites above. When you change the skill
+or the docs it cites, update and run them as described in the
+[skill eval README](../../evals/skills/ai-primitives-hub/README.md).
+
 ## What These Suites Do Not Cover
 
 Everything above is automated. The paths a person still has to walk by hand — installing the published extension on a clean machine, authenticating against real GitHub, confirming Copilot and Kiro actually recognize what was installed, publishing a collection through a real runner, upgrading from the previous major — are covered manually.

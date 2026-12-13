@@ -16,7 +16,7 @@ View logs: `View → Output → AI Primitives Hub`
    - **Linux**: `~/.config/Code/User/prompts/`
    - **Windows**: `%APPDATA%\Code\User\prompts\`
 3. Restart VS Code (`Ctrl+R`)
-4. Run `AI Primitives Hub: Sync All Bundles`
+4. Run `AI Primitives Hub: Sync All Sources`, then reinstall the bundle from the Marketplace if it is still missing
 
 ### Installation Fails
 
@@ -32,7 +32,7 @@ View logs: `View → Output → AI Primitives Hub`
 1. Check VS Code GitHub auth (bottom-left avatar)
 2. Try GitHub CLI: `gh auth status`
 3. Add explicit token with `repo` scope
-4. Run: `AI Primitives Hub: Validate Repository Access`
+4. Run `AI Primitives Hub: Sync Source` on the failing source and check the logs for the access error
 5. Force refresh authentication: `AI Primitives Hub: Force GitHub Authentication`
 
 ### GitHub Sign-in Stalls or Source Access Fails
@@ -104,7 +104,7 @@ If you selected a hub but it doesn't appear in the Registry Explorer:
 1. Check logs (`View → Output → AI Primitives Hub`) for hub sync errors
 2. Verify the hub URL is reachable from your network
 3. Run `AI Primitives Hub: Sync Hub` from the Command Palette
-4. If the hub still doesn't appear, run `AI Primitives Hub: Reset First Run`, then reload VS Code (`Ctrl+R`)
+4. If the hub still doesn't appear, run `AI Primitives Hub: Reset First Run (for Testing)`, then reload VS Code (`Ctrl+R`)
 
 ### Bundles Stopped Updating After a Hub Renamed a Repository
 
@@ -114,7 +114,7 @@ Nothing is lost: the pre-rename source is kept rather than deleted, so your inst
 
 1. Check the logs (`View → Output → AI Primitives Hub`) — a warning names the kept source and the reason its replacement could not be determined
 2. Run `AI Primitives Hub: Sync Hub` from the Command Palette to retry the migration
-3. If the bundles still don't update, reinstall them from the renamed source in the Registry Explorer — run `AI Primitives Hub: List Sources` to see both the kept source and its replacement
+3. If the bundles still don't update, reinstall them from the renamed source in the Registry Explorer — the Sources section lists both the kept source and its replacement
 4. Report the reason from the log to the hub author: keeping a source `id` stable while changing its `url` lets installed bundles migrate on their own
 
 ### Hub Selector Not Shown on First Launch
@@ -122,7 +122,7 @@ Nothing is lost: the pre-rename source is kept rather than deleted, so your inst
 If you installed the extension but were never prompted to select a hub:
 
 1. Ensure VS Code is version 1.99.3 or above
-2. Run `AI Primitives Hub: Reset First Run` from the Command Palette
+2. Run `AI Primitives Hub: Reset First Run (for Testing)` from the Command Palette
 3. Reload VS Code (`Ctrl+R`) — the hub selector should appear
 
 ## Useful Commands
@@ -131,19 +131,18 @@ Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or `Cmd+Shift+P` on
 macOS) to access these commands:
 
 ### Diagnostic Commands
-- `AI Primitives Hub: Validate Repository Access` - Test GitHub connectivity and permissions
 - `AI Primitives Hub: Force GitHub Authentication` - Refresh authentication tokens
-- `AI Primitives Hub: List Sources` - Show all configured sources and their status
-- `AI Primitives Hub: List Installed` - Show all installed bundles
+- `AI Primitives Hub: List Hubs` - Show all configured hubs
+- `AI Primitives Hub: List All Profiles` - Show all profiles
 
 ### Sync Commands
 - `AI Primitives Hub: Sync All Sources` - Refresh bundle lists from all sources
 - `AI Primitives Hub: Sync Source` - Refresh specific source
-- `AI Primitives Hub: Sync All Bundles` - Re-sync installed bundles to Copilot
+- `AI Primitives Hub: Sync Hub` - Re-sync the active hub and its sources
 
 ### Bundle Management
 - `AI Primitives Hub: Update All Bundles` - Check and update all installed bundles
-- `AI Primitives Hub: Manual Check for Updates` - Force check for bundle updates
+- `AI Primitives Hub: Check for Updates (Manual)` - Force check for bundle updates
 
 ### Nuclear Option: Complete Reset
 
@@ -155,14 +154,14 @@ If all other troubleshooting steps fail, you can completely reset the extension:
    - Uninstall the AI Primitives Hub extension
    - Close VS Code completely
    - Delete the extension storage directory:
-     - **macOS**: `~/Library/Application Support/Code/User/globalStorage/amadeus-prompt-registry/`
-     - **Linux**: `~/.config/Code/User/globalStorage/amadeus-prompt-registry/`
-     - **Windows**: `%APPDATA%\Code\User\globalStorage\amadeus-prompt-registry\`
+     - **macOS**: `~/Library/Application Support/Code/User/globalStorage/amadeusitgroup.prompt-registry/`
+     - **Linux**: `~/.config/Code/User/globalStorage/amadeusitgroup.prompt-registry/`
+     - **Windows**: `%APPDATA%\Code\User\globalStorage\amadeusitgroup.prompt-registry\`
    - Restart VS Code
    - Reinstall the AI Primitives Hub extension
 
 2. **Reset First Run Command** (alternative):
-   - Run: `AI Primitives Hub: Reset First Run`
+   - Run: `AI Primitives Hub: Reset First Run (for Testing)`
    - Reload VS Code window (`Ctrl+R` / `Cmd+R`)
 
 **This will completely remove:**
@@ -176,5 +175,5 @@ You'll need to reconfigure everything from scratch.
 
 ## Getting Help
 
-- [Report Issues](https://github.com/AmadeusITGroup/prompt-registry/issues)
-- [Discussions](https://github.com/AmadeusITGroup/prompt-registry/discussions)
+- [Report Issues](https://github.com/AmadeusITGroup/ai-primitives-hub/issues)
+- [Discussions](https://github.com/AmadeusITGroup/ai-primitives-hub/discussions)

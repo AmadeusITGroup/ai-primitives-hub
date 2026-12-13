@@ -46,7 +46,7 @@
   "contributes": {
     "chatSkills": [
       {
-        "path": "./resources/skills/prompt-registry-helper/SKILL.md"
+        "path": "./resources/skills/ai-primitives-hub/SKILL.md"
       }
     ],
     "commands": [
@@ -1102,7 +1102,7 @@
     "vscode:prepublish": "pnpm run compile",
     "copy-webview": "cpy \"src/ui/webview/marketplace/*\" dist/webview/marketplace && cpy \"src/ui/webview/bundle-details/*\" dist/webview/bundle-details && cpy \"src/ui/webview/hub-config-editor/*\" dist/webview/hub-config-editor && cpy \"src/ui/webview/collection-editor/*\" dist/webview/collection-editor",
     "copy-fonts": "cpy \"node_modules/@design-factory/styles/assets/fonts/amadeus-neue/**/*.woff2\" dist/webview/fonts/amadeus-neue && cpy \"node_modules/@design-factory/styles/assets/fonts/font-awesome/*.woff2\" dist/webview/fonts/font-awesome && cpy \"src/ui/webview/fonts/icons.css\" dist/webview/fonts --flat",
-    "copy-skill-references": "cd ../.. && cpy docs/README.md apps/vscode-extension/resources/skills/prompt-registry-helper/references/docs-index.md && cpy \"docs/**\" \"!docs/README.md\" \"!docs/contributor-guide\" \"!docs/contributor-guide/**\" \"!docs/reference/adapter-api.md\" \"!docs/AGENTS.md\" apps/vscode-extension/resources/skills/prompt-registry-helper/references",
+    "copy-skill-references": "cd ../.. && cpy docs/README.md apps/vscode-extension/resources/skills/ai-primitives-hub/references/docs-index.md && cpy \"docs/**\" \"!docs/README.md\" \"!docs/contributor-guide\" \"!docs/contributor-guide/**\" \"!docs/reference/adapter-api.md\" \"!docs/AGENTS.md\" \"!docs/CLAUDE.md\" \"!docs/**/*.bak\" apps/vscode-extension/resources/skills/ai-primitives-hub/references",
     "copy-schemas": "node scripts/package-helpers.js expand-schemas",
     "copy-ternlight-wasm": "node scripts/package-helpers.js copy-ternlight-wasm",
   "compile": "webpack --mode production && pnpm run copy-webview && pnpm run copy-fonts && pnpm run copy-skill-references && pnpm run copy-schemas && pnpm run copy-ternlight-wasm",

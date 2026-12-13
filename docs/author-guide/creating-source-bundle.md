@@ -46,7 +46,7 @@ description: What this collection does
 tags: [productivity, coding]
 items:
   - path: prompts/task-helper.prompt.md
-    kind: prompt                     # prompt | instruction | chat-mode | agent
+    kind: prompt                     # see Item Kinds in collection-schema.md
   - path: instructions/standards.instructions.md
     kind: instruction
 ```

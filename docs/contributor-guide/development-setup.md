@@ -11,8 +11,8 @@
 ## Quick Start
 
 ```bash
-git clone https://github.com/AmadeusITGroup/prompt-registry.git
-cd prompt-registry
+git clone https://github.com/AmadeusITGroup/ai-primitives-hub.git
+cd ai-primitives-hub
 pnpm install
 pnpm run compile
 pnpm test
