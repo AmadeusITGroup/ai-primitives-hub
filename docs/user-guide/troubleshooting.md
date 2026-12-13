@@ -2,7 +2,7 @@
 
 ## Debug Mode
 
-Enable: `"promptregistry.enableLogging": true`
+Logging is on by default. If the output is empty, check that `"promptregistry.enableLogging"` is not set to `false`.
 
 View logs: `View → Output → AI Primitives Hub`
 

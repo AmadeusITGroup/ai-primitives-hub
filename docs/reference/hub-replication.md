@@ -88,7 +88,7 @@ Stable IDs have the form `<owner>-<repository>-<manifest.id>` when the manifest 
 
 ## Publication and resume
 
-Publication is ordered to avoid advertising incomplete content:
+Without `--publish --review` the command is metadata-only: it downloads no archives and uploads nothing. With them, publication is ordered to avoid advertising incomplete content:
 
 1. download each selected archive and reject zero-byte archives;
 2. publish bundle objects;

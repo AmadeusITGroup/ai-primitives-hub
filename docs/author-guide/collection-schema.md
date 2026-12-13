@@ -16,7 +16,7 @@ tags:                               # Optional. For discoverability
 
 items:                              # Required. List of resources
   - path: prompts/write-tests.prompt.md   # Required. Relative path to file
-    kind: prompt                          # Required. See "Item Kinds" below (e.g., prompt, instruction, chat-mode, agent, skill, plugin)
+    kind: prompt                          # Required. See "Item Kinds" below (e.g., prompt, instruction, agent, skill, plugin)
     title: Test Writer                    # Optional. Display title
     description: Generates unit tests     # Optional. Item description
     tags: [testing, pytest]               # Optional. Item-level tags
@@ -79,6 +79,8 @@ The `items[].kind` field accepts any of the primitive kinds defined in `collecti
 
 - **Portable / cross-client:** `prompt`, `instruction`, `chat-mode`, `agent`, `skill`, `plugin`, `hook`, `mcp-server`
 - **Harness-specific:** `steering`, `spec`, `command`, `rule`, `output-style`, `tool`, `power`, `knowledge`, `playbook`
+
+`chat-mode` is kept for compatibility and installs as an agent; use `agent` for new content. The legacy spelling `chatmode` is rejected as deprecated — see [Migrating chatmode files to agent files](../migration-guide.md#chatmode-to-agent).
 
 ## Plugin Items
 
