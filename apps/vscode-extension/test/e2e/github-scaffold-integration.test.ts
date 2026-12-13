@@ -339,7 +339,6 @@ suite('E2E: GitHub Scaffold Integration Tests', () => {
       const requiredScripts = [
         'validate',
         'build-collection-bundle',
-        'publish-collections',
         'list-collections',
         'compute-collection-version',
         'skill:validate',
@@ -350,6 +349,10 @@ suite('E2E: GitHub Scaffold Integration Tests', () => {
           packageJson.scripts && packageJson.scripts[script],
           `package.json should have ${script} script`
         );
+      }
+      // Publishing runs in the publish workflow (gh release); the CLI has no publish command.
+      for (const script of Object.values<string>(packageJson.scripts)) {
+        assert.ok(!script.includes('bundle publish'), `script must not call a nonexistent CLI command: ${script}`);
       }
     });
   });

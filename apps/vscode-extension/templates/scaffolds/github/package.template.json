@@ -6,7 +6,6 @@
     "validate": "ai-primitives-hub collection validate",
     "validate:verbose": "ai-primitives-hub collection validate --verbose",
     "build-collection-bundle": "ai-primitives-hub bundle build",
-    "publish-collections": "ai-primitives-hub bundle publish",
     "list-collections": "ai-primitives-hub collection list",
     "compute-collection-version": "ai-primitives-hub version compute",
     "detect-affected-collections": "ai-primitives-hub collection affected",
@@ -14,8 +13,7 @@
     "install-hooks": "git config core.hooksPath .githooks",
     "skill:validate": "ai-primitives-hub skill validate",
     "skill:create": "ai-primitives-hub skill create",
-    "build": "ai-primitives-hub bundle build",
-    "publish": "ai-primitives-hub bundle build"
+    "build": "ai-primitives-hub bundle build"
   },
   "keywords": [
     "copilot",
@@ -37,9 +35,9 @@
     "*.zip"
   ],
   "devDependencies": {
-    "@ai-primitives-hub/cli": "^0.1.0"
+    "@ai-primitives-hub/cli": "^0.2.3"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=24.0.0"
   }
 }

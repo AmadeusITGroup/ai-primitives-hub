@@ -7,7 +7,7 @@ const config: Config = {
   tagline: "Marketplace and registry for Copilot prompt bundles in VS Code",
   favicon: "img/favicon.ico",
 
-  url: "https://amadeustitgroup.github.io",
+  url: "https://amadeusitgroup.github.io",
   baseUrl: "/ai-primitives-hub/",
 
   organizationName: "AmadeusITGroup",

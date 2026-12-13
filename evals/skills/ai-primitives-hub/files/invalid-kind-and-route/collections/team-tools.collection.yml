@@ -1,0 +1,12 @@
+id: team-tools
+name: Team Tools
+description: Shared prompts and helpers for the platform team
+version: 1.2.0
+tags: [productivity, review]
+items:
+  - path: prompts/release-notes.prompt.md
+    kind: prompt
+  - path: chatmodes/reviewer.chatmode.md
+    kind: chatmode
+  - path: plugins/review-kit/skills/code-review/SKILL.md
+    kind: skill

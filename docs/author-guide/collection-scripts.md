@@ -2,6 +2,8 @@
 
 The AI Primitives Hub provides a shared npm package `@prompt-registry/collection-scripts` that contains all the scripts needed for building, validating, and publishing Copilot prompt collections.
 
+> **Note:** Collection repositories created with the current GitHub scaffold depend on the `@ai-primitives-hub/cli` package and its `ai-primitives-hub` command instead; see [Commands](../reference/commands.md). This page describes the older package that existing collection repositories may still use.
+
 ## Installation
 
 ### Quick Setup

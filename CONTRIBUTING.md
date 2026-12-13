@@ -178,7 +178,7 @@ We welcome all types of contributions:
 
 ### Finding Work
 
-1. **Check Issues**: Browse [GitHub Issues](https://github.com/AmadeusITGroup/prompt-registry/issues)
+1. **Check Issues**: Browse [GitHub Issues](https://github.com/AmadeusITGroup/ai-primitives-hub/issues)
 2. **Good First Issues**: Look for `good-first-issue` label
 3. **Help Wanted**: Look for `help-wanted` label
 4. **Propose New**: Create an issue to discuss new features
@@ -530,8 +530,8 @@ We use [Semantic Versioning](https://semver.org/):
 ### Getting Help
 
 1. Check existing [documentation](README.md)
-2. Search [closed issues](https://github.com/AmadeusITGroup/prompt-registry/issues?q=is%3Aissue+is%3Aclosed)
-3. Ask in [GitHub Discussions](https://github.com/AmadeusITGroup/prompt-registry/discussions)
+2. Search [closed issues](https://github.com/AmadeusITGroup/ai-primitives-hub/issues?q=is%3Aissue+is%3Aclosed)
+3. Ask in [GitHub Discussions](https://github.com/AmadeusITGroup/ai-primitives-hub/discussions)
 4. Open a new issue with details
 
 ### Recognition

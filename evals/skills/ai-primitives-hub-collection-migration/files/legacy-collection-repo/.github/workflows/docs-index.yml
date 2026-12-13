@@ -1,0 +1,13 @@
+name: Rebuild docs index
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**']
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/build-docs-index.js

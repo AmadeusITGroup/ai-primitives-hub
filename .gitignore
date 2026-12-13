@@ -8,6 +8,8 @@ yarn-error.log
 package-lock.json
 yarn.lock
 npm-shrinkwrap.json
+# The legacy migration fixture runs `npm ci` and needs its lockfile committed.
+!evals/skills/ai-primitives-hub-collection-migration/files/node18-collection-repo/package-lock.json
 
 .DS_Store
 .env
@@ -51,8 +53,11 @@ website/.docusaurus/
 website/node_modules/
 
 # Generated skill references (copied from docs/ at build time)
-resources/skills/prompt-registry-helper/references
-apps/vscode-extension/resources/skills/prompt-registry-helper/references
+resources/skills/ai-primitives-hub/references
+apps/vscode-extension/resources/skills/ai-primitives-hub/references
+
+# Skill eval run output
+evals/skills/*/workspace/
 
 # Generated schemas (copied from packages/core at build time)
 apps/vscode-extension/schemas/

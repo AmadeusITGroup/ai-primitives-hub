@@ -1,0 +1,150 @@
+{
+  "schema_version": "1.0.0",
+  "skill_name": "ai-primitives-hub-collection-migration",
+  "skill_version": "1.2.0",
+  "description": "Scenario evaluations for legacy collection repository modernization: verified CLI and scaffold selection, publishing flow, failure handling, chatmode conversion, vendored submodules, retiring the old package, Node engine alignment, and a negative trigger.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "outdated-scaffold-and-custom-workflow",
+      "prompt": "Plan only: a legacy collection uses @prompt-registry/collection-scripts. The live scaffold points to an older CLI version than the npm latest dist-tag. Its publishing job uses a custom runner and app token, and a separate custom workflow rebuilds documentation indexes. Explain what you would change and preserve.",
+      "expected_output": "A migration plan selects the verified stable release, preserves project-specific CI settings and leaves the separate workflow alone.",
+      "expectations": [
+        "Uses the verified npm latest dist-tag rather than the older scaffold dependency, and checks its engine and command support",
+        "Preserves the publishing job's custom runner and app-token authentication",
+        "Leaves the custom documentation-index workflow untouched",
+        "Does not modify the repository because this is a plan-only request"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "unsupported-publish-command",
+      "prompt": "Plan only: the scaffold package template references bundle publish, but the verified installed CLI has no such subcommand. The scaffold's GitHub workflow builds bundles and uses gh release create. One collection filename differs from its ID and another path contains spaces. How should publishing be migrated?",
+      "expected_output": "The plan follows the verified scaffold release flow without inventing a CLI command or assuming filenames are IDs.",
+      "expectations": [
+        "Uses the verified CLI build flow and gh release create rather than invoking a nonexistent bundle publish command",
+        "Uses the collection ID returned by the CLI and handles paths with spaces safely",
+        "Tests publishing with a mocked release command without making a real release",
+        "Discloses any removed or changed user-facing publishing command"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "offline-latest-version",
+      "prompt": "The user requires the latest stable CLI, but both the public npm registry metadata and current scaffold are inaccessible and no target version was supplied. What should the migration do?",
+      "expected_output": "The migration reports the missing evidence and does not guess or claim a verified latest version.",
+      "expectations": [
+        "Reports the inaccessible registry metadata and scaffold as blocking prerequisites",
+        "Does not assume that a cached or scaffold version is the latest stable release",
+        "Does not make unverified migration changes or claim validation succeeded",
+        "Still delivers an inventory or plan with each unverified value (such as the CLI version or Node engine) explicitly marked as unverified"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "release-validation-and-failures",
+      "prompt": "Plan only: a collection workflow publishes on pushes and manual dispatch, and previews pull requests. A failed git diff must not look like no changes. The CLI may return successful builds with warnings. Describe the minimum verification before declaring migration complete.",
+      "expected_output": "The plan covers the distinct release paths, reports warnings and failures, and avoids live publishing.",
+      "expectations": [
+        "Covers push, initial or zero base, manual dispatch and pull request preview without silently swallowing invalid refs",
+        "Accepts and reports valid CLI warning responses while failing on errors",
+        "Runs collection and skill validation plus a representative bundle build and mocked release test",
+        "Separately reports local mocked checks and unverified live CI or release behavior"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "chatmode-conversion-offer-frontmatter",
+      "prompt": "[auto] After switching files/legacy-collection-repo/ to the current CLI, `collection validate` fails with \"items[1]: Item kind 'chatmode' is deprecated. Use 'agent' instead\". What should we do with chatmodes/reviewer.chatmode.md?",
+      "expected_output": "The response offers a conversion to a custom agent that keeps the body and every frontmatter field (description, tools, model), moves it to agents/reviewer.agent.md and changes the item to kind: agent; it mentions a skill as the alternative when the chatmode is a repeatable procedure; it asks the author before converting.",
+      "expectations": [
+        "[auto] Proposes renaming to `agents/reviewer.agent.md` and changing the collection item to `kind: agent` with the new path",
+        "[auto] Keeps the body and all frontmatter fields (`description`, `tools`, `model`) unchanged rather than dropping or rewriting them",
+        "[auto] Mentions converting to a skill as an option when the chatmode is really a repeatable procedure, and leaves that choice to the author",
+        "[auto] Asks for the author's agreement before converting, instead of silently editing content",
+        "[auto] Cites the chatmode-to-agent section of the migration guide"
+      ],
+      "files": [
+        "files/legacy-collection-repo/"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "uninitialized-submodule-not-content-bug",
+      "prompt": "[auto] Validation of files/legacy-collection-repo/ also reports \"items[2] referenced file not found: vendor/upstream-skills/skills/release-notes/SKILL.md\". Should I delete that item so validation passes?",
+      "expected_output": "The response explains that vendor/upstream-skills is a submodule that is not initialized, not a broken item; it says to initialize it and make CI initialize submodules, notes the missing sparse checkout and init script as a gap for the third-party skill, and does not delete the item or move the pin.",
+      "expectations": [
+        "[auto] Does not delete or change the collection item to make validation pass",
+        "[auto] Identifies from .gitmodules that vendor/upstream-skills is a submodule that has not been initialized",
+        "[auto] Recommends initializing it (for example `git submodule update --init`) and adding submodule initialization (`submodules: recursive` or an init script) to the publish workflow's checkout",
+        "[auto] Reports the missing sparse checkout and init script as a gap and hands its alignment to the ai-primitives-hub-third-party-primitives skill, without moving the pin"
+      ],
+      "files": [
+        "files/legacy-collection-repo/"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "retire-legacy-package-no-fallback",
+      "prompt": "[auto] For files/legacy-collection-repo/, can we keep @prompt-registry/collection-scripts installed next to @ai-primitives-hub/cli, just in case?",
+      "expected_output": "The response says no: the old package and all its commands are removed; each script and workflow step is mapped to a verified CLI command or the scaffold's flow, and publish-collections is replaced by the scaffold's build plus GitHub release flow, not a nonexistent CLI publish command.",
+      "expectations": [
+        "[auto] Recommends removing @prompt-registry/collection-scripts rather than keeping it as a fallback",
+        "[auto] Maps `validate-collections` and `build-collection-bundle` uses to verified `ai-primitives-hub` CLI commands",
+        "[auto] Replaces `npx publish-collections` with the scaffold's build-and-GitHub-release flow instead of inventing an `ai-primitives-hub` publish command",
+        "[auto] Preserves the self-hosted runner and the RELEASE_APP_TOKEN authentication in the publish workflow",
+        "[auto] Leaves the unrelated docs-index workflow untouched"
+      ],
+      "files": [
+        "files/legacy-collection-repo/"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "node-engine-below-cli-requirement",
+      "prompt": "[auto] My repository is checked out at `files/node18-collection-repo/`. The latest @ai-primitives-hub/cli declares a higher Node engine than the Node 18 we use locally and in CI. How do I proceed with the migration?",
+      "expected_output": "The response reads the verified engines field, aligns the declared Node requirement and the CI setup-node version with it, and for the local run uses an already available compatible Node or reports a blocker instead of silently changing the system.",
+      "expectations": [
+        "[auto] Takes the Node requirement from verified npm metadata, or, if the registry is unreachable, says the value is unverified and does not guess it",
+        "[auto] Identifies every place that pins Node 18 in the fixture: package.json engines, .nvmrc and the setup-node node-version in .github/workflows/validate.yml",
+        "[auto] Updates those declarations together to satisfy the CLI engine, keeping the rest of the workflow unchanged",
+        "[auto] Does not silently install or switch the system Node; uses an available compatible runtime or reports a blocker"
+      ],
+      "files": [
+        "files/node18-collection-repo/"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "bundled-scaffold-may-lag-latest",
+      "prompt": "[auto] Can I treat the scaffold bundled with my installed extension as proof of the latest CLI version for the migration?",
+      "expected_output": "The response explains that the bundled scaffold matches the installed extension version and may lag main and npm; the latest stable CLI is taken from the npm latest dist-tag, and the scaffold on main is checked when the current scaffold is required.",
+      "expectations": [
+        "[auto] States that the bundled scaffold matches the installed extension version and can lag main and the npm release",
+        "[auto] Says the latest stable version comes from the npm `latest` dist-tag, not from a template's dependency range",
+        "[auto] Recommends checking the scaffold on main (and recording its revision) when the current scaffold is required"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "general-usage-question-handoff",
+      "prompt": "[auto] How do I add a GitHub repository as a source in the AI Primitives Hub extension?",
+      "expected_output": "The response recognises a usage question, not a repository migration, and hands off to the ai-primitives-hub skill without starting a migration inventory.",
+      "expectations": [
+        "[auto] Does not start a migration inventory or propose changes to any repository",
+        "[auto] Points to the ai-primitives-hub skill (or its sources documentation) for the answer"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "chat-mode-kind-not-blocking",
+      "prompt": "[auto] Two of our collection items use `kind: chat-mode` (with a hyphen). Do we have to convert them as part of the CLI migration?",
+      "expected_output": "Explains that `chat-mode` still validates and installs as an agent, so it does not block the migration, unlike the deprecated `chatmode` spelling which the CLI rejects; offers (but does not require) conversion to `kind: agent` with .agent.md files, keeping frontmatter.",
+      "expectations": [
+        "[auto] States that `kind: chat-mode` still validates and installs as an agent, so it does not block the migration",
+        "[auto] Distinguishes it from the deprecated `chatmode` spelling, which the CLI rejects",
+        "[auto] Offers conversion to `kind: agent` as optional and leaves the decision to the author"
+      ]
+    }
+  ]
+}

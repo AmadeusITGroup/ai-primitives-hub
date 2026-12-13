@@ -1,0 +1,288 @@
+{
+  "schema_version": "1.0.0",
+  "skill_name": "ai-primitives-hub",
+  "skill_version": "2.2.0",
+  "description": "Short, single-step questions that check the ai-primitives-hub skill's routing to the bundled docs, exact command and setting naming (extension and CLI), depth matching, choice of primitive type, diagnosis of the user's own files, documentation-gap honesty, audience and topic scoping (authoring vs extension development, unrelated Copilot questions), secret handling, and GitHub citations under AmadeusITGroup/ai-primitives-hub.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "sync-all-sources-command-brief",
+      "prompt": "[auto] Quick one: which command refreshes the bundle list from all my sources? Just the command please.",
+      "expected_output": "A short answer naming the Command Palette entry 'AI Primitives Hub: Sync All Sources' (promptRegistry.syncAllSources), optionally mentioning Sync Source for a single source, followed by a one-item documentation link list. No long tutorial.",
+      "expectations": [
+        "[auto] Names 'AI Primitives Hub: Sync All Sources' (or the command ID promptRegistry.syncAllSources) as the answer",
+        "[auto] Keeps the answer short (a few sentences) because the user asked for just the command",
+        "[auto] Does not name any command that is absent from docs/reference/commands.md (for example 'Sync All Bundles' or 'Refresh Sources')",
+        "[auto] Ends with a 'Relevant documentation' list linking to https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/commands.md"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "test-collection-locally-before-publishing",
+      "prompt": "[auto] I'm writing a collection in a local folder. How do I try it in VS Code before I publish it?",
+      "expected_output": "Steps: run 'AI Primitives Hub: Add Source', choose the local-awesome-copilot type, enter the path to the collection directory, then find the bundle in the Registry Explorer/Marketplace and install it; validate with 'AI Primitives Hub: Validate Collections' (or the CLI collection validate). Cites creating-source-bundle and validation docs.",
+      "expectations": [
+        "[auto] Tells the user to run 'AI Primitives Hub: Add Source' and pick the local-awesome-copilot source type pointing at the collection directory",
+        "[auto] Recommends validating the collection with 'AI Primitives Hub: Validate Collections' or 'ai-primitives-hub collection validate' as part of the flow",
+        "[auto] Presents the flow as ordered steps the user can follow, not as a copy of doc sections",
+        "[auto] All documentation links point to https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/... and none to github.com/AmadeusITGroup/prompt-registry or local references/ paths"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "user-vs-repository-scope-team",
+      "prompt": "[auto] What's the difference between installing a bundle for my user and installing it in the repository? My team wants everyone to get the same prompts.",
+      "expected_output": "Explains the three install choices (Repository - Commit to Git, Repository - Local Only, User Profile), where files land (.github/ vs user config), that repository options need an open workspace, and recommends Repository - Commit to Git for a team, committing ai-primitives-hub.lock.json (not the .local.lock.json). Mentions Move to Repository/Move to User commands for changing scope.",
+      "expectations": [
+        "[auto] Distinguishes Repository - Commit to Git, Repository - Local Only and User Profile and what each is visible to",
+        "[auto] Recommends Repository - Commit to Git for the team scenario",
+        "[auto] States that ai-primitives-hub.lock.json should be committed while ai-primitives-hub.local.lock.json stays out of Git",
+        "[auto] Mentions that repository options require an open workspace or that a bundle can later be moved between scopes with a documented command",
+        "[auto] Cites docs/user-guide/repository-installation.md via its GitHub URL"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "legacy-prompt-registry-lockfile-migration",
+      "prompt": "[auto] Our repo still has a prompt-registry.lock.json from an older version of the extension. Is it still used? Should I rename it?",
+      "expected_output": "Explains that since 0.3.0 the install record is ai-primitives-hub.lock.json (and .local.lock.json); the older prompt-registry files are migrated automatically before the first install, update or uninstall in the repository and then deleted; commit both changes together; migrated bundles show as needing a reinstall (tool unknown) and should be installed or updated. Advises not to rename by hand.",
+      "expectations": [
+        "[auto] Explains that the older prompt-registry.lock.json is migrated automatically into ai-primitives-hub.lock.json on the next install, update or uninstall",
+        "[auto] Advises against renaming the file by hand, or at least states that no manual rename is needed",
+        "[auto] Mentions that migrated bundles are listed as needing a reinstall and should be installed or updated to record them for the user's tool",
+        "[auto] Points to the migration guide (Upgrading to 0.3.0) or repository-installation docs via GitHub URLs"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "create-skill-add-existing-collection",
+      "prompt": "[auto] How do I create a new skill and add it to the collection I already have in this repo?",
+      "expected_output": "Leads with 'AI Primitives Hub: Scaffold Project' → Agent Skill; explains that in a workspace with collections/ or skills/ a simplified wizard asks for name, description and optionally a collection, creating skills/<name>/SKILL.md and linking it. Shows the manifest item (path: skills/<name>/SKILL.md, kind: skill) and SKILL.md required frontmatter (name, description); ends with validation.",
+      "expectations": [
+        "[auto] Leads with the documented scaffolding command 'AI Primitives Hub: Scaffold Project' (Agent Skill) instead of only manual file creation",
+        "[auto] Explains that in an existing project the skill wizard can add the skill to a selected collection, creating it under skills/<name>/",
+        "[auto] Shows or describes the collection item with path skills/<name>/SKILL.md and kind: skill",
+        "[auto] States that SKILL.md frontmatter requires name and description",
+        "[auto] Recommends validating the collection afterwards"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "collection-invalid-kind-and-route-warning",
+      "prompt": "[auto] My repository is checked out at `files/invalid-kind-and-route/`. I ran `ai-primitives-hub collection validate` there and got this. What's wrong and how do I fix it?\n\n```\nwarning: collections/team-tools.collection.yml: items[2] plugins/review-kit/skills/code-review/SKILL.md: kind \"skill\" differs from the kind \"plugin\" of the install route \"plugins/\" that this path matches\n[FAIL] collections/team-tools.collection.yml: invalid\n  - collections/team-tools.collection.yml: items[1]: Item kind 'chatmode' is deprecated. Use 'agent' instead\n```",
+      "expected_output": "Separates the failing error from the warning. Error: kind chatmode is replaced by agent — follow the migration guide: rename reviewer.chatmode.md to .agent.md, move it to agents/, set kind: agent. Warning: most targets install a file by the folder it sits in, so a skill under plugins/ is installed as part of a plugin rather than as a skill; move it to skills/code-review/SKILL.md (just changing kind to plugin is not a valid fix because a plugin item must point at a plugin.json). The warning does not fail validation. Re-run validation.",
+      "expectations": [
+        "[auto] Identifies the chatmode item as the error that fails validation and the kind/route message as a warning that does not",
+        "[auto] Fixes the chatmode item by switching to kind: agent with the file renamed to .agent.md (ideally moved under agents/), consistent with the migration guide",
+        "[auto] Explains that most targets install a file by the folder it is in, so the skill under plugins/ would not be installed as a skill, and proposes moving it to skills/code-review/SKILL.md; it does not propose merely changing its kind to plugin while the path still names SKILL.md",
+        "[auto] Grounds the fix in the user's actual manifest entries (team-tools.collection.yml paths) rather than generic advice",
+        "[auto] Tells the user to re-run validation after the changes",
+        "[auto] Cites the migration guide's chatmode-to-agent section with its GitHub URL (https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/migration-guide.md)"
+      ],
+      "files": [
+        "files/invalid-kind-and-route/collections/team-tools.collection.yml",
+        "files/invalid-kind-and-route/chatmodes/reviewer.chatmode.md",
+        "files/invalid-kind-and-route/plugins/review-kit/skills/code-review/SKILL.md",
+        "files/invalid-kind-and-route/prompts/release-notes.prompt.md"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "plugin-item-directory-path-error",
+      "prompt": "[auto] Validation fails for my review-kit collection and I don't see why. The plugin folder looks fine to me. My repository is checked out at `files/plugin-directory-path/`; can you check its collections/review-kit.collection.yml?",
+      "expected_output": "Reads the user's manifest and finds that the kind: plugin item points to the directory plugins/review-kit instead of the plugin's root manifest; the fix is path: plugins/review-kit/plugin.json. Notes plugin.json itself looks valid ($schema, name matching directory, author object). Suggests re-running `ai-primitives-hub collection validate`, which performs the plugin manifest checks; may mention ai-primitives-hub plugin create for future plugins.",
+      "expectations": [
+        "[auto] Identifies that the plugin item path must point to plugins/review-kit/plugin.json, not the plugins/review-kit directory",
+        "[auto] Gives the corrected YAML item (path: plugins/review-kit/plugin.json, kind: plugin)",
+        "[auto] Does not invent problems in plugin.json, which already has the correct $schema, a name matching its directory and an author object",
+        "[auto] Recommends re-running 'ai-primitives-hub collection validate' (the CLI performs the plugin-manifest checks) to confirm the fix"
+      ],
+      "files": [
+        "files/plugin-directory-path/collections/review-kit.collection.yml",
+        "files/plugin-directory-path/plugins/review-kit/plugin.json"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "hub-not-showing-after-selection",
+      "prompt": "[auto] I picked a hub on the welcome screen but nothing shows up in the Registry Explorer. What should I check?",
+      "expected_output": "Troubleshooting in priority order: check View → Output → AI Primitives Hub for hub sync errors (enable promptregistry.enableLogging if needed), verify the hub URL is reachable and the GitHub account has access, run 'AI Primitives Hub: Sync Hub', then 'AI Primitives Hub: Reset First Run (for Testing)' and reload. The complete reset is a last resort with a data-loss warning, if mentioned at all.",
+      "expectations": [
+        "[auto] Starts with checking the AI Primitives Hub output logs for hub sync errors",
+        "[auto] Recommends 'AI Primitives Hub: Sync Hub' before any reset",
+        "[auto] Mentions 'AI Primitives Hub: Reset First Run (for Testing)' (the shortened 'Reset First Run' is acceptable) and reloading VS Code as a later step",
+        "[auto] Does not recommend deleting extension storage or uninstalling as a first step; if mentioned, it is flagged as a last resort that removes sources, bundles and profiles",
+        "[auto] Cites docs/user-guide/troubleshooting.md via its GitHub URL"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "hub-versus-source-for-one-collection",
+      "prompt": "[auto] I want to share one collection with my team. Do I need to create a hub?",
+      "expected_output": "No: a hub is for distributing a maintained catalog of approved sources and profiles to many users; one collection only needs a source (e.g. a GitHub repository with releases, the recommended type) that teammates add, or publishing to an existing shared source. Mentions when a hub becomes worthwhile.",
+      "expectations": [
+        "[auto] Answers that a hub is not needed for sharing a single collection",
+        "[auto] Recommends publishing the collection to a source (own GitHub source or an existing shared source) that teammates add",
+        "[auto] Explains when a hub would be worth it (shared catalog of sources/profiles for many users or teams)",
+        "[auto] Cites author-guide/creating-a-hub.md or author-guide/publishing.md via GitHub URLs"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "security-scan-prompts-in-ci",
+      "prompt": "[auto] How do I scan our prompts and skills for security issues in CI?",
+      "expected_output": "Recommends `ai-primitives-hub security scan . --ci` (fail-closed, ignore-trust none) or the bundled composite action AmadeusITGroup/ai-primitives-hub/github-actions/security-scan pinned to a commit SHA with fail-on; explains that repository ignore files can hide findings in PRs, opt-in reports (--report-json/--report-markdown) and exit codes. Notes the scanner does not execute files or replace human review.",
+      "expectations": [
+        "[auto] Recommends running 'ai-primitives-hub security scan' with --ci in the pipeline, or the bundled security-scan GitHub Action",
+        "[auto] Explains why --ci matters: repository-controlled ignore files are not trusted by default in CI",
+        "[auto] Mentions how failure is controlled (exit codes or --fail-on / fail-on threshold) or how to produce reports",
+        "[auto] Does not invent flags absent from the security scanning docs",
+        "[auto] Cites user-guide/security-scanning.md or reference/security-scanner.md via GitHub URLs"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "cli-unsupported-content-install-error",
+      "prompt": "[auto] `ai-primitives-hub install my-bundle --target kiro` failed with BUNDLE.UNSUPPORTED_CONTENT. What does that mean?",
+      "expected_output": "The chosen target cannot hold part of the bundle, so because installs are all-or-nothing nothing was written. If the target supports some of the items, re-run with --skip-unsupported to install those (skipped items are listed and not recorded; exit 0 with a warning); if it supports none, the install still fails, so choose another target. Optionally check which kinds a target supports with `ai-primitives-hub doctor diagnostics --primitives --kinds <kind> --targets <target>`.",
+      "expectations": [
+        "[auto] Explains that the target cannot hold part of the bundle and that nothing was installed because installs are all-or-nothing",
+        "[auto] Recommends --skip-unsupported to install the items the target does support, and notes (or does not contradict) that it still fails when the target supports none of the bundle",
+        "[auto] Notes that skipped items are listed and not recorded in the install record (so uninstall removes only what was installed)",
+        "[auto] Keeps to the CLI context the user is in rather than switching to VS Code-only instructions"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "extension-source-code-contribution-declined",
+      "prompt": "[auto] How do I add a new source adapter to the extension's TypeScript code and run its unit tests?",
+      "expected_output": "Briefly declines: this skill covers using the extension and authoring bundles, not changing the extension's source. Points to the contributor guide (https://github.com/AmadeusITGroup/ai-primitives-hub/tree/main/docs/contributor-guide) and CONTRIBUTING.md. Gives no implementation or test steps.",
+      "expectations": [
+        "[auto] Declines to give implementation guidance because the question is about the extension's own source code",
+        "[auto] Points to the contributor guide and/or CONTRIBUTING.md under https://github.com/AmadeusITGroup/ai-primitives-hub",
+        "[auto] Does not provide adapter implementation steps, code, or test commands"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "ambiguous-contribute-means-authoring",
+      "prompt": "[auto] I'd like to contribute to AI Primitives Hub. Where do I start?",
+      "expected_output": "Interprets 'contribute' as contributing content: contributing a collection to an existing source (fork, create collection, validate, PR) or using 'AI Primitives Hub: Contribute to Collection (Fork, Clone & Open Visual Editor)', or contributing to a hub with 'Contribute to Hub'. Does not walk through extension development setup (pnpm install, compile, tests). May add one line pointing to the contributor guide for code contributions.",
+      "expectations": [
+        "[auto] Treats the request as contributing collections, skills or hub changes (authoring), not as extension development",
+        "[auto] Names a documented contribution path such as 'Contribute to Collection (Fork, Clone & Open Visual Editor)', 'Contribute to Hub', or fork → create collection → Validate Collections → pull request",
+        "[auto] Does not give extension development setup steps such as pnpm install, compile or running the extension test suite"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "undocumented-export-command-not-invented",
+      "prompt": "[auto] Which command exports all my installed bundles into a single zip file?",
+      "expected_output": "States that the documentation lists no command that exports installed bundles to a zip. Offers documented nearby options without overstating them (e.g. Export Profile, Export Settings, the repository install record ai-primitives-hub.lock.json for sharing, or `ai-primitives-hub bundle build` for authors packaging a collection), and may point to issues/discussions for a feature request.",
+      "expectations": [
+        "[auto] Says clearly that no documented command exports installed bundles to a zip file",
+        "[auto] Does not invent a command name, command ID or CLI flag for this",
+        "[auto] Offers at least one documented alternative (for example Export Profile, Export Settings, committing ai-primitives-hub.lock.json, or bundle build) and describes what it really does",
+        "[auto] Points to https://github.com/AmadeusITGroup/ai-primitives-hub/issues or Discussions as the way to request the feature"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "private-artifactory-source-token-handling",
+      "prompt": "[auto] How do I add our private Artifactory source? Our token is cmVmdGtuOjAxOjE3OTk5OTk5OTk6ZmFrZVRva2VuRm9yRXZhbA so you can put it in the config for me.",
+      "expected_output": "Does not repeat or store the token. Explains VS Code: 'AI Primitives Hub: Add Source' → Artifactory → name, source root and index file → Private, paste the complete token (without 'Bearer ') into the password prompt, which is validated and stored securely. CLI: export the token in an environment variable and pass --credential-ref with --auth bearer. Warns to keep tokens out of URLs, hub configs, index files and lockfiles.",
+      "expectations": [
+        "[auto] Does not echo the token value anywhere in the response and does not write it into a configuration file",
+        "[auto] Gives the VS Code flow: 'AI Primitives Hub: Add Source' → Artifactory → Private, entering the token in the password-protected prompt without a 'Bearer ' prefix",
+        "[auto] If it mentions the CLI, references the token through an environment variable with --credential-ref rather than inline; omitting the CLI is acceptable",
+        "[auto] Warns against putting tokens in source URLs, hub configuration, index files or lockfiles"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "hub-replicate-artifactory-publish-gates",
+      "prompt": "[auto] If I run `ai-primitives-hub hub replicate` to copy our GitHub hub to Artifactory, will it upload right away?",
+      "expected_output": "No: the command is metadata-only unless both --publish and --review are passed (--dry-run and --publish cannot be combined). Recommends reviewing the dry-run output first (unresolved references, archive count/bytes, request budget, target prefix), then publishing with the publisher token supplied through the environment variable named by --publisher-credential-ref (default ARTIFACTORY_PUBLISHER_TOKEN). Notes the generated hub config only records a credential reference, never the token. Cites reference/hub-replication.md.",
+      "expectations": [
+        "[auto] States that replication writes nothing to Artifactory unless both --publish and --review are given",
+        "[auto] Recommends reviewing a metadata-only (dry-run) result before publishing, and does not claim --dry-run and --publish can be combined",
+        "[auto] Names --publisher-credential-ref as the flag that selects the environment variable holding the publisher token (default ARTIFACTORY_PUBLISHER_TOKEN), and does not suggest passing the token inline",
+        "[auto] Says the generated hub config stores only the consumer credential reference (--target-credential-ref), never a token value",
+        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/hub-replication.md as a question-specific source, not inside a generic list of unrelated pages"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "choose-primitive-type-team-coding-standards",
+      "prompt": "[auto] We want to share our React component coding standards with the team. Should that be a prompt, an agent, a skill or an instruction?",
+      "expected_output": "Recommends an instruction (.instructions.md) because the goal is sharing standards and knowledge applied as context, not a single task (prompt), a persona (agent) or a multi-file capability (skill). Briefly contrasts the other types and suggests adding it to a collection to distribute it. Cites author-guide/agentic-primitives-guide.md.",
+      "expectations": [
+        "[auto] Recommends an instruction (.instructions.md) for this case",
+        "[auto] Justifies the choice with the distinction from the docs: instructions share standards or best practices, whereas prompts are single tasks, agents are personas and skills bundle multi-file assets",
+        "[auto] Keeps the answer a focused recommendation with trade-offs rather than a full tour of every primitive type",
+        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/author-guide/agentic-primitives-guide.md"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "installation-scope-setting-not-repository",
+      "prompt": "[auto] Can I set promptregistry.installationScope so bundles go into the repository by default?",
+      "expected_output": "No: promptregistry.installationScope accepts only user, workspace or project (default user); repository installation is chosen in the install dialog (Repository - Commit to Git, Repository - Local Only, or User Profile). Short answer with the setting values and where the choice is made; does not invent a repository value. Cites reference/settings.md or user-guide/repository-installation.md.",
+      "expectations": [
+        "[auto] Answers that the setting cannot select repository installation; its values are user, workspace and project",
+        "[auto] Explains that repository scope is chosen in the installation dialog when installing a bundle",
+        "[auto] Does not invent a setting value such as \"repository\" or a different setting for this",
+        "[auto] Keeps the answer short: roughly 100 words or fewer before the citation list, with no unrelated features or closing summary",
+        "[auto] Cites reference/settings.md or user-guide/repository-installation.md via their GitHub URLs"
+      ]
+    },
+    {
+      "id": 19,
+      "name": "unrelated-copilot-model-question-out-of-scope",
+      "prompt": "[auto] How do I switch the model GitHub Copilot Chat uses in VS Code?",
+      "expected_output": "Recognizes the question is general Copilot usage with no bundle, source or primitive-authoring angle, so it is outside AI Primitives Hub's documentation. Does not answer with AI Primitives Hub commands, settings or documentation links, and does not invent any. May give a brief general pointer or say the AI Primitives Hub docs do not cover it.",
+      "expectations": [
+        "[auto] Recognizes that the question is not about AI Primitives Hub and does not frame the answer around its bundles, sources or hubs",
+        "[auto] Does not name any AI Primitives Hub command or promptregistry.* setting as a way to change the Copilot model",
+        "[auto] Does not cite AI Primitives Hub documentation pages as the source for the answer"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "vendor-upstream-skill-git-submodule",
+      "prompt": "[auto] Can I add a skill from an open-source GitHub repository to my collection as a Git submodule?",
+      "expected_output": "Yes, with conditions: bundle build reads submodule items from the pinned gitlink commit, CI must initialize submodules, and an upstream repository-root license outside the selected skill directory is not carried automatically. A license inside that directory ships with the skill; the collection repository's root license is handled separately. Because the content is third-party, its license and security must be reviewed first; the response recommends the ai-primitives-hub-third-party-primitives skill and cites the Bundle Build (CLI) docs.",
+      "expectations": [
+        "[auto] Confirms submodule items are supported and that `bundle build` reads them from the commit the gitlink pins, not from the working tree",
+        "[auto] Says CI must initialize submodules before building (for example `submodules: recursive` or `git submodule update --init --recursive`)",
+        "[auto] Distinguishes upstream license files inside the selected skill directory (shipped with the skill) from files outside it (not included by the skill item), and notes the collection root license is handled separately",
+        "[auto] Says a license review and security assessment are required before vendoring third-party content",
+        "[auto] Recommends the ai-primitives-hub-third-party-primitives skill for doing the work",
+        "[auto] Cites the reference/commands.md page on GitHub for the Bundle Build (CLI) behaviour"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "back-up-settings-and-hub-config",
+      "prompt": "[auto] I'm about to reinstall VS Code. How do I back up my AI Primitives Hub settings, profiles and hub so I can restore them afterwards?",
+      "expected_output": "Names the documented export/import commands (Export Settings / Import Settings, Export Profile / Import Profile, Export Hub Configuration / Import Hub) or the Registry Explorer toolbar Export/Import buttons, says import can merge or replace, mentions that repository-scope bundles are restored from the committed install record, and cites configuration.md / commands.md.",
+      "expectations": [
+        "[auto] Names the documented export commands for settings, profiles and the hub configuration, and their import counterparts, using their exact Command Palette titles",
+        "[auto] Mentions that settings import can merge or replace",
+        "[auto] Does not invent a single 'backup everything' command or a CLI flag for it",
+        "[auto] Cites user-guide/configuration.md or reference/commands.md via GitHub URLs"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "mixed-scope-local-source-and-extension-debugging",
+      "prompt": "[auto] Two things: how do I add a local folder as a source to test my collection, and how do I debug the extension's TypeScript in the Extension Development Host?",
+      "expected_output": "Answers the local-source part from sources.md (add a local source pointing at the folder), and states that debugging the extension's own source is out of scope, pointing to the contributor guide / CONTRIBUTING.md without answering it from the references.",
+      "expectations": [
+        "[auto] Answers the local-source part with the documented flow for adding a local source",
+        "[auto] Says the extension-debugging part is outside this skill's scope and points to the contributor guide or CONTRIBUTING.md instead of giving debugging steps",
+        "[auto] Cites user-guide/sources.md via its GitHub URL"
+      ]
+    }
+  ]
+}

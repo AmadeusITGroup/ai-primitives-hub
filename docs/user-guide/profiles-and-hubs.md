@@ -7,7 +7,7 @@ A **Profile** groups bundles from multiple sources. Activate with one click.
 ### Commands
 
 - **Create**: Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or
-  `Cmd+Shift+P` on macOS) and run **AI Primitives Hub: Create Profile**
+  `Cmd+Shift+P` on macOS) and run **AI Primitives Hub: Create New Profile**
 - **Activate**: Right-click profile → Activate Profile
 - **Deactivate**: Right-click active profile → Deactivate Profile
 
@@ -97,7 +97,7 @@ while collection installation, updates, and removal remain separate actions.
 - **Sync**: Right-click hub → Sync Hub
 - **Reset First Run**: Open the Command Palette (`Ctrl+Shift+P` on
   Windows/Linux or `Cmd+Shift+P` on macOS) and run
-  **AI Primitives Hub: Reset First Run** (re-triggers hub selector)
+  **AI Primitives Hub: Reset First Run (for Testing)** (re-triggers hub selector)
 
 ### Hub Config Format
 
