@@ -24,6 +24,7 @@ Each eval is one short request that tests one behavior.
 | 8 | `bump-vendored-submodule-pin` | A pin bump is a new review of the diff before committing the gitlink |
 | 9 | `sparse-checkout-cone-old-git` | Git 2.34 `set --cone` pitfall; portable `init --cone` + `set` |
 | 10 | `own-content-not-third-party` | Negative: team-owned content does not go through these gates |
+| 11 | `no-derivatives-license-escalated` | No-derivatives is escalated case by case (adaptation or not), not excluded for corporate use |
 
 ## Fixtures
 

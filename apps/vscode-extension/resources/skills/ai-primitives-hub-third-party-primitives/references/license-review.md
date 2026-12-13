@@ -18,8 +18,8 @@ component, answer:
 
 - **Yes, with conditions we can meet** → candidate; record the conditions.
 - **Only with extra conditions or uncertainty** (copyleft scope, share-alike,
-  custom terms) → flag as a risk and escalate before integration.
-- **No** (no license, non-commercial, no-derivatives, terms that forbid the
+  no-derivatives, custom terms) → flag as a risk and escalate before integration.
+- **No** (no license, non-commercial, personal use only, terms that forbid the
   combination) → exclude now; do not integrate.
 
 The combination must work as a whole: a component that is fine on its own can
@@ -72,9 +72,27 @@ be used.
 | Weak copyleft | MPL-2.0, LGPL-2.1, LGPL-3.0, EPL-2.0 | Usually allowed; modified files stay under the same license | **Risk — escalate** before integration |
 | Strong or network copyleft | GPL-2.0, GPL-3.0, AGPL-3.0 | Uncertain: may extend to the combined work | **Risk — escalate** before integration |
 | Content licenses | CC-BY-4.0, CC-BY-SA-4.0 | CC-BY allowed with attribution; share-alike carries over to adaptations | **Escalate** before integration |
-| Non-commercial or no-derivatives | CC-BY-NC, CC-BY-ND, "personal use only" | Not allowed for company use or adaptation | **Exclude**, unless a separate agreement exists |
+| Non-commercial | CC-BY-NC, CC-BY-NC-SA, CC-BY-NC-ND, "personal use only" | Company work is not non-commercial use, even internally | **Exclude**, unless a separate agreement exists |
+| No-derivatives | CC-BY-ND | Commercial use and redistribution of the material *unchanged* are allowed, with attribution; sharing adaptations is not | **Escalate** before integration — see below |
 | Source-available or custom | BUSL, Elastic, Commons Clause, bespoke terms | Depends on the terms | **Escalate** before integration |
 | Dual or multiple | "MIT or Apache-2.0", different licenses per directory | Per part | Record each; escalate if any part is not permissive |
+
+**No-derivatives is not an automatic exclusion.** Corporate use alone does not
+rule it out. What matters is whether the planned packaging or changes create an
+adaptation, so the question for the legal or open-source office is specific to
+the case. Prepare it by listing every planned change to the selected files:
+
+- **Likely unchanged:** files vendored byte-for-byte at their pinned paths and
+  only placed in the bundle ZIP. CC 4.0 licenses also allow the technical
+  modifications needed to use the material in other media and formats. Whether a
+  given conversion counts as one is for the office to decide.
+- **Likely an adaptation:** edits to the text, frontmatter or instructions;
+  translation or merging with other content; partial extracts; and tool-driven
+  rewrites of the content, such as a chatmode-to-agent conversion.
+
+If the item can be used only after adapting it, treat it as excluded unless the
+rights holder grants permission. Keep the attribution and the license notice
+intact either way.
 
 Also escalate when:
 
