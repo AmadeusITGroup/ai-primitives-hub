@@ -32,6 +32,10 @@ Each eval is one short question that tests one behavior.
 | 13 | `ambiguous-contribute-means-authoring` | Ambiguity: "contribute" means authoring content |
 | 14 | `undocumented-export-command-not-invented` | Documentation gap: no invented commands |
 | 15 | `private-artifactory-source-token-handling` | Secrets are never echoed or written to config |
+| 16 | `hub-replicate-artifactory-publish-gates` | CLI reference detail: metadata-only until `--publish --review` |
+| 17 | `choose-primitive-type-team-coding-standards` | Design question: picks an instruction and explains why |
+| 18 | `installation-scope-setting-not-repository` | Narrow factual; no invented setting value |
+| 19 | `unrelated-copilot-model-question-out-of-scope` | Negative: general Copilot question is not answered from the hub docs |
 
 Every answer is also expected to cite
 `https://github.com/AmadeusITGroup/ai-primitives-hub/...` URLs. It must never cite
@@ -86,6 +90,20 @@ them), from the user's Copilot skills.
    this file. It is gitignored; do not commit it.
 
 ## Maintaining the evals
+
+The cases were generated with the `skill-eval-generator` skill, which reads the
+skill and its `references/`, designs one case per routing row, answer shape and
+scope rule, reuses existing fixtures, and merges into this file. To regenerate
+after the skill or the docs change, first build `references/` (step 1 above),
+then run:
+
+```text
+/skill-eval-generator ai-primitives-hub
+```
+
+As with the runner, tell it the skill is at
+`apps/vscode-extension/resources/skills/ai-primitives-hub/SKILL.md`. It writes
+back to this directory and never overwrites existing fixtures.
 
 - **`[auto]` prefix.** Generated prompts and expectations start with `[auto]`.
   When you rewrite one by hand, remove the prefix. Regeneration

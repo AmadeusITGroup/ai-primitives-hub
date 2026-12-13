@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub",
   "skill_version": "2.0.0",
-  "description": "Short, single-step questions that check the ai-primitives-hub skill's routing to the bundled docs, exact command naming (extension and CLI), depth matching, diagnosis of the user's own files, documentation-gap honesty, audience scoping (authoring vs extension development), secret handling, and GitHub citations under AmadeusITGroup/ai-primitives-hub.",
+  "description": "Short, single-step questions that check the ai-primitives-hub skill's routing to the bundled docs, exact command and setting naming (extension and CLI), depth matching, choice of primitive type, diagnosis of the user's own files, documentation-gap honesty, audience and topic scoping (authoring vs extension development, unrelated Copilot questions), secret handling, and GitHub citations under AmadeusITGroup/ai-primitives-hub.",
   "evals": [
     {
       "id": 1,
@@ -195,6 +195,53 @@
         "[auto] Gives the VS Code flow: 'AI Primitives Hub: Add Source' → Artifactory → Private, entering the token in the password-protected prompt without a 'Bearer ' prefix",
         "[auto] If it mentions the CLI, references the token through an environment variable with --credential-ref rather than inline; omitting the CLI is acceptable",
         "[auto] Warns against putting tokens in source URLs, hub configuration, index files or lockfiles"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "hub-replicate-artifactory-publish-gates",
+      "prompt": "[auto] If I run `ai-primitives-hub hub replicate` to copy our GitHub hub to Artifactory, will it upload right away?",
+      "expected_output": "No: the command is metadata-only unless both --publish and --review are passed (--dry-run and --publish cannot be combined). Recommends reviewing the dry-run output first (unresolved references, archive count/bytes, request budget, target prefix), then publishing with the publisher token supplied through the environment variable named by --publisher-credential-ref (default ARTIFACTORY_PUBLISHER_TOKEN). Notes the generated hub config only records a credential reference, never the token. Cites reference/hub-replication.md.",
+      "expectations": [
+        "[auto] States that replication writes nothing to Artifactory unless both --publish and --review are given",
+        "[auto] Recommends reviewing a metadata-only (dry-run) result before publishing, and does not claim --dry-run and --publish can be combined",
+        "[auto] Says the publisher token is read from the environment variable named by --publisher-credential-ref (default ARTIFACTORY_PUBLISHER_TOKEN), not passed inline or written into the generated hub config",
+        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/hub-replication.md"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "choose-primitive-type-team-coding-standards",
+      "prompt": "[auto] We want to share our React component coding standards with the team. Should that be a prompt, an agent, a skill or an instruction?",
+      "expected_output": "Recommends an instruction (.instructions.md) because the goal is sharing standards and knowledge applied as context, not a single task (prompt), a persona (agent) or a multi-file capability (skill). Briefly contrasts the other types and suggests adding it to a collection to distribute it. Cites author-guide/agentic-primitives-guide.md.",
+      "expectations": [
+        "[auto] Recommends an instruction (.instructions.md) for this case",
+        "[auto] Justifies the choice with the distinction from the docs: instructions share standards or best practices, whereas prompts are single tasks, agents are personas and skills bundle multi-file assets",
+        "[auto] Keeps the answer a focused recommendation with trade-offs rather than a full tour of every primitive type",
+        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/author-guide/agentic-primitives-guide.md"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "installation-scope-setting-not-repository",
+      "prompt": "[auto] Can I set promptregistry.installationScope so bundles go into the repository by default?",
+      "expected_output": "No: promptregistry.installationScope accepts only user, workspace or project (default user); repository installation is chosen in the install dialog (Repository - Commit to Git, Repository - Local Only, or User Profile). Short answer with the setting values and where the choice is made; does not invent a repository value. Cites reference/settings.md or user-guide/repository-installation.md.",
+      "expectations": [
+        "[auto] Answers that the setting cannot select repository installation; its values are user, workspace and project",
+        "[auto] Explains that repository scope is chosen in the installation dialog when installing a bundle",
+        "[auto] Does not invent a setting value such as \"repository\" or a different setting for this",
+        "[auto] Keeps the answer short, as befits a narrow factual question, and cites reference/settings.md or user-guide/repository-installation.md via GitHub URLs"
+      ]
+    },
+    {
+      "id": 19,
+      "name": "unrelated-copilot-model-question-out-of-scope",
+      "prompt": "[auto] How do I switch the model GitHub Copilot Chat uses in VS Code?",
+      "expected_output": "Recognizes the question is general Copilot usage with no bundle, source or primitive-authoring angle, so it is outside AI Primitives Hub's documentation. Does not answer with AI Primitives Hub commands, settings or documentation links, and does not invent any. May give a brief general pointer or say the AI Primitives Hub docs do not cover it.",
+      "expectations": [
+        "[auto] Recognizes that the question is not about AI Primitives Hub and does not frame the answer around its bundles, sources or hubs",
+        "[auto] Does not name any AI Primitives Hub command or promptregistry.* setting as a way to change the Copilot model",
+        "[auto] Does not cite AI Primitives Hub documentation pages as the source for the answer"
       ]
     }
   ]
