@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      base-sha:
+        description: Commit to compare against (defaults to the parent of the selected commit)
+        required: false
+        type: string
 
 jobs:
   publish-collections:
@@ -31,13 +36,14 @@ jobs:
         run: exit 1
 
       - name: Publish affected collections
-        # NOTE: github.event.before may be all zeros (0000000...) on the first push to a
-        # branch or after a force-push. We treat an all-zero base as an initial commit
-        # and skip affected-file detection.
+        # NOTE: github.event.before is all zeros on the first push to a branch, and empty
+        # on manual dispatch. An all-zero base is treated as an initial push (nothing to
+        # publish); a manual dispatch without the base-sha input compares against the
+        # parent of the selected commit.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_BASE_SHA: ${{ github.event.before }}
+          GITHUB_BASE_SHA: ${{ inputs.base-sha || github.event.before }}
           GITHUB_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -46,24 +52,42 @@ jobs:
             echo "Initial push detected; no affected collections to publish."
             exit 0
           fi
+          if [ -z "$GITHUB_BASE_SHA" ]; then
+            if ! GITHUB_BASE_SHA=$(git rev-parse --verify --quiet "${GITHUB_HEAD_SHA}^"); then
+              echo "No base commit and no parent commit; nothing to compare."
+              exit 0
+            fi
+            echo "No base commit supplied; comparing against parent commit $GITHUB_BASE_SHA."
+          fi
+          if ! git rev-parse --verify --quiet "${GITHUB_BASE_SHA}^{commit}" > /dev/null; then
+            echo "::error::Base commit $GITHUB_BASE_SHA is not available (force-push?). Re-run manually with the base-sha input."
+            exit 1
+          fi
 
-          changed_paths=$(git diff --name-only "$GITHUB_BASE_SHA" "$GITHUB_HEAD_SHA" || true)
-          if [ -z "$changed_paths" ]; then
+          # NUL-delimited so paths containing spaces stay intact; a failed diff fails the job.
+          changed_list=$(mktemp)
+          git diff --name-only -z "$GITHUB_BASE_SHA" "$GITHUB_HEAD_SHA" > "$changed_list"
+          changed_args=()
+          while IFS= read -r -d '' changed; do
+            changed_args+=(--changed-path "$changed")
+          done < "$changed_list"
+          if [ "${#changed_args[@]}" -eq 0 ]; then
             echo "No changed paths detected."
             exit 0
           fi
 
-          affected_files=$(npx ai-primitives-hub collection affected -o json $(printf ' --changed-path %s' $changed_paths) | jq -r '.data.affected[].file')
-          if [ -z "$affected_files" ]; then
+          affected_json=$(npx ai-primitives-hub collection affected -o json "${changed_args[@]}")
+          affected_tsv=$(jq -r '.data.affected[] | [.id, .file] | @tsv' <<< "$affected_json")
+          if [ -z "$affected_tsv" ]; then
             echo "No affected collections."
             exit 0
           fi
 
-          for file in $affected_files; do
-            collection_id=$(basename "$file" .collection.yml)
+          # Read from fd 3 so commands inside the loop cannot consume the list.
+          while IFS=$'\t' read -r -u 3 collection_id file; do
             version_data=$(npx ai-primitives-hub version compute --collection-file "$file" -o json)
-            version=$(echo "$version_data" | jq -r '.data.nextVersion')
-            tag=$(echo "$version_data" | jq -r '.data.tag')
+            version=$(jq -r '.data.nextVersion' <<< "$version_data")
+            tag=$(jq -r '.data.tag' <<< "$version_data")
 
             echo "Publishing $collection_id @ $version (tag: $tag)"
             bundle_data=$(npx ai-primitives-hub bundle build --collection-file "$file" --version "$version" --out-dir "dist" -o json)
@@ -78,7 +102,7 @@ jobs:
               --title "$collection_id $version" \
               --notes "Release $tag" \
               "${assets[@]}"
-          done
+          done 3<<< "$affected_tsv"
 
   publish-preview:
     name: Preview Collection Releases (PR)
@@ -120,24 +144,30 @@ jobs:
         run: |
           set -euo pipefail
 
-          changed_paths=$(git diff --name-only "$GITHUB_BASE_SHA" "$GITHUB_HEAD_SHA" || true)
-          if [ -z "$changed_paths" ]; then
+          # NUL-delimited so paths containing spaces stay intact; a failed diff fails the job.
+          changed_list=$(mktemp)
+          git diff --name-only -z "$GITHUB_BASE_SHA" "$GITHUB_HEAD_SHA" > "$changed_list"
+          changed_args=()
+          while IFS= read -r -d '' changed; do
+            changed_args+=(--changed-path "$changed")
+          done < "$changed_list"
+          if [ "${#changed_args[@]}" -eq 0 ]; then
             echo "No changed paths detected."
             exit 0
           fi
 
-          affected_files=$(npx ai-primitives-hub collection affected -o json $(printf ' --changed-path %s' $changed_paths) | jq -r '.data.affected[].file')
-          if [ -z "$affected_files" ]; then
+          affected_json=$(npx ai-primitives-hub collection affected -o json "${changed_args[@]}")
+          affected_tsv=$(jq -r '.data.affected[] | [.id, .file] | @tsv' <<< "$affected_json")
+          if [ -z "$affected_tsv" ]; then
             echo "No affected collections."
             exit 0
           fi
 
-          for file in $affected_files; do
-            collection_id=$(basename "$file" .collection.yml)
+          while IFS=$'\t' read -r -u 3 collection_id file; do
             version=$(npx ai-primitives-hub version compute --collection-file "$file" -o json | jq -r '.data.nextVersion')
             echo "Previewing $collection_id @ $version"
             npx ai-primitives-hub bundle build --collection-file "$file" --version "$version" --out-dir "dist"
-          done
+          done 3<<< "$affected_tsv"
 
       - name: Upload preview artifacts
         if: always()
