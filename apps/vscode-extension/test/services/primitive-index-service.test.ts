@@ -163,7 +163,9 @@ suite('PrimitiveIndexService', () => {
         getOverlayIndexPath: () => overlayPath
       },
       providerFactory: () => new CompositeBundleProvider([
-        { sourceId: 'local', provider: { listBundles: () => { throw new Error('published sources must not be harvested'); } } as any },
+        { sourceId: 'local', provider: { listBundles: () => {
+          throw new Error('published sources must not be harvested');
+        } } as any },
         { sourceId: 'extra', provider: new LocalFolderBundleProvider({ root: extraRoot, sourceId: 'extra' }) }
       ])
     });
