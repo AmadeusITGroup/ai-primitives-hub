@@ -1,0 +1,9 @@
+id: third-party
+name: Third-party skills
+description: Upstream skills for document and chart work.
+version: 1.0.0
+items:
+  - kind: skill
+    path: vendor/agent-skills/skills/pdf-tools/SKILL.md
+  - kind: skill
+    path: vendor/agent-skills/skills/chart-maker/SKILL.md

@@ -1,0 +1,11 @@
+id: team-tools
+name: Team tools
+description: Review and planning helpers for the team.
+version: 1.2.0
+items:
+  - kind: prompt
+    path: prompts/plan-sprint.prompt.md
+  - kind: chatmode
+    path: chatmodes/reviewer.chatmode.md
+  - kind: skill
+    path: vendor/upstream-skills/skills/release-notes/SKILL.md

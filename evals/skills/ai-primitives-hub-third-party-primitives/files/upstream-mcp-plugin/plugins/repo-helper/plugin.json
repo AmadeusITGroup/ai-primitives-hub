@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "repo-helper",
+  "version": "0.4.0",
+  "description": "Repository insights for coding agents",
+  "author": { "name": "Example Repo Tools" }
+}

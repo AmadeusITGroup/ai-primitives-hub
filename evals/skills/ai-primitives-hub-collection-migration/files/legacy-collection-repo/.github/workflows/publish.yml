@@ -1,0 +1,26 @@
+name: Publish collections
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: [self-hosted, linux, team-runner]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - run: npm ci
+      - run: npx validate-collections
+      - name: Publish affected collections
+        run: npx publish-collections
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_APP_TOKEN }}

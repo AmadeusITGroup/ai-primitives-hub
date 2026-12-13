@@ -53,6 +53,18 @@ Installed files location:
 2. Choose type: `github`, `local`, `awesome-copilot`, `local-awesome-copilot`, `apm`, or `local-apm`
 3. Enter URL/path
 
+## Ask Copilot About AI Primitives Hub
+
+The extension contributes three agent skills to Copilot Chat. Copilot loads them when your question matches; you can also name them:
+
+| Skill | Use it to |
+|---|---|
+| `ai-primitives-hub` | Ask how to use the extension and the CLI, or how to author collections, skills and hubs |
+| `ai-primitives-hub-collection-migration` | Move a collection repository off `@prompt-registry/collection-scripts` or an outdated CLI onto the current scaffold |
+| `ai-primitives-hub-third-party-primitives` | Add or update upstream content you do not own, such as a Git submodule, with a license review and security assessment |
+
+The third-party skill prepares evidence for your legal and security reviewers; it does not approve content.
+
 ## See Also
 
 - [Marketplace](./marketplace.md) — Browse and install bundles

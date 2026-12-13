@@ -47,6 +47,12 @@
     "chatSkills": [
       {
         "path": "./resources/skills/ai-primitives-hub/SKILL.md"
+      },
+      {
+        "path": "./resources/skills/ai-primitives-hub-collection-migration/SKILL.md"
+      },
+      {
+        "path": "./resources/skills/ai-primitives-hub-third-party-primitives/SKILL.md"
       }
     ],
     "commands": [
