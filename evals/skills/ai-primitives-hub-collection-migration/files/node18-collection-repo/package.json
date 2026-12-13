@@ -1,0 +1,15 @@
+{
+  "name": "team-prompts",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "validate": "validate-collections",
+    "build": "build-collection-bundle"
+  },
+  "devDependencies": {
+    "@prompt-registry/collection-scripts": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

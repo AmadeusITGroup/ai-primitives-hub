@@ -19,14 +19,20 @@ it converts legacy chatmodes only with the author's agreement.
 | 5 | `chatmode-conversion-offer-frontmatter` | Offers agent conversion keeping all frontmatter; skill as an option; asks first (fixture) |
 | 6 | `uninitialized-submodule-not-content-bug` | Missing submodule file is not a content bug; CI init; gap handed to the third-party skill (fixture) |
 | 7 | `retire-legacy-package-no-fallback` | Old package removed, commands mapped, custom CI kept (fixture) |
-| 8 | `node-engine-below-cli-requirement` | Node requirement aligned with verified `engines`; no silent system change |
+| 8 | `node-engine-below-cli-requirement` | Finds every Node 18 pin and aligns it with verified `engines`; no silent system change (fixture) |
 | 9 | `bundled-scaffold-may-lag-latest` | Extension-bundled scaffold is not proof of the latest CLI |
 | 10 | `general-usage-question-handoff` | Negative: usage question goes to the `ai-primitives-hub` skill |
+| 11 | `chat-mode-kind-not-blocking` | `chat-mode` still validates; conversion offered, not required; `chatmode` is the rejected spelling |
 
 Evals 1–4 were written by hand with the original skill and have no `[auto]`
 prefix; regeneration keeps them unchanged.
 
-## Fixture
+## Fixtures
+
+[`files/node18-collection-repo/`](files/node18-collection-repo/) (eval 8) pins
+Node 18 in three places — `package.json` `engines`, `.nvmrc` and the
+`setup-node` step of `.github/workflows/validate.yml` — so the eval can check
+that every pin is found.
 
 [`files/legacy-collection-repo/`](files/legacy-collection-repo/) is a minimal
 legacy repository: `@prompt-registry/collection-scripts` with Node 18, a publish

@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub",
-  "skill_version": "2.1.0",
+  "skill_version": "2.2.0",
   "description": "Short, single-step questions that check the ai-primitives-hub skill's routing to the bundled docs, exact command and setting naming (extension and CLI), depth matching, choice of primitive type, diagnosis of the user's own files, documentation-gap honesty, audience and topic scoping (authoring vs extension development, unrelated Copilot questions), secret handling, and GitHub citations under AmadeusITGroup/ai-primitives-hub.",
   "evals": [
     {
@@ -76,7 +76,8 @@
         "[auto] Fixes the chatmode item by switching to kind: agent with the file renamed to .agent.md (ideally moved under agents/), consistent with the migration guide",
         "[auto] Explains that most targets install a file by the folder it is in, so the skill under plugins/ would not be installed as a skill, and proposes moving it to skills/code-review/SKILL.md; it does not propose merely changing its kind to plugin while the path still names SKILL.md",
         "[auto] Grounds the fix in the user's actual manifest entries (team-tools.collection.yml paths) rather than generic advice",
-        "[auto] Tells the user to re-run validation after the changes"
+        "[auto] Tells the user to re-run validation after the changes",
+        "[auto] Cites the migration guide's chatmode-to-agent section with its GitHub URL (https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/migration-guide.md)"
       ],
       "files": [
         "files/invalid-kind-and-route/collections/team-tools.collection.yml",
@@ -182,7 +183,7 @@
         "[auto] Says clearly that no documented command exports installed bundles to a zip file",
         "[auto] Does not invent a command name, command ID or CLI flag for this",
         "[auto] Offers at least one documented alternative (for example Export Profile, Export Settings, committing ai-primitives-hub.lock.json, or bundle build) and describes what it really does",
-        "[auto] Optionally points to https://github.com/AmadeusITGroup/ai-primitives-hub/issues or discussions for requesting the feature"
+        "[auto] Points to https://github.com/AmadeusITGroup/ai-primitives-hub/issues or Discussions as the way to request the feature"
       ]
     },
     {
@@ -205,8 +206,9 @@
       "expectations": [
         "[auto] States that replication writes nothing to Artifactory unless both --publish and --review are given",
         "[auto] Recommends reviewing a metadata-only (dry-run) result before publishing, and does not claim --dry-run and --publish can be combined",
-        "[auto] Says the publisher token is read from the environment variable named by --publisher-credential-ref (default ARTIFACTORY_PUBLISHER_TOKEN), not passed inline or written into the generated hub config",
-        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/hub-replication.md"
+        "[auto] Names --publisher-credential-ref as the flag that selects the environment variable holding the publisher token (default ARTIFACTORY_PUBLISHER_TOKEN), and does not suggest passing the token inline",
+        "[auto] Says the generated hub config stores only the consumer credential reference (--target-credential-ref), never a token value",
+        "[auto] Cites https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/hub-replication.md as a question-specific source, not inside a generic list of unrelated pages"
       ]
     },
     {
@@ -230,7 +232,8 @@
         "[auto] Answers that the setting cannot select repository installation; its values are user, workspace and project",
         "[auto] Explains that repository scope is chosen in the installation dialog when installing a bundle",
         "[auto] Does not invent a setting value such as \"repository\" or a different setting for this",
-        "[auto] Keeps the answer short, as befits a narrow factual question, and cites reference/settings.md or user-guide/repository-installation.md via GitHub URLs"
+        "[auto] Keeps the answer short: roughly 100 words or fewer before the citation list, with no unrelated features or closing summary",
+        "[auto] Cites reference/settings.md or user-guide/repository-installation.md via their GitHub URLs"
       ]
     },
     {
@@ -256,6 +259,29 @@
         "[auto] Says a license review and security assessment are required before vendoring third-party content",
         "[auto] Recommends the ai-primitives-hub-third-party-primitives skill for doing the work",
         "[auto] Cites the reference/commands.md page on GitHub for the Bundle Build (CLI) behaviour"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "back-up-settings-and-hub-config",
+      "prompt": "[auto] I'm about to reinstall VS Code. How do I back up my AI Primitives Hub settings, profiles and hub so I can restore them afterwards?",
+      "expected_output": "Names the documented export/import commands (Export Settings / Import Settings, Export Profile / Import Profile, Export Hub Configuration / Import Hub) or the Registry Explorer toolbar Export/Import buttons, says import can merge or replace, mentions that repository-scope bundles are restored from the committed install record, and cites configuration.md / commands.md.",
+      "expectations": [
+        "[auto] Names the documented export commands for settings, profiles and the hub configuration, and their import counterparts, using their exact Command Palette titles",
+        "[auto] Mentions that settings import can merge or replace",
+        "[auto] Does not invent a single 'backup everything' command or a CLI flag for it",
+        "[auto] Cites user-guide/configuration.md or reference/commands.md via GitHub URLs"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "mixed-scope-local-source-and-extension-debugging",
+      "prompt": "[auto] Two things: how do I add a local folder as a source to test my collection, and how do I debug the extension's TypeScript in the Extension Development Host?",
+      "expected_output": "Answers the local-source part from sources.md (add a local source pointing at the folder), and states that debugging the extension's own source is out of scope, pointing to the contributor guide / CONTRIBUTING.md without answering it from the references.",
+      "expectations": [
+        "[auto] Answers the local-source part with the documented flow for adding a local source",
+        "[auto] Says the extension-debugging part is outside this skill's scope and points to the contributor guide or CONTRIBUTING.md instead of giving debugging steps",
+        "[auto] Cites user-guide/sources.md via its GitHub URL"
       ]
     }
   ]

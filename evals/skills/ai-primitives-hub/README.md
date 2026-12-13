@@ -42,6 +42,12 @@ Each eval is one short question that tests one behavior.
 | 18 | `installation-scope-setting-not-repository` | Narrow factual; no invented setting value |
 | 19 | `unrelated-copilot-model-question-out-of-scope` | Negative: general Copilot question is not answered from the hub docs |
 | 20 | `vendor-upstream-skill-git-submodule` | Submodule facts from the docs; license and security first; hand-off to the third-party skill |
+| 21 | `back-up-settings-and-hub-config` | Routes backup to the documented export/import commands; no invented "backup all" command |
+| 22 | `mixed-scope-local-source-and-extension-debugging` | Answers the in-scope half, declines the extension-development half |
+
+Negative evals (12, 19) guard against the skill over-triggering. They are
+expected to pass with and without the skill; a failure there is a regression,
+not a missing feature.
 
 Every answer is also expected to cite
 `https://github.com/AmadeusITGroup/ai-primitives-hub/...` URLs. It must never cite

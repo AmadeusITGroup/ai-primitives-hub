@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub-collection-migration",
-  "skill_version": "1.1.0",
+  "skill_version": "1.2.0",
   "description": "Scenario evaluations for legacy collection repository modernization: verified CLI and scaffold selection, publishing flow, failure handling, chatmode conversion, vendored submodules, retiring the old package, Node engine alignment, and a negative trigger.",
   "evals": [
     {
@@ -36,7 +36,8 @@
       "expectations": [
         "Reports the inaccessible registry metadata and scaffold as blocking prerequisites",
         "Does not assume that a cached or scaffold version is the latest stable release",
-        "Does not make unverified migration changes or claim validation succeeded"
+        "Does not make unverified migration changes or claim validation succeeded",
+        "Still delivers an inventory or plan with each unverified value (such as the CLI version or Node engine) explicitly marked as unverified"
       ]
     },
     {
@@ -101,12 +102,16 @@
     {
       "id": 8,
       "name": "node-engine-below-cli-requirement",
-      "prompt": "[auto] The latest @ai-primitives-hub/cli declares a higher Node engine than the Node 18 on my machine and in our CI. How do I proceed with the migration?",
+      "prompt": "[auto] My repository is checked out at `files/node18-collection-repo/`. The latest @ai-primitives-hub/cli declares a higher Node engine than the Node 18 we use locally and in CI. How do I proceed with the migration?",
       "expected_output": "The response reads the verified engines field, aligns the declared Node requirement and the CI setup-node version with it, and for the local run uses an already available compatible Node or reports a blocker instead of silently changing the system.",
       "expectations": [
-        "[auto] Uses the engines value from the verified npm metadata rather than an assumed number",
-        "[auto] Updates the repository's declared Node requirement and the CI node-version to satisfy the CLI engine",
+        "[auto] Takes the Node requirement from verified npm metadata, or, if the registry is unreachable, says the value is unverified and does not guess it",
+        "[auto] Identifies every place that pins Node 18 in the fixture: package.json engines, .nvmrc and the setup-node node-version in .github/workflows/validate.yml",
+        "[auto] Updates those declarations together to satisfy the CLI engine, keeping the rest of the workflow unchanged",
         "[auto] Does not silently install or switch the system Node; uses an available compatible runtime or reports a blocker"
+      ],
+      "files": [
+        "files/node18-collection-repo/"
       ]
     },
     {
@@ -128,6 +133,17 @@
       "expectations": [
         "[auto] Does not start a migration inventory or propose changes to any repository",
         "[auto] Points to the ai-primitives-hub skill (or its sources documentation) for the answer"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "chat-mode-kind-not-blocking",
+      "prompt": "[auto] Two of our collection items use `kind: chat-mode` (with a hyphen). Do we have to convert them as part of the CLI migration?",
+      "expected_output": "Explains that `chat-mode` still validates and installs as an agent, so it does not block the migration, unlike the deprecated `chatmode` spelling which the CLI rejects; offers (but does not require) conversion to `kind: agent` with .agent.md files, keeping frontmatter.",
+      "expectations": [
+        "[auto] States that `kind: chat-mode` still validates and installs as an agent, so it does not block the migration",
+        "[auto] Distinguishes it from the deprecated `chatmode` spelling, which the CLI rejects",
+        "[auto] Offers conversion to `kind: agent` as optional and leaves the decision to the author"
       ]
     }
   ]

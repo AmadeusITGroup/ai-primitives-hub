@@ -1,0 +1,7 @@
+id: team-prompts
+name: Team Prompts
+description: Prompts shared by the team
+version: 1.0.0
+items:
+  - path: prompts/plan-sprint.prompt.md
+    kind: prompt
