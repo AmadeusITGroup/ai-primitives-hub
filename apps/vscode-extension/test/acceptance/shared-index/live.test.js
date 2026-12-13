@@ -1,16 +1,17 @@
-/* global require, process, suite, test -- real VS Code and real GitHub release acceptance */
+/* global Buffer, require, process, suite, test -- real VS Code and real GitHub release acceptance */
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { fromRecordFile } = require('@ai-primitives-hub/app');
+const { SqliteSearchIndex } = require('@ai-primitives-hub/infra');
 const AdmZip = require('adm-zip');
 const yaml = require('js-yaml');
-const { fromRecordFile } = require('@ai-primitives-hub/app');
 const { chromium } = require('playwright');
 const vscode = require('vscode');
+const pkg = require('../../../package.json');
 const { runCli } = require('./cli');
 const { readAsset, sha256 } = require('./live-release');
 const { observe, observeMs, marketplaceFrame, assertAbsent } = require('./ui');
-const pkg = require('../../../package.json');
 
 async function records(file) {
   try {
@@ -82,8 +83,12 @@ async function search(frame, query, profile) {
     }
   });
   const box = frame.locator('#searchBox');
-  await box.fill('');
-  await box.pressSequentially(query, { delay: observeMs ? 50 : 0 });
+  if (observeMs > 0) {
+    await box.fill('');
+    await box.pressSequentially(query, { delay: 50 });
+  } else {
+    await box.fill(query);
+  }
   await frame.waitForFunction((value) => window.__liveIndexResults.some((result) =>
     result.query === value), query, { timeout: 120000 });
   const result = await frame.evaluate((value) =>
@@ -154,14 +159,27 @@ suite('Latest released Hub end-user acceptance', () => {
     const live = JSON.parse(process.env.APH_SHARED_INDEX_LIVE);
     const indexFile = process.env.APH_SHARED_INDEX_INDEX_FILE;
     const indexBytes = await fs.readFile(indexFile);
-    assert.equal(sha256(indexBytes), live.manifest.file.sha256);
-    const index = JSON.parse(indexBytes);
+    const isSqlite = indexBytes.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'));
+    const descriptor = isSqlite ? live.manifest.searchDb : live.manifest.file;
+    assert.ok(descriptor, 'The installed index format must be declared in the manifest');
+    assert.equal(sha256(indexBytes), descriptor.sha256);
+    let indexedPrimitives;
+    if (isSqlite) {
+      const index = SqliteSearchIndex.open(indexFile);
+      try {
+        assert.equal(index.stats().primitives, live.manifest.totals.primitives);
+        indexedPrimitives = index.search({ q: '', kinds: ['prompt'], limit: 100 }).hits.map((hit) => hit.primitive);
+      } finally {
+        index.close();
+      }
+    } else {
+      indexedPrimitives = JSON.parse(indexBytes).primitives;
+    }
     const catalog = JSON.parse(await fs.readFile(live.catalogFile, 'utf8'));
-    assert.equal(index.primitives.length, live.manifest.totals.primitives);
-    assert.ok(index.primitives.every((primitive) => catalog.bundles.some((bundle) =>
+    assert.ok(indexedPrimitives.every((primitive) => catalog.bundles.some((bundle) =>
       bundle.sourceId === primitive.bundle.sourceId && bundle.bundleId === primitive.bundle.bundleId
       && bundle.bundleVersion === primitive.bundle.bundleVersion)), 'Index and versioned catalog must agree');
-    const candidates = index.primitives.filter((primitive) => primitive.kind === 'prompt'
+    const candidates = indexedPrimitives.filter((primitive) => primitive.kind === 'prompt'
       && primitive.bundle.provenance?.kind === 'github-release' && primitive.title?.length >= 8);
     let candidate;
     const tried = new Set();
@@ -183,7 +201,7 @@ suite('Latest released Hub end-user acceptance', () => {
     const extension = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`);
     assert.ok(extension);
     await extension.activate();
-    await observe(`Importing ${live.tag}: ${index.primitives.length} primitives from the latest GitHub release.`);
+    await observe(`Importing ${live.tag}: ${live.manifest.totals.primitives} primitives from the latest GitHub release.`);
     await importReleasedHub(live);
     await vscode.commands.executeCommand('promptregistry.marketplace.focus');
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${process.env.APH_SHARED_INDEX_CDP_PORT}`);
@@ -202,7 +220,7 @@ suite('Latest released Hub end-user acceptance', () => {
       const card = frame.locator(`.bundle-card[data-bundle-id=${JSON.stringify(bundleId)}]`);
       assert.equal(await card.count(), 1, 'Expected one Marketplace card for the released collection');
       assert.equal(await card.locator('[data-action="installBundle"]').getAttribute('data-source-id'), sourceId);
-      const primitive = index.primitives.find((item) =>
+      const primitive = indexedPrimitives.find((item) =>
         item.bundle.sourceId === candidate.bundle.sourceId && item.bundle.bundleId === candidate.bundle.bundleId
         && item.bundle.bundleVersion === match[1] && item.path === candidate.path);
       assert.ok(primitive, 'Marketplace install version must exist in the published index');
@@ -215,7 +233,7 @@ suite('Latest released Hub end-user acceptance', () => {
       assert.equal(runCli(['index', 'pull', '--from', live.from]).status, 'up-to-date');
       await observe('Refreshing the same release reuses the publication; Marketplace search remains embedded.');
       await search(frame, query, live.manifest.searchProfileId);
-      assert.equal(sha256(await fs.readFile(indexFile)), live.manifest.file.sha256, 'Published index bytes must remain unchanged');
+      assert.equal(sha256(await fs.readFile(indexFile)), descriptor.sha256, 'Published index bytes must remain unchanged');
       await fs.writeFile(path.join(process.env.APH_SHARED_INDEX_ROOT, 'live-acceptance-result.json'), JSON.stringify({
         release: live.releaseUrl, tag: live.tag, generation: live.manifest.generation,
         indexDigest: live.manifest.indexDigest, query,
