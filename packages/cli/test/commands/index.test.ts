@@ -31,6 +31,7 @@ import {
   ActiveHubStore,
   AppStoragePrimitiveIndexStore,
   buildZip,
+  clearIndexCache,
   HubStore,
   NodeFileSystem,
   NodeHttpClient,
@@ -184,6 +185,8 @@ describe('index commands', () => {
   };
 
   afterEach(async () => {
+    // Commands run in-process, so cached SQLite handles would block removal on Windows.
+    clearIndexCache();
     await rm(workspace, { recursive: true, force: true });
   });
 
