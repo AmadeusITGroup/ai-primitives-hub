@@ -25,7 +25,7 @@ Assessed on <date> by <who>, for <intended use, e.g. internal team use in a corp
 
 ## Security
 
-- Scanner: `ai-primitives-hub security scan <paths> --include-doc-files` — <counts by severity>; triage: <summary>.
+- Scanner: `ai-primitives-hub security scan <paths> --include-doc-files` — <counts by severity>; triage: <summary>. If it failed: <command, error, CLI and Node versions>; status "pending scanner run".
 - Manual review: <files reviewed>; network destinations: <hosts>; data sent: <what>; telemetry: <default, opt-out>.
 - Mitigations: <each mitigation and where it is documented>.
 

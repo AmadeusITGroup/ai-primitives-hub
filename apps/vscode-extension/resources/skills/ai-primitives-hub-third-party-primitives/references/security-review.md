@@ -46,6 +46,13 @@ scripts or binaries, or replace human review. Its findings are leads:
 - do not suppress findings in the collection repository to make a scan pass;
 - a clean scan does not show that the content is safe.
 
+If the scanner fails to run, record the exact command, the error and the CLI
+and Node versions. Do not install unrelated packages or edit the CLI to make it
+run. Review every file of the footprint by hand (section 3), mark the item
+"pending scanner run" in the assessment, and list the failed scan as a blocking
+item. Fix the environment (for example `npm ci` with the declared CLI version
+on a supported Node) and rerun before the item can become a candidate.
+
 ## 3. Review by hand
 
 Read each marked file and the primitive's instructions. Search the selected paths

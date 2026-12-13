@@ -56,8 +56,12 @@ Record, for each selected path:
 | Notices | `NOTICE`, `CREDITS`, third-party notice files, copyright headers |
 | Embedded third-party content | Vendored code, fonts, images, audio, video, datasets, model files |
 
-The most specific evidence applies to a path. If two sources disagree (for example
-the repository is MIT but a `SKILL.md` says `license: Proprietary`), escalate.
+The most specific evidence applies to a path, but never ignore the rest: a
+subdirectory license does not cancel the root one unless upstream says so (for
+example in its README or a `LICENSE` that lists per-directory terms). Record
+every license that may apply and route the path by the most restrictive. If two
+sources disagree (for example the repository is MIT but a `SKILL.md` says
+`license: Proprietary`), or it is unclear which one governs, escalate.
 
 ## 2. Route the license
 

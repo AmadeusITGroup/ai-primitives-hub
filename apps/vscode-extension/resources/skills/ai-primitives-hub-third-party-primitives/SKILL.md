@@ -4,7 +4,7 @@ description: Add, update or review third-party primitives (prompts, instructions
 license: SEE LICENSE IN LICENSE.txt
 metadata:
   author: AI Primitives Hub Maintainers
-  version: 1.0.1
+  version: 1.1.0
 compatibility: Ships with the AI Primitives Hub VS Code extension. Needs Git; builds and scans need the ai-primitives-hub CLI. Reads the product docs bundled with the sibling ai-primitives-hub skill.
 ---
 
@@ -34,7 +34,12 @@ because you cannot vouch for what it does or for the rights to use it.
   hooks or MCP servers while assessing them.
 - **Stop at the first failed or unknown gate.** Report what blocks progress and
   who has to resolve it; do not skip ahead to integration.
-- **Ask, don't assume,** for anything only the collection author knows.
+- **Ask, don't assume,** for anything only the collection author knows:
+  the intended use and audience, whether content will be modified, an
+  upstream commit or source that you cannot determine, and any permission
+  from the rights holder. Proceed without asking on what you can verify
+  yourself (license files, tags, scanner output) and on the documented
+  defaults below; state each default you applied in the report.
 
 ## Workflow
 
@@ -60,6 +65,13 @@ Confirm with the collection author, asking only for what is missing:
 Check the existing repository too: `.gitmodules`, `vendor/`, init scripts, and
 collection READMEs that already record third-party assessments.
 
+**Provenance must be verifiable.** If the content arrives without Git metadata
+(copied files, an archive, a snippet pasted from a web page), find the upstream
+repository and the commit it came from, and confirm that the files match it
+(for example with `git diff --no-index`). If you cannot establish the origin
+and an exact commit, stop: the license gate cannot pass on unknown provenance.
+Ask the author for the source; never invent a URL or SHA.
+
 ### 1. License gate (mandatory)
 
 Read [references/license-review.md](references/license-review.md) and follow it.
@@ -67,7 +79,9 @@ In short:
 
 - Find the license that applies to **each selected path at the pinned commit**:
   the upstream root files, any license file nearer the content, and the `license`
-  field of a `SKILL.md`. If they conflict, escalate.
+  field of a `SKILL.md`. A subdirectory can carry a different license from the
+  root; record both and route the path by the more restrictive one. If they
+  conflict or it is unclear which governs, escalate.
 - **Treat the bundle as a proprietary package with open-source components.** The
   collection carries the company's license; each vendored item is a component
   inside it. Its license must allow that combination, with conditions you can
@@ -97,7 +111,15 @@ In short:
 - Review the **whole bundled footprint** of each selected item. A `skill` item
   ships its entire skill directory, including scripts, assets and binaries.
 - Run the static scanner on the selected paths, then triage every HIGH and
-  CRITICAL finding. Scanner findings are leads, not verdicts.
+  CRITICAL finding. Scanner findings are leads, not verdicts. It reads
+  Markdown and supported configuration statically; it does not cover scripts,
+  binaries, or what hooks and MCP servers do at run time.
+- **If the scanner cannot run** (CLI missing, crash, unsupported Node version),
+  do not treat the gap as a clean result and do not install or patch tooling
+  beyond the repository's declared dependencies. Record the exact command and
+  error, do the manual review over every file in the footprint, and mark the
+  item "pending scanner run". It cannot become a candidate until the scan has
+  run and been triaged.
 - Review by hand what the scanner does not cover: executable files and scripts,
   installers, hooks, MCP and plugin configurations, network destinations,
   telemetry, runtime downloads and self-updating launchers that bypass the pin,
