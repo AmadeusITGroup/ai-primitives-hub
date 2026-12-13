@@ -108,6 +108,10 @@ describe('SQLite search index', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  // Windows cannot replace a file that an earlier case still has open.
+  let saved = 0;
+  const fileFor = (name: string): string => path.join(dir, `${name}-${String(saved++)}.sqlite`);
+
   const open = (file: string): SqliteSearchIndex => {
     const index = openSqliteIndex(file);
     opened.push(index);
@@ -119,7 +123,7 @@ describe('SQLite search index', () => {
   }> => {
     const full = await PrimitiveIndex.buildFromPrimitives(all, { hubId: 'hub', sourceRevisions: { 'source-0': 'r0' }, ...opts });
     const reference = PrimitiveIndex.fromJSON(full.toJSON());
-    const file = path.join(dir, `${String(opts?.embeddingStrategy ?? 'bm25')}.sqlite`);
+    const file = fileFor(String(opts?.embeddingStrategy ?? 'bm25'));
     saveIndexSqlite(full, file);
     return { full, reference, file };
   };
@@ -180,7 +184,7 @@ describe('SQLite search index', () => {
     const opts = { embeddings: embedder, embeddingStrategy: 'dual' as const, vectorEncoding: 'i8' as const };
     const { file } = await build(opts);
     const shard = async (name: string, keep: (p: Primitive) => boolean): Promise<SqliteSearchIndex> => {
-      const shardFile = path.join(dir, `${name}.sqlite`);
+      const shardFile = fileFor(name);
       saveIndexSqlite(await PrimitiveIndex.buildFromPrimitives(all.filter((p) => keep(p)), opts), shardFile);
       return open(shardFile);
     };

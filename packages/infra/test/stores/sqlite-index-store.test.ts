@@ -50,6 +50,8 @@ describe('sqlite index store', () => {
   });
 
   afterEach(() => {
+    // Cached SQLite handles would block removing the directory on Windows.
+    clearIndexCache();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
