@@ -1,0 +1,17 @@
+{
+  "name": "team-ai-collections",
+  "version": "1.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "validate": "validate-collections",
+    "build": "build-collection-bundle --collection-file collections/team-tools.collection.yml",
+    "publish-collections": "publish-collections"
+  },
+  "devDependencies": {
+    "@prompt-registry/collection-scripts": "^1.0.6"
+  }
+}

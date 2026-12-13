@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "repo-helper": {
+      "command": "npx",
+      "args": ["-y", "repo-helper-mcp@latest"],
+      "env": { "REPO_HELPER_GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  }
+}

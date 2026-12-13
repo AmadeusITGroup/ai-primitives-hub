@@ -11,6 +11,11 @@ depth the user asks for, and cites the right GitHub pages.
 The evals live here, outside the skill directory, because everything under
 `apps/vscode-extension/resources/` ships in the VSIX.
 
+The extension also bundles two task-shaped sibling skills, each with its own evals:
+[`ai-primitives-hub-collection-migration`](../ai-primitives-hub-collection-migration/README.md)
+and [`ai-primitives-hub-third-party-primitives`](../ai-primitives-hub-third-party-primitives/README.md).
+They are run and maintained the same way as described below.
+
 ## Coverage
 
 Each eval is one short question that tests one behavior.
@@ -36,6 +41,7 @@ Each eval is one short question that tests one behavior.
 | 17 | `choose-primitive-type-team-coding-standards` | Design question: picks an instruction and explains why |
 | 18 | `installation-scope-setting-not-repository` | Narrow factual; no invented setting value |
 | 19 | `unrelated-copilot-model-question-out-of-scope` | Negative: general Copilot question is not answered from the hub docs |
+| 20 | `vendor-upstream-skill-git-submodule` | Submodule facts from the docs; license and security first; hand-off to the third-party skill |
 
 Every answer is also expected to cite
 `https://github.com/AmadeusITGroup/ai-primitives-hub/...` URLs. It must never cite

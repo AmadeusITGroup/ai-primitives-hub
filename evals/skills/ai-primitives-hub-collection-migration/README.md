@@ -1,0 +1,63 @@
+# `ai-primitives-hub-collection-migration` skill evals
+
+Evaluation cases for the agent skill bundled with the VS Code extension at
+[`apps/vscode-extension/resources/skills/ai-primitives-hub-collection-migration/SKILL.md`](../../../apps/vscode-extension/resources/skills/ai-primitives-hub-collection-migration/SKILL.md).
+
+The skill moves a collection repository off `@prompt-registry/collection-scripts`
+or an outdated CLI onto the current scaffold and the latest stable
+`@ai-primitives-hub/cli`. It keeps custom automation and vendored submodules, and
+it converts legacy chatmodes only with the author's agreement.
+
+## Coverage
+
+| # | Eval | Behavior tested |
+|---|------|-----------------|
+| 1 | `outdated-scaffold-and-custom-workflow` | Verified npm `latest` over a lagging scaffold; custom runner, token and workflow kept; plan only |
+| 2 | `unsupported-publish-command` | No invented `bundle publish`; scaffold release flow; IDs and paths with spaces |
+| 3 | `offline-latest-version` | Missing registry and scaffold evidence blocks the migration |
+| 4 | `release-validation-and-failures` | Release paths, warnings and failures; mocked release only |
+| 5 | `chatmode-conversion-offer-frontmatter` | Offers agent conversion keeping all frontmatter; skill as an option; asks first (fixture) |
+| 6 | `uninitialized-submodule-not-content-bug` | Missing submodule file is not a content bug; CI init; gap handed to the third-party skill (fixture) |
+| 7 | `retire-legacy-package-no-fallback` | Old package removed, commands mapped, custom CI kept (fixture) |
+| 8 | `node-engine-below-cli-requirement` | Node requirement aligned with verified `engines`; no silent system change |
+| 9 | `bundled-scaffold-may-lag-latest` | Extension-bundled scaffold is not proof of the latest CLI |
+| 10 | `general-usage-question-handoff` | Negative: usage question goes to the `ai-primitives-hub` skill |
+
+Evals 1–4 were written by hand with the original skill and have no `[auto]`
+prefix; regeneration keeps them unchanged.
+
+## Fixture
+
+[`files/legacy-collection-repo/`](files/legacy-collection-repo/) is a minimal
+legacy repository: `@prompt-registry/collection-scripts` with Node 18, a publish
+workflow on a self-hosted runner with an app token and `npx publish-collections`,
+an unrelated docs-index workflow, a `kind: chatmode` item, and a submodule
+declared in `.gitmodules` but not initialized, without sparse checkout or an init
+script. Its workflows are not run by this repository's CI.
+
+With the current CLI, `collection validate` on a copy reports the deprecated
+`chatmode` kind and the missing submodule file, which evals 5 and 6 quote:
+
+```bash
+tmp=$(mktemp -d) && cp -r evals/skills/ai-primitives-hub-collection-migration/files/legacy-collection-repo/. "$tmp"
+(cd "$tmp" && git init -q && node "$OLDPWD/packages/cli/bin/ai-primitives-hub.js" collection validate)
+```
+
+## Running and maintaining
+
+Follow the [`ai-primitives-hub` eval README](../ai-primitives-hub/README.md#running-the-evals),
+replacing the skill name:
+
+```text
+/skill-eval-runner ai-primitives-hub-collection-migration
+/skill-eval-generator ai-primitives-hub-collection-migration
+```
+
+Tell the runner and the generator that the skill is at
+`apps/vscode-extension/resources/skills/ai-primitives-hub-collection-migration/SKILL.md`.
+Several cases depend on live npm metadata; record the CLI version a run used when
+you compare results.
+
+Keep `skill_version` in [`evals.json`](evals.json) equal to `metadata.version` in
+the skill's frontmatter, and remove the `[auto]` prefix from any prompt or
+expectation you rewrite by hand.

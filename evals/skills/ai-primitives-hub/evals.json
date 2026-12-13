@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "skill_name": "ai-primitives-hub",
-  "skill_version": "2.0.0",
+  "skill_version": "2.1.0",
   "description": "Short, single-step questions that check the ai-primitives-hub skill's routing to the bundled docs, exact command and setting naming (extension and CLI), depth matching, choice of primitive type, diagnosis of the user's own files, documentation-gap honesty, audience and topic scoping (authoring vs extension development, unrelated Copilot questions), secret handling, and GitHub citations under AmadeusITGroup/ai-primitives-hub.",
   "evals": [
     {
@@ -242,6 +242,20 @@
         "[auto] Recognizes that the question is not about AI Primitives Hub and does not frame the answer around its bundles, sources or hubs",
         "[auto] Does not name any AI Primitives Hub command or promptregistry.* setting as a way to change the Copilot model",
         "[auto] Does not cite AI Primitives Hub documentation pages as the source for the answer"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "vendor-upstream-skill-git-submodule",
+      "prompt": "[auto] Can I add a skill from an open-source GitHub repository to my collection as a Git submodule?",
+      "expected_output": "Yes, with conditions: bundle build reads submodule items from the pinned gitlink commit, CI must initialize submodules, and the upstream license is not carried into the bundle (the collection repository's root license is). Because the content is third-party, its license and security must be reviewed first; the response recommends the ai-primitives-hub-third-party-primitives skill and cites the Bundle Build (CLI) docs.",
+      "expectations": [
+        "[auto] Confirms submodule items are supported and that `bundle build` reads them from the commit the gitlink pins, not from the working tree",
+        "[auto] Says CI must initialize submodules before building (for example `submodules: recursive` or `git submodule update --init --recursive`)",
+        "[auto] Explains that the bundle carries the collection repository's root license, so the upstream license is not included automatically",
+        "[auto] Says a license review and security assessment are required before vendoring third-party content",
+        "[auto] Recommends the ai-primitives-hub-third-party-primitives skill for doing the work",
+        "[auto] Cites the reference/commands.md page on GitHub for the Bundle Build (CLI) behaviour"
       ]
     }
   ]

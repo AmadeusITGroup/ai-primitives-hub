@@ -134,12 +134,14 @@ See [Security Scanner Maintenance](./security-scanner-maintenance.md).
 
 ## Agent Skill Evals
 
-The extension bundles the `ai-primitives-hub` agent skill
-(`apps/vscode-extension/resources/skills/ai-primitives-hub/`). Its evaluation cases
-are in `evals/skills/ai-primitives-hub/`; they are run with the Copilot
-`skill-eval-runner` skill, not by the test suites above. When you change the skill
-or the docs it cites, update and run them as described in the
-[skill eval README](../../evals/skills/ai-primitives-hub/README.md).
+The extension bundles three agent skills in `apps/vscode-extension/resources/skills/`:
+`ai-primitives-hub`, `ai-primitives-hub-collection-migration` and
+`ai-primitives-hub-third-party-primitives`. Their evaluation cases are in
+`evals/skills/<skill-name>/`; they are run with the Copilot `skill-eval-runner`
+skill, not by the test suites above. When you change a skill or the docs it cites,
+update and run its evals as described in the
+[skill eval README](../../evals/skills/ai-primitives-hub/README.md), which also
+covers the sibling skills.
 
 ## What These Suites Do Not Cover
 

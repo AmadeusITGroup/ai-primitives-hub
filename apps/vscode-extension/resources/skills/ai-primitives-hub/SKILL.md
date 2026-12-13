@@ -1,10 +1,10 @@
 ---
 name: ai-primitives-hub
-description: Answer questions about using the AI Primitives Hub VS Code extension and its `ai-primitives-hub` CLI, and about authoring content for it. Use whenever the user asks about bundles, collections, sources, hubs, profiles, the marketplace, user or repository install scope, install records, updates, settings, commands, troubleshooting, scaffolding, collection or hub schemas, validation or governance errors, security scanning, publishing, Artifactory replication, or writing prompts, instructions, agents, skills, plugins and hooks for a bundle — even when the user does not name the extension. Not for changing the extension's own source code.
+description: Answer questions about using the AI Primitives Hub VS Code extension and its `ai-primitives-hub` CLI, and about authoring content for it. Use whenever the user asks about bundles, collections, sources, hubs, profiles, the marketplace, user or repository install scope, install records, updates, settings, commands, troubleshooting, scaffolding, collection or hub schemas, validation or governance errors, security scanning, publishing, Artifactory replication, or writing prompts, instructions, agents, skills, plugins and hooks for a bundle — even when the user does not name the extension. Not for changing the extension's own source code; for migrating a collection repository's tooling or vendoring third-party content, prefer the sibling `ai-primitives-hub-collection-migration` and `ai-primitives-hub-third-party-primitives` skills.
 license: SEE LICENSE IN LICENSE.txt
 metadata:
   author: AI Primitives Hub Maintainers
-  version: 2.0.0
+  version: 2.1.0
 compatibility: Ships with the AI Primitives Hub VS Code extension and reads only its bundled references. The ai-primitives-hub CLI is optional.
 ---
 
@@ -35,9 +35,11 @@ Use these terms consistently; they are defined in the references.
 | Install record | `ai-primitives-hub.lock.json` (committed), `ai-primitives-hub.local.lock.json`, and the per-machine `ai-primitives-hub.user.lock.json` |
 
 Do not "correct" legacy machine identifiers that appear in the docs: command IDs
-(`promptRegistry.*`, `promptregistry.*`), settings (`promptregistry.*`), the
-extension ID `AmadeusITGroup.prompt-registry`, and the npm package
-`@prompt-registry/collection-scripts` are the real current names.
+(`promptRegistry.*`, `promptregistry.*`), settings (`promptregistry.*`) and the
+extension ID `AmadeusITGroup.prompt-registry` are the real current names.
+`@prompt-registry/collection-scripts` is the older npm package of collection
+scripts that existing collection repositories may still use; new scaffolds
+depend on `@ai-primitives-hub/cli` instead.
 
 ## Sources of truth
 
@@ -80,6 +82,7 @@ It is a copy of the product docs that matches the installed extension version.
 | Validation errors, governance, CI checks | `author-guide/validation.md`, `author-guide/rule-catalogue.md` |
 | Security scanning of primitives | `user-guide/security-scanning.md`, `reference/security-scanner.md`, `reference/security-rules.md` |
 | Publishing a collection | `author-guide/publishing.md`, `author-guide/collection-scripts.md` |
+| Git submodules or vendored upstream content in a collection, the bundled license | `reference/commands.md` (**Bundle Build (CLI)**), `author-guide/collection-schema.md` |
 | Creating or maintaining a hub | `author-guide/creating-a-hub.md`, `author-guide/adding-profile-source-to-hub.md`, `reference/hub-schema.md` |
 | Replicating a hub to Artifactory | `reference/hub-replication.md` |
 | Upgrading from an older release or format | `migration-guide.md` |
@@ -102,6 +105,17 @@ troubleshooting, comparison) and the depth the question calls for.
   Do not answer them from the references.
 - Questions unrelated to AI Primitives Hub (for example general Copilot usage
   with no bundle, source or primitive authoring angle) do not need this skill.
+- Two sibling skills ship with the extension for task-shaped work. Answer the
+  question, then recommend the sibling when the user wants the work done:
+  - `ai-primitives-hub-collection-migration` — move a collection repository off
+    `@prompt-registry/collection-scripts` or an outdated CLI onto the current
+    scaffold and CLI;
+  - `ai-primitives-hub-third-party-primitives` — add, bump or review content the
+    collection author does not own (often a Git submodule), with a mandatory
+    license review and a security assessment. Whenever a user plans to include
+    upstream content, say that its license and security must be reviewed first
+    and that the collection repository's license, not the upstream one, is what
+    the bundle carries by default.
 
 ### 2. Read the minimum set of docs
 
@@ -165,8 +179,8 @@ repository, never to `references/` or local paths: replace `references/` with
 - `references/reference/commands.md` → https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/reference/commands.md
 
 For anything the docs do not cover, point to
-[issues](https://github.com/AmadeusITGroup/ai-primitives-hub/issues) or
-[discussions](https://github.com/AmadeusITGroup/ai-primitives-hub/discussions).
+[the issue tracker](https://github.com/AmadeusITGroup/ai-primitives-hub/issues) or
+[GitHub Discussions](https://github.com/AmadeusITGroup/ai-primitives-hub/discussions).
 
 ## Quality bar
 

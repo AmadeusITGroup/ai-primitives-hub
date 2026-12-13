@@ -1,0 +1,3 @@
+[submodule "vendor/upstream-skills"]
+	path = vendor/upstream-skills
+	url = https://github.com/example-org/upstream-skills.git
