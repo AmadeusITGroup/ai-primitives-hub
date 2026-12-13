@@ -42,7 +42,11 @@ declared in `.gitmodules` but not initialized, without sparse checkout or an ini
 script. Its workflows are not run by this repository's CI.
 
 With the current CLI, `collection validate` on a copy reports the deprecated
-`chatmode` kind and the missing submodule file, which evals 5 and 6 quote:
+`chatmode` kind and the missing submodule file; evals 5 and 6 quote that output.
+To refresh it, maintainers can rerun the command below. This is a
+repository-maintainer task, not setup guidance for collection authors. From the
+Hub repository root, first build its CLI packages with
+`pnpm -C packages -r build`:
 
 ```bash
 tmp=$(mktemp -d) && cp -r evals/skills/ai-primitives-hub-collection-migration/files/legacy-collection-repo/. "$tmp"

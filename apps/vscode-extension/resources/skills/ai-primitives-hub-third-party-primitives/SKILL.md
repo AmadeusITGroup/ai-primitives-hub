@@ -108,8 +108,10 @@ In short:
 Read [references/security-review.md](references/security-review.md) and follow it.
 In short:
 
-- Review the **whole bundled footprint** of each selected item. A `skill` item
-  ships its entire skill directory, including scripts, assets and binaries.
+- Review the **whole bundled footprint** of each selected item. `skill` and
+  `plugin` items ship the entire parent directory of their selected path,
+  including scripts, hooks, assets, configuration and binaries; for plugins,
+  assess the directory containing `plugin.json`, not only that file.
 - Run the static scanner on the selected paths, then triage every HIGH and
   CRITICAL finding. Scanner findings are leads, not verdicts. It reads
   Markdown and supported configuration statically; it does not cover scripts,
@@ -134,8 +136,13 @@ Read [references/submodule-sparse-checkout.md](references/submodule-sparse-check
 - Add the upstream repository as a submodule under `vendor/<name>`, pinned to the
   recorded commit, with a sparse checkout limited to the selected directories.
 - Commit an init script that reapplies the sparse selection, and make CI
-  initialize the submodule before validating or building. `bundle build` reads
-  vendored items from the commit the gitlink pins, not from the checkout.
+  initialize the submodule before validating or building.
+- `bundle build` reads the parent repository at committed `HEAD` and vendored
+  items from its gitlink, not staged or uncommitted edits. Verify proposed
+  changes from a disposable isolated snapshot with the proposed tree and
+  gitlink committed only in that snapshot. Never commit the user's working
+  repository. If a safe snapshot is not feasible, report the build as
+  unverified and ask before committing there.
 - Sparse checkout only shapes the working tree. What ships is decided by the
   collection's `items`, so reference only the assessed paths.
 

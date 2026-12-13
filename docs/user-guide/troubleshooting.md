@@ -16,7 +16,7 @@ View logs: `View → Output → AI Primitives Hub`
    - **Linux**: `~/.config/Code/User/prompts/`
    - **Windows**: `%APPDATA%\Code\User\prompts\`
 3. Restart VS Code (`Ctrl+R`)
-4. Run `AI Primitives Hub: Sync All Sources`, then reinstall the bundle from the Marketplace if it is still missing
+4. If files are missing but the Marketplace shows **Uninstall**, uninstall the recorded bundle first, then install it again. Sync refreshes the source cache; it does not repair missing installed files.
 
 ### Installation Fails
 
