@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
+import { createRequire } from 'module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(__dirname, '..');
@@ -48,13 +49,15 @@ if (platform === 'darwin') {
 }
 
 // Step 6: Inject blob with postject
+// The pinned devDependency's API, not `npx postject`: on Windows npx resolved
+// the bin shim of the workspace install to a path that does not exist
+// (packages\postject\dist\cli.js), and npx could fetch another version.
 console.log('Injecting blob with postject...');
-execSync(
-  `npx -y postject "${outputPath}" NODE_SEA_BLOB sea-prep.blob ` +
-  `--sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 ` +
-  `--macho-segment-name NODE_SEA`,
-  { cwd: rootDir, stdio: 'inherit' }
-);
+const { inject } = createRequire(import.meta.url)('postject');
+await inject(outputPath, 'NODE_SEA_BLOB', fs.readFileSync(path.join(rootDir, 'sea-prep.blob')), {
+  sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+  machoSegmentName: 'NODE_SEA'
+});
 
 // Step 7: Sign binary (macOS)
 if (platform === 'darwin') {
