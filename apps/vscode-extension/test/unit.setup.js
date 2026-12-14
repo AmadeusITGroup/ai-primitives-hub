@@ -59,40 +59,49 @@ function setupMocks() {
 // Setup mocks immediately
 setupMocks();
 
-/** The XDG folders each test gets, and the values they replaced. */
-const XDG_VARIABLES = ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME'];
-const xdgIsolation = { saved: {}, temp: '' };
-// Outside a test (suite setup, module load) run-wide XDG config and cache
-// folders are used, so nothing ever reads or writes the real ~/.config or
-// ~/.cache (such as the GitHub release-asset cache).
+/**
+ * The user folders tests must never touch. Each test gets its own config
+ * folder. The cache folder is one per run, because modules resolve it once
+ * when they load (the GitHub release-asset cache), and it is emptied before
+ * each test. `AI_PRIMITIVES_HUB_CACHE`, which takes precedence over
+ * `XDG_CACHE_HOME`, is unset so it never points at a real cache.
+ */
 const runXdgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-run-'));
+const runCacheHome = path.join(runXdgHome, 'cache');
 process.env.XDG_CONFIG_HOME = path.join(runXdgHome, 'config');
-process.env.XDG_CACHE_HOME = path.join(runXdgHome, 'cache');
+process.env.XDG_CACHE_HOME = runCacheHome;
+delete process.env.AI_PRIMITIVES_HUB_CACHE;
 process.on('exit', () => fs.rmSync(runXdgHome, { recursive: true, force: true }));
+const isolated = { XDG_CONFIG_HOME: undefined, XDG_CACHE_HOME: undefined, AI_PRIMITIVES_HUB_CACHE: undefined };
+let testConfigHome = '';
 // Export for use in tests if needed
 module.exports = {
   setupMocks,
   mockRelease,
   mockRepo,
-  // Each test gets its own XDG config and cache folders, so the shared user
-  // record and the caches never touch the real home folder or leak between tests.
+  // Each test gets its own XDG config folder and an empty cache folder, so the
+  // shared user record and the caches never touch the real home folder or
+  // leak between tests.
   mochaHooks: {
     beforeEach() {
-      xdgIsolation.temp = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-'));
-      for (const name of XDG_VARIABLES) {
-        xdgIsolation.saved[name] = process.env[name];
-        process.env[name] = path.join(xdgIsolation.temp, name === 'XDG_CACHE_HOME' ? 'cache' : 'config');
+      for (const name of Object.keys(isolated)) {
+        isolated[name] = process.env[name];
       }
+      testConfigHome = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-config-'));
+      fs.rmSync(runCacheHome, { recursive: true, force: true });
+      process.env.XDG_CONFIG_HOME = testConfigHome;
+      process.env.XDG_CACHE_HOME = runCacheHome;
+      delete process.env.AI_PRIMITIVES_HUB_CACHE;
     },
     afterEach() {
-      for (const name of XDG_VARIABLES) {
-        if (xdgIsolation.saved[name] === undefined) {
+      for (const [name, value] of Object.entries(isolated)) {
+        if (value === undefined) {
           delete process.env[name];
         } else {
-          process.env[name] = xdgIsolation.saved[name];
+          process.env[name] = value;
         }
       }
-      fs.rmSync(xdgIsolation.temp, { recursive: true, force: true });
+      fs.rmSync(testConfigHome, { recursive: true, force: true });
     }
   }
 };

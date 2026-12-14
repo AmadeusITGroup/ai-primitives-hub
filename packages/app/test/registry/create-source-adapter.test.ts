@@ -1,3 +1,6 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type {
   Clock,
   GitHubRepositoryTarget,
@@ -9,10 +12,13 @@ import type {
   ProcessResult,
   ProcessRunner,
   RegistrySource,
-  ReleaseAssetCache,
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
+  FileReplicationCache,
+} from '@ai-primitives-hub/infra';
+import {
+  afterEach,
   describe,
   expect,
   it,
@@ -167,18 +173,23 @@ describe('createSourceAdapter', () => {
         const body = request.url === manifestUrl
           ? manifestText
           : JSON.stringify([{ tag_name: 'demo-v1.0.0', name: 'demo', body: '', published_at: '2024-01-01T00:00:00Z', assets: [
-            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: manifestText.length },
+            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: Buffer.byteLength(manifestText) },
             { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/owner/repo/releases/assets/2', size: 1 }
           ] }]);
         return { statusCode: 200, body: new TextEncoder().encode(body), finalUrl: request.url, headers: {} };
       }
     }
-    const store = (): ReleaseAssetCache => {
-      const entries = new Map<string, string>();
-      return {
-        get: (url) => Promise.resolve(entries.get(url)),
-        set: (url, text) => Promise.resolve(void entries.set(url, text))
-      };
+    const folders: string[] = [];
+    afterEach(() => {
+      for (const folder of folders.splice(0)) {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    });
+    /** The on-disk cache the extension uses, in a temporary folder. */
+    const store = (): FileReplicationCache => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'release-asset-cache-'));
+      folders.push(folder);
+      return new FileReplicationCache(folder);
     };
 
     it('gives GitHub adapters the release-asset cache, so a new adapter does not download a manifest again', async () => {

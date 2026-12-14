@@ -1,27 +1,25 @@
 /**
- * ReleaseAssetCache port — keeps small release assets (deployment manifests)
- * across adapter instances and sessions.
+ * ReleaseAssetCache port — keeps GitHub release assets (deployment manifests,
+ * archives) across adapter instances, sessions and runs, so a sync or a
+ * replication does not request them from the API again.
  *
  * GitHub never changes the content of a release asset under its API URL: a
- * replaced asset gets a new id, so a new URL. Text read once for a URL can
- * therefore be reused for as long as it is kept, and saves one request
- * against the API rate limit each time a source is synced again (a new
- * window, a restart).
- *
- * Implementations must be best-effort: a failure is reported by rejecting,
- * and callers treat it as a cache miss.
+ * replaced asset gets a new id, so a new URL. Callers key entries by the asset
+ * URL with a prefix naming what they hold (`manifest:<url>`, `archive:<url>`).
+ * Callers check what they read (for example against the asset's size from a
+ * fresh release list) and treat a rejected call as a miss.
  * @module ports/release-asset-cache
  */
 export interface ReleaseAssetCache {
   /**
-   * The text kept for an asset URL, or `undefined` when none is.
-   * @param url - The asset's API URL.
+   * The bytes kept under `key`, or `undefined` when none are.
+   * @param key - Cache key, such as `manifest:<asset URL>`.
    */
-  get(url: string): Promise<string | undefined>;
+  get(key: string): Promise<Uint8Array | undefined>;
   /**
-   * Keep the text read from an asset URL.
-   * @param url - The asset's API URL.
-   * @param text - The asset's content.
+   * Keep `value` under `key`, replacing any earlier entry.
+   * @param key - Cache key, such as `manifest:<asset URL>`.
+   * @param value - The asset's bytes.
    */
-  set(url: string, text: string): Promise<void>;
+  set(key: string, value: Uint8Array): Promise<void>;
 }

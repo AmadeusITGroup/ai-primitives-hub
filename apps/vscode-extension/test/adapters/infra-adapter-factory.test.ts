@@ -5,6 +5,9 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  XdgAppStorage,
+} from '@ai-primitives-hub/infra';
 import nock from 'nock';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
@@ -106,15 +109,16 @@ suite('createRegistryAdapter', () => {
     assert.ok(getSessionStub.calledWith('github', ['repo'], { createIfNone: true }));
   });
 
-  // XDG_CACHE_HOME is a per-test temp folder (test/unit.setup.js), so the
-  // release-asset cache starts empty and never touches the real ~/.cache.
+  // test/unit.setup.js points the cache folder at a run-wide temp folder and
+  // empties it before each test, so the release-asset cache starts empty and
+  // never touches the real ~/.cache.
   test('a GitHub adapter built later reads a manifest kept on disk instead of requesting it again', async () => {
     const manifestPath = '/repos/cache-owner/cache-repo/releases/assets/101';
     const manifestText = 'id: demo\nname: Name from manifest\nversion: 1.0.0';
     const release = {
       tag_name: 'demo-v1.0.0', name: 'Release name', body: '', published_at: '2024-01-01T00:00:00Z',
       assets: [
-        { name: 'deployment-manifest.yml', browser_download_url: '', url: `https://api.github.com${manifestPath}`, size: manifestText.length },
+        { name: 'deployment-manifest.yml', browser_download_url: '', url: `https://api.github.com${manifestPath}`, size: Buffer.byteLength(manifestText) },
         { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/cache-owner/cache-repo/releases/assets/102', size: 1 }
       ]
     };
@@ -129,7 +133,7 @@ suite('createRegistryAdapter', () => {
 
     assert.ok(manifest.isDone());
     assert.strictEqual(bundles[0].name, 'Name from manifest');
-    assert.ok(fs.readdirSync(path.join(process.env.XDG_CACHE_HOME ?? '', 'ai-primitives-hub', 'github-release-assets')).length > 0);
+    assert.strictEqual(fs.readdirSync(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets')).length, 1);
   });
 
   test('uses a silent GitHub session lookup for a skills source', async () => {

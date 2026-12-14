@@ -26,7 +26,7 @@ import type {
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
-  FileReleaseAssetCache,
+  FileReplicationCache,
   GhCliTokenProvider,
   NodeFileSystem,
   NodeHttpClient,
@@ -94,12 +94,16 @@ const clock = new SystemClock();
 const httpClient = new NodeHttpClient();
 const processRunner = new NodeProcessRunner();
 const ghCliTokenProvider = new GhCliTokenProvider();
+// GitHub release manifests, kept in the user cache folder across sessions so a
+// new window does not request them from the API again.
+const releaseAssetCache = new FileReplicationCache(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets'));
 
 const promptingDeps: SourceAdapterFactoryDeps = {
   fs,
   clock,
   httpClient,
   processRunner,
+  releaseAssetCache,
   fallbackTokenProviders: [new VsCodeSessionTokenProvider(true), ghCliTokenProvider]
 };
 
@@ -108,6 +112,7 @@ const silentDeps: SourceAdapterFactoryDeps = {
   clock,
   httpClient,
   processRunner,
+  releaseAssetCache,
   fallbackTokenProviders: [new VsCodeSessionTokenProvider(false), ghCliTokenProvider]
 };
 const githubPromptingSourceTypes = new Set<RegistrySource['type']>(['github', 'awesome-copilot', 'apm']);
@@ -129,11 +134,7 @@ export function createRegistryAdapter(source: RegistrySource, vault?: SourceToke
  * @param vault
  */
 export function createCoreRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault): SourceAdapter {
-  // GitHub release manifests are kept in the user cache folder across
-  // sessions, so a new window does not request them from the API again.
-  // Resolved per adapter, so the XDG environment in effect is the one used.
-  const releaseAssetCache = new FileReleaseAssetCache(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets'), fs);
-  const baseDeps = { ...(githubPromptingSourceTypes.has(source.type) ? promptingDeps : silentDeps), releaseAssetCache };
+  const baseDeps = githubPromptingSourceTypes.has(source.type) ? promptingDeps : silentDeps;
   const deps: SourceAdapterFactoryDeps = vault === undefined
     ? baseDeps
     : {

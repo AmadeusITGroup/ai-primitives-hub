@@ -1,6 +1,5 @@
 import type {
   RegistrySource,
-  ReleaseAssetCache,
 } from '@ai-primitives-hub/core';
 import {
   describe,
@@ -13,6 +12,9 @@ import {
 import {
   FakeGitHubApi,
 } from '../helpers/fake-github-api';
+import {
+  MemoryReleaseAssetCache,
+} from '../helpers/memory-release-asset-cache';
 import {
   RecordingGitHubApi,
 } from '../helpers/recording-github-api';
@@ -29,23 +31,6 @@ function makeSource(overrides: Partial<RegistrySource> = {}): RegistrySource {
   };
 }
 
-/** In-memory `ReleaseAssetCache`, shared by adapters to stand in for the on-disk one. */
-class MapReleaseAssetCache implements ReleaseAssetCache {
-  private readonly entries = new Map<string, string>();
-  public seed(url: string, text: string): this {
-    this.entries.set(url, text);
-    return this;
-  }
-
-  public get(url: string): Promise<string | undefined> {
-    return Promise.resolve(this.entries.get(url));
-  }
-
-  public set(url: string, text: string): Promise<void> {
-    this.entries.set(url, text);
-    return Promise.resolve();
-  }
-}
 const RELEASES_PATH = '/repos/owner/repo/releases';
 const REPO_PATH = '/repos/owner/repo';
 const MANIFEST_ASSET_URL = 'https://api.github.com/repos/owner/repo/releases/assets/1';
@@ -55,13 +40,16 @@ const MANIFEST_YAML = ['id: my-collection', 'name: My Bundle', 'version: 1.0.0',
   '\n'
 );
 
+const MANIFEST_SIZE = Buffer.byteLength(MANIFEST_YAML);
+/** The cache key of the manifest asset, the same convention as `GitHubReleaseSource`'s. */
+const MANIFEST_KEY = `manifest:${MANIFEST_ASSET_URL}`;
 function makeRelease(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     tag_name: 'v1.0.0',
     name: 'Release Name',
     body: 'A release description.\n\nSecond paragraph.',
     assets: [
-      { name: 'deployment-manifest.yml', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/deployment-manifest.yml', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(MANIFEST_YAML) },
+      { name: 'deployment-manifest.yml', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/deployment-manifest.yml', url: MANIFEST_ASSET_URL, size: MANIFEST_SIZE },
       { name: 'bundle.zip', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/bundle.zip', url: BUNDLE_ASSET_URL, size: 4096 }
     ],
     published_at: '2024-01-01T00:00:00Z',
@@ -312,94 +300,91 @@ describe('GitHubAdapter', () => {
     // A release asset's content never changes under its asset URL, so a
     // manifest read once is kept by the release-asset cache across adapter
     // instances (a new window, a restart) and costs no further API request.
+    const withManifest = (text: string, size = Buffer.byteLength(text), name = 'deployment-manifest.yml'): FakeGitHubApi =>
+      new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease({ assets: [
+        { name, browser_download_url: '', url: MANIFEST_ASSET_URL, size },
+        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
+      ] })]).seedText(MANIFEST_ASSET_URL, text);
     it('reads a manifest from the release-asset cache instead of downloading it', async () => {
       const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]));
-      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, MANIFEST_YAML);
+      const cache = new MemoryReleaseAssetCache().seed(MANIFEST_KEY, MANIFEST_YAML);
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
       expect(bundles[0]).toMatchObject({ id: 'owner-repo-my-collection-1.0.0', description: 'From manifest' });
       expect(api.countOf('getText')).toBe(0);
     });
     it('stores a downloaded manifest in the release-asset cache, so another adapter does not download it again', async () => {
-      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
-      const cache = new MapReleaseAssetCache();
+      const api = new RecordingGitHubApi(withManifest(MANIFEST_YAML));
+      const cache = new MemoryReleaseAssetCache();
       await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
       expect(bundles[0].name).toBe('My Bundle');
       expect(api.countOf('getText')).toBe(1);
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
+      expect(cache.text(MANIFEST_KEY)).toBe(MANIFEST_YAML);
+    });
+    it('clearManifestCache() keeps the cached copies: the next sync of the same adapter reads them, not the API', async () => {
+      const api = new RecordingGitHubApi(withManifest(MANIFEST_YAML));
+      const adapter = new GitHubAdapter(makeSource(), api, { releaseAssetCache: new MemoryReleaseAssetCache() });
+      await adapter.fetchBundles();
+      adapter.clearManifestCache();
+      expect((await adapter.fetchBundles())[0].name).toBe('My Bundle');
+      expect(api.countOf('getText')).toBe(1);
     });
     it('still syncs when the release-asset cache cannot be read or written', async () => {
-      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
+      const api = new RecordingGitHubApi(withManifest(MANIFEST_YAML));
       const broken = { get: () => Promise.reject(new Error('unreadable')), set: () => Promise.reject(new Error('read-only')) };
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: broken }).fetchBundles();
       expect(bundles[0].name).toBe('My Bundle');
       expect(api.countOf('getText')).toBe(1);
     });
     // The release list gives each asset's size: a cached copy of another
-    // size (a truncated write, two windows writing at once) is not trusted,
-    // and a download of another size (an incomplete response) is not kept.
+    // size is not trusted, and a download of another size (an incomplete
+    // response) is not kept. Each cut-short text below is still valid YAML.
     it('downloads again, and replaces, a cached manifest whose size is not the release asset\'s', async () => {
       const truncated = MANIFEST_YAML.slice(0, MANIFEST_YAML.indexOf('\ndescription'));
-      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
-      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, truncated);
+      const api = new RecordingGitHubApi(withManifest(MANIFEST_YAML));
+      const cache = new MemoryReleaseAssetCache().seed(MANIFEST_KEY, truncated);
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
       expect(bundles[0].description).toBe('From manifest');
       expect(api.countOf('getText')).toBe(1);
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
+      expect(cache.text(MANIFEST_KEY)).toBe(MANIFEST_YAML);
+    });
+    it('sizes a manifest in bytes, so one with non-ASCII text is kept', async () => {
+      const text = MANIFEST_YAML.replace('My Bundle', 'Mon paquet é');
+      const cache = new MemoryReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), withManifest(text), { releaseAssetCache: cache }).fetchBundles();
+      expect(cache.text(MANIFEST_KEY)).toBe(text);
     });
     it('does not keep a downloaded manifest whose size is not the release asset\'s', async () => {
-      const partial = MANIFEST_YAML.split('\n').slice(0, 2).join('\n'); // valid YAML, cut short
-      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, partial);
-      const cache = new MapReleaseAssetCache();
-      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
+      const partial = MANIFEST_YAML.split('\n').slice(0, 2).join('\n');
+      const cache = new MemoryReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), withManifest(partial, MANIFEST_SIZE), { releaseAssetCache: cache }).fetchBundles();
+      expect(cache.text(MANIFEST_KEY)).toBeUndefined();
     });
-    it('compares sizes in bytes, so a manifest with non-ASCII text is cached', async () => {
-      const text = MANIFEST_YAML.replace('My Bundle', 'Mon paquet é');
-      const release = makeRelease({ assets: [
-        { name: 'deployment-manifest.yml', browser_download_url: '', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(text) },
-        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
-      ] });
-      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [release]).seedText(MANIFEST_ASSET_URL, text);
-      const cache = new MapReleaseAssetCache();
-      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(text);
-    });
-    it('does not keep a manifest that is not a mapping', async () => {
-      const text = 'just a string';
-      const release = makeRelease({ assets: [
-        { name: 'deployment-manifest.yml', browser_download_url: '', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(text) },
-        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
-      ] });
-      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [release]).seedText(MANIFEST_ASSET_URL, text);
-      const cache = new MapReleaseAssetCache();
+    it.each([
+      ['a scalar', 'just a string'],
+      ['a list', '- one\n- two'],
+      ['text that does not parse', 'id: [unclosed']
+    ])('downloads again, and replaces, a cached manifest of the right size that is %s', async (_kind, text) => {
+      // Padded with a YAML comment to the size the release list gives.
+      const padded = `${text}\n#`.padEnd(MANIFEST_SIZE, 'x');
+      expect(Buffer.byteLength(padded)).toBe(MANIFEST_SIZE);
+      const api = new RecordingGitHubApi(withManifest(MANIFEST_YAML));
+      const cache = new MemoryReleaseAssetCache().seed(MANIFEST_KEY, padded);
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
-      expect(bundles[0].name).toBe('Release Name');
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
-    });
-    // A manual re-sync is the way out of a bad entry: it reads every manifest
-    // from GitHub once and overwrites what the cache holds.
-    it('after clearManifestCache(), the next sync downloads the manifests again and replaces the cached copies', async () => {
-      const wrong = MANIFEST_YAML.replace('From manifest', 'Wrong text ab');
-      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
-      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, wrong);
-      const adapter = new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache });
-      expect((await adapter.fetchBundles())[0].description).toBe('Wrong text ab');
-      adapter.clearManifestCache();
-      expect((await adapter.fetchBundles())[0].description).toBe('From manifest');
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
-      // The refresh is for the next sync only; later ones use the cache again.
-      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(bundles[0].name).toBe('My Bundle');
       expect(api.countOf('getText')).toBe(1);
+      expect(cache.text(MANIFEST_KEY)).toBe(MANIFEST_YAML);
     });
-    it('does not cache a manifest that cannot be parsed', async () => {
-      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease({ assets: [
-        { name: 'deployment-manifest.json', browser_download_url: '', url: MANIFEST_ASSET_URL, size: 1 },
-        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
-      ] })]).seedText(MANIFEST_ASSET_URL, '{ not json');
-      const cache = new MapReleaseAssetCache();
-      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
-      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
+    it.each([
+      ['a YAML scalar', 'just a string', 'deployment-manifest.yml'],
+      ['a YAML list', '- one\n- two', 'deployment-manifest.yml'],
+      ['JSON that does not parse', '{ not json', 'deployment-manifest.json']
+    ])('does not keep a downloaded manifest of the right size that is %s', async (_kind, text, name) => {
+      const cache = new MemoryReleaseAssetCache();
+      const bundles = await new GitHubAdapter(makeSource(), withManifest(text, Buffer.byteLength(text), name), { releaseAssetCache: cache })
+        .fetchBundles();
+      expect(bundles[0].name).toBe('Release Name');
+      expect(cache.text(MANIFEST_KEY)).toBeUndefined();
     });
     it('wraps a releases-list failure with a descriptive error', async () => {
       await expect(new GitHubAdapter(makeSource(), new FakeGitHubApi()).fetchBundles()).rejects.toThrow(
