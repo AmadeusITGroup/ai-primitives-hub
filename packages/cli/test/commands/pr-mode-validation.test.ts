@@ -31,7 +31,9 @@ import {
   runCli,
 } from '../../src/framework';
 
-describe('PR mode for collection and primitive validation', () => {
+// Each test runs several Git commands on a fixture repository, which takes
+// several seconds on Windows runners: above Vitest's 5 s default.
+describe('PR mode for collection and primitive validation', { timeout: 30_000 }, () => {
   let root: string;
   let base: string;
   // Isolate fixture Git from inherited repository variables and the developer's signing setup.
@@ -67,7 +69,8 @@ describe('PR mode for collection and primitive validation', () => {
     base = commit('base');
   });
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
+    // Windows can briefly keep a just-exited Git process's handles open.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
   it('collection validate reports only collections the PR touched', async () => {
