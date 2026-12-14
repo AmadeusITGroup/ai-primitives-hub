@@ -7,10 +7,17 @@ import {
 } from 'node:fs';
 import * as path from 'node:path';
 import type {
-  ReplicationCache,
-} from './github-release-source';
+  ReleaseAssetCache,
+} from '@ai-primitives-hub/core';
 
-export class FileReplicationCache implements ReplicationCache {
+/**
+ * The on-disk `ReleaseAssetCache`: one file per key, named from the key's
+ * SHA-256, written atomically (temporary file, then rename) and readable by
+ * the user only (folder 0700, files 0600), as entries can come from private
+ * repositories. Entries are never pruned; the folder can be deleted at any
+ * time, and the next sync or replication downloads them again.
+ */
+export class FileReplicationCache implements ReleaseAssetCache {
   public constructor(private readonly root: string) {}
   private file(key: string): string {
     return path.join(this.root, createHash('sha256').update(key).digest('hex'));

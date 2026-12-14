@@ -12,6 +12,7 @@
  * do not require GitHub authentication; Skills keeps its existing silent policy.
  * @module adapters/infra-adapter-factory
  */
+import * as path from 'node:path';
 import {
   createSourceAdapter,
 } from '@ai-primitives-hub/app';
@@ -25,12 +26,14 @@ import type {
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
+  FileReplicationCache,
   GhCliTokenProvider,
   NodeFileSystem,
   NodeHttpClient,
   NodeProcessRunner,
   normalizeSourceRoot,
   SystemClock,
+  XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import {
   HubTokenVault,
@@ -91,12 +94,16 @@ const clock = new SystemClock();
 const httpClient = new NodeHttpClient();
 const processRunner = new NodeProcessRunner();
 const ghCliTokenProvider = new GhCliTokenProvider();
+// GitHub release manifests, kept in the user cache folder across sessions so a
+// new window does not request them from the API again.
+const releaseAssetCache = new FileReplicationCache(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets'));
 
 const promptingDeps: SourceAdapterFactoryDeps = {
   fs,
   clock,
   httpClient,
   processRunner,
+  releaseAssetCache,
   fallbackTokenProviders: [new VsCodeSessionTokenProvider(true), ghCliTokenProvider]
 };
 
@@ -105,6 +112,7 @@ const silentDeps: SourceAdapterFactoryDeps = {
   clock,
   httpClient,
   processRunner,
+  releaseAssetCache,
   fallbackTokenProviders: [new VsCodeSessionTokenProvider(false), ghCliTokenProvider]
 };
 const githubPromptingSourceTypes = new Set<RegistrySource['type']>(['github', 'awesome-copilot', 'apm']);

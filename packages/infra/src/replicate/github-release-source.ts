@@ -1,5 +1,6 @@
 import type {
   GitHubApi,
+  ReleaseAssetCache,
   ReplicationCandidate,
   ReplicationCandidateDiscovery,
   ReplicationSourcePort,
@@ -17,7 +18,8 @@ import {
 interface ReleaseAsset { name?: string; url?: string; size?: number }
 interface Release { tag_name?: string; name?: string; published_at?: string; draft?: boolean; assets?: ReleaseAsset[] }
 interface ReleasePage { releases: Release[]; next?: string }
-export interface ReplicationCache { get(key: string): Promise<Uint8Array | undefined>; set(key: string, value: Uint8Array): Promise<void> }
+/** @deprecated Use `ReleaseAssetCache` from `@ai-primitives-hub/core`. */
+export type ReplicationCache = ReleaseAssetCache;
 const nextPageUrl = (link: string | undefined): string | undefined => {
   for (const part of (link ?? '').split(/,(?=\s*<)/)) {
     const match = /^\s*<([^>]+)>(.*)$/.exec(part);
@@ -45,7 +47,7 @@ const releaseCoordinate = (name: string | undefined): ReleaseCoordinate | undefi
   return version ? { collectionId: match[1], version } : undefined;
 };
 export class GitHubReleaseSource implements ReplicationSourcePort {
-  public constructor(private readonly api: GitHubApi, private readonly cache?: ReplicationCache, private readonly budget = 600) {}
+  public constructor(private readonly api: GitHubApi, private readonly cache?: ReleaseAssetCache, private readonly budget = 600) {}
   private used = 0;
   private async request<T>(load: () => Promise<T>): Promise<T> {
     if (this.used >= this.budget) {

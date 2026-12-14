@@ -9,28 +9,15 @@ import {
 import {
   GitHubApiClient,
 } from '../src/http/github-api-client';
-import type {
-  ReplicationCache,
-} from '../src/replicate/github-release-source';
 import {
   GitHubReleaseSource,
 } from '../src/replicate/github-release-source';
 import {
   FakeHttpClient,
 } from './helpers/fake-http-client';
-
-class MemoryCache implements ReplicationCache {
-  private readonly values = new Map<string, Uint8Array>();
-
-  public get(key: string): Promise<Uint8Array | undefined> {
-    return Promise.resolve(this.values.get(key));
-  }
-
-  public set(key: string, value: Uint8Array): Promise<void> {
-    this.values.set(key, value);
-    return Promise.resolve();
-  }
-}
+import {
+  MemoryReleaseAssetCache,
+} from './helpers/memory-release-asset-cache';
 
 const firstPageUrl = 'https://api.github.com/repos/owner/repo/releases?per_page=100';
 const secondPageUrl = `${firstPageUrl}&page=2`;
@@ -51,7 +38,7 @@ describe('GitHubReleaseSource', () => {
     const url = 'https://api.github.com/repos/owner/hub/contents/hub-config.yml?ref=main';
     const initialConfig = { sources: [] };
     const updatedConfig = { sources: [{ id: 'new-source' }] };
-    const cache = new MemoryCache();
+    const cache = new MemoryReleaseAssetCache();
     const initialHttp = new FakeHttpClient().addRoute({
       url,
       status: 200,
@@ -79,7 +66,7 @@ describe('GitHubReleaseSource', () => {
     const originalRelease = release('1.0.0');
     const newRelease = release('2.0.0');
     const archive = new Uint8Array([1, 2, 3]);
-    const cache = new MemoryCache();
+    const cache = new MemoryReleaseAssetCache();
     const initialHttp = new FakeHttpClient()
       .addRoute({ url: firstPageUrl, status: 200, body: JSON.stringify([originalRelease]) })
       .addRoute({ url: originalRelease.assets[0].url, status: 200, body: 'id: bundle\nversion: 1.0.0\n' })
@@ -299,7 +286,7 @@ version: 1.0.2
     const http = new FakeHttpClient()
       .addRoute({ url: firstPageUrl, status: 200, body: JSON.stringify([]), headers: { link: `<${secondPageUrl}>; rel="next"` } })
       .addRoute({ url: secondPageUrl, status: 200, body: JSON.stringify([]) });
-    const cache = new MemoryCache();
+    const cache = new MemoryReleaseAssetCache();
 
     await expect(new GitHubReleaseSource(new GitHubApiClient(http), cache, 1).listReleaseCandidates('owner', 'repo', 'source'))
       .rejects.toThrow('GitHub request budget (1) exhausted');

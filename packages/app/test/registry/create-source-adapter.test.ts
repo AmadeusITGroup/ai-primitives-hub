@@ -1,3 +1,6 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type {
   Clock,
   GitHubRepositoryTarget,
@@ -12,6 +15,10 @@ import type {
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
+  FileReplicationCache,
+} from '@ai-primitives-hub/infra';
+import {
+  afterEach,
   describe,
   expect,
   it,
@@ -152,6 +159,56 @@ describe('createSourceAdapter', () => {
       expect(adapter.type).toBe('artifactory');
       expect(factory).toHaveBeenCalledWith(source);
       expect(fallback.calls).toBe(0);
+    });
+  });
+
+  describe('GitHub release-asset cache wiring', () => {
+    const manifestUrl = 'https://api.github.com/repos/owner/repo/releases/assets/1';
+    const manifestText = 'id: demo\nname: Demo\nversion: 1.0.0';
+    /** Answers the release list with one bundle release, and its manifest asset. */
+    class ReleaseHttpClient implements HttpClient {
+      public readonly requests: HttpRequest[] = [];
+      public async fetch(request: HttpRequest): Promise<HttpResponse> {
+        this.requests.push(request);
+        const body = request.url === manifestUrl
+          ? manifestText
+          : JSON.stringify([{ tag_name: 'demo-v1.0.0', name: 'demo', body: '', published_at: '2024-01-01T00:00:00Z', assets: [
+            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: Buffer.byteLength(manifestText) },
+            { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/owner/repo/releases/assets/2', size: 1 }
+          ] }]);
+        return { statusCode: 200, body: new TextEncoder().encode(body), finalUrl: request.url, headers: {} };
+      }
+    }
+    const folders: string[] = [];
+    afterEach(() => {
+      for (const folder of folders.splice(0)) {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    });
+    /** The on-disk cache the extension uses, in a temporary folder. */
+    const store = (): FileReplicationCache => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'release-asset-cache-'));
+      folders.push(folder);
+      return new FileReplicationCache(folder);
+    };
+
+    it('gives GitHub adapters the release-asset cache, so a new adapter does not download a manifest again', async () => {
+      const httpClient = new ReleaseHttpClient();
+      const deps = makeDeps({ httpClient, releaseAssetCache: store() });
+      const source = makeSource({ type: 'github', url: 'https://github.com/owner/repo' });
+      await createSourceAdapter(source, deps).fetchBundles();
+      const bundles = await createSourceAdapter(source, deps).fetchBundles();
+      expect(bundles[0].name).toBe('Demo');
+      expect(httpClient.requests.filter((request) => request.url === manifestUrl)).toHaveLength(1);
+    });
+
+    it('downloads the manifest for each adapter without a release-asset cache', async () => {
+      const httpClient = new ReleaseHttpClient();
+      const deps = makeDeps({ httpClient });
+      const source = makeSource({ type: 'github', url: 'https://github.com/owner/repo' });
+      await createSourceAdapter(source, deps).fetchBundles();
+      await createSourceAdapter(source, deps).fetchBundles();
+      expect(httpClient.requests.filter((request) => request.url === manifestUrl)).toHaveLength(2);
     });
   });
 

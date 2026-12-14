@@ -32,6 +32,7 @@ import {
   parseGitHubOwnerRepo,
   type ProcessRunner,
   type RegistrySource,
+  type ReleaseAssetCache,
   type SourceAdapter,
   type TokenProvider,
 } from '@ai-primitives-hub/core';
@@ -74,6 +75,12 @@ export interface SourceAdapterFactoryDeps {
   sourceAuthentication?: ReadonlyMap<string, SourceAuthenticationContext>;
   /** Optional request/retry diagnostics; callers must redact raw event URLs. */
   onGitHubEvent?: (sourceId: string, event: GitHubClientEvent) => void;
+  /**
+   * Optional cache of the manifests GitHub sources read from release assets,
+   * shared by every adapter built with these deps, so a new adapter (a new
+   * session) does not request them from the API again.
+   */
+  releaseAssetCache?: ReleaseAssetCache;
 }
 
 export interface SourceAuthenticationContext {
@@ -200,7 +207,9 @@ export function createSourceAdapter(source: RegistrySource, deps: SourceAdapterF
       return new LocalSkillsAdapter(source, deps.fs, deps.clock);
     }
     case 'github': {
-      return new GitHubAdapter(source, buildGitHubApi(source, buildSourceTokenProvider(source, deps), deps, authentication));
+      return new GitHubAdapter(source, buildGitHubApi(source, buildSourceTokenProvider(source, deps), deps, authentication), {
+        releaseAssetCache: deps.releaseAssetCache
+      });
     }
     case 'skills': {
       return new SkillsAdapter(source, buildGitHubApi(source, buildSourceTokenProvider(source, deps), deps, authentication), deps.clock);
