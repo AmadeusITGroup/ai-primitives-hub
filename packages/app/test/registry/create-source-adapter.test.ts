@@ -158,15 +158,16 @@ describe('createSourceAdapter', () => {
 
   describe('GitHub release-asset cache wiring', () => {
     const manifestUrl = 'https://api.github.com/repos/owner/repo/releases/assets/1';
+    const manifestText = 'id: demo\nname: Demo\nversion: 1.0.0';
     /** Answers the release list with one bundle release, and its manifest asset. */
     class ReleaseHttpClient implements HttpClient {
       public readonly requests: HttpRequest[] = [];
       public async fetch(request: HttpRequest): Promise<HttpResponse> {
         this.requests.push(request);
         const body = request.url === manifestUrl
-          ? 'id: demo\nname: Demo\nversion: 1.0.0'
+          ? manifestText
           : JSON.stringify([{ tag_name: 'demo-v1.0.0', name: 'demo', body: '', published_at: '2024-01-01T00:00:00Z', assets: [
-            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: 1 },
+            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: manifestText.length },
             { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/owner/repo/releases/assets/2', size: 1 }
           ] }]);
         return { statusCode: 200, body: new TextEncoder().encode(body), finalUrl: request.url, headers: {} };

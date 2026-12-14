@@ -61,7 +61,7 @@ function makeRelease(overrides: Record<string, unknown> = {}): Record<string, un
     name: 'Release Name',
     body: 'A release description.\n\nSecond paragraph.',
     assets: [
-      { name: 'deployment-manifest.yml', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/deployment-manifest.yml', url: MANIFEST_ASSET_URL, size: 128 },
+      { name: 'deployment-manifest.yml', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/deployment-manifest.yml', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(MANIFEST_YAML) },
       { name: 'bundle.zip', browser_download_url: 'https://github.com/owner/repo/releases/download/v1.0.0/bundle.zip', url: BUNDLE_ASSET_URL, size: 4096 }
     ],
     published_at: '2024-01-01T00:00:00Z',
@@ -333,6 +333,63 @@ describe('GitHubAdapter', () => {
       const broken = { get: () => Promise.reject(new Error('unreadable')), set: () => Promise.reject(new Error('read-only')) };
       const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: broken }).fetchBundles();
       expect(bundles[0].name).toBe('My Bundle');
+      expect(api.countOf('getText')).toBe(1);
+    });
+    // The release list gives each asset's size: a cached copy of another
+    // size (a truncated write, two windows writing at once) is not trusted,
+    // and a download of another size (an incomplete response) is not kept.
+    it('downloads again, and replaces, a cached manifest whose size is not the release asset\'s', async () => {
+      const truncated = MANIFEST_YAML.slice(0, MANIFEST_YAML.indexOf('\ndescription'));
+      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
+      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, truncated);
+      const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(bundles[0].description).toBe('From manifest');
+      expect(api.countOf('getText')).toBe(1);
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
+    });
+    it('does not keep a downloaded manifest whose size is not the release asset\'s', async () => {
+      const partial = MANIFEST_YAML.split('\n').slice(0, 2).join('\n'); // valid YAML, cut short
+      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, partial);
+      const cache = new MapReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
+    });
+    it('compares sizes in bytes, so a manifest with non-ASCII text is cached', async () => {
+      const text = MANIFEST_YAML.replace('My Bundle', 'Mon paquet é');
+      const release = makeRelease({ assets: [
+        { name: 'deployment-manifest.yml', browser_download_url: '', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(text) },
+        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
+      ] });
+      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [release]).seedText(MANIFEST_ASSET_URL, text);
+      const cache = new MapReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(text);
+    });
+    it('does not keep a manifest that is not a mapping', async () => {
+      const text = 'just a string';
+      const release = makeRelease({ assets: [
+        { name: 'deployment-manifest.yml', browser_download_url: '', url: MANIFEST_ASSET_URL, size: Buffer.byteLength(text) },
+        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
+      ] });
+      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [release]).seedText(MANIFEST_ASSET_URL, text);
+      const cache = new MapReleaseAssetCache();
+      const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(bundles[0].name).toBe('Release Name');
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
+    });
+    // A manual re-sync is the way out of a bad entry: it reads every manifest
+    // from GitHub once and overwrites what the cache holds.
+    it('after clearManifestCache(), the next sync downloads the manifests again and replaces the cached copies', async () => {
+      const wrong = MANIFEST_YAML.replace('From manifest', 'Wrong text ab');
+      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
+      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, wrong);
+      const adapter = new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache });
+      expect((await adapter.fetchBundles())[0].description).toBe('Wrong text ab');
+      adapter.clearManifestCache();
+      expect((await adapter.fetchBundles())[0].description).toBe('From manifest');
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
+      // The refresh is for the next sync only; later ones use the cache again.
+      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
       expect(api.countOf('getText')).toBe(1);
     });
     it('does not cache a manifest that cannot be parsed', async () => {

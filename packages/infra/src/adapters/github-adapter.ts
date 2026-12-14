@@ -102,6 +102,18 @@ export interface GitHubAdapterOptions {
 function parseManifest(asset: GitHubReleaseAsset, text: string): DeploymentManifest {
   return (asset.name.endsWith('.json') ? JSON.parse(text) : yaml.load(text)) as DeploymentManifest;
 }
+/**
+ * Whether `text` is all of the asset, as the release list sizes it in bytes:
+ * a truncated cache entry or an incomplete download is not.
+ * @param asset - The manifest asset, from a fresh release list.
+ * @param text - The manifest text.
+ */
+function isWholeAsset(asset: GitHubReleaseAsset, text: string): boolean {
+  return Buffer.byteLength(text, 'utf8') === asset.size;
+}
+function isMapping(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 function isManifestAssetName(name: string): boolean {
   return name === 'deployment-manifest.yml' || name === 'deployment-manifest.yaml' || name === 'deployment-manifest.json';
 }
@@ -170,6 +182,8 @@ export class GitHubAdapter extends BaseSourceAdapter {
 
   private readonly manifestCache = new Map<string, DeploymentManifest>();
   private cachedReleases: { releases: GitHubRelease[]; fetchedAt: number } | undefined;
+  /** Set by clearManifestCache(): the next sync downloads every manifest and replaces the stored copies. */
+  private refreshStoredManifests = false;
 
   public constructor(
     source: RegistrySource,
@@ -205,7 +219,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
     if (cached) {
       return cached;
     }
-    const stored = await this.readStoredManifest(asset);
+    const stored = this.refreshStoredManifests ? undefined : await this.readStoredManifest(asset);
     if (stored) {
       this.manifestCache.set(asset.url, stored);
       return stored;
@@ -213,19 +227,26 @@ export class GitHubAdapter extends BaseSourceAdapter {
     const text = await this.githubApi.getText(asset.url);
     const manifest = parseManifest(asset, text);
     this.manifestCache.set(asset.url, manifest);
-    await this.options.releaseAssetCache?.set(asset.url, text).catch(() => undefined);
+    if (isWholeAsset(asset, text) && isMapping(manifest)) {
+      await this.options.releaseAssetCache?.set(asset.url, text).catch(() => undefined);
+    }
     return manifest;
   }
 
   /**
-   * The manifest kept in the release-asset cache, or `undefined` on a miss,
-   * a cache failure, or text that no longer parses (then downloaded again).
+   * The manifest kept in the release-asset cache, or `undefined` (then
+   * downloaded again) on a miss, a cache failure, or text that is not the
+   * whole asset or does not parse to a mapping.
    * @param asset - The manifest asset.
    */
   private async readStoredManifest(asset: GitHubReleaseAsset): Promise<DeploymentManifest | undefined> {
     try {
       const text = await this.options.releaseAssetCache?.get(asset.url);
-      return text === undefined ? undefined : parseManifest(asset, text);
+      if (text === undefined || !isWholeAsset(asset, text)) {
+        return undefined;
+      }
+      const manifest = parseManifest(asset, text);
+      return isMapping(manifest) ? manifest : undefined;
     } catch {
       return undefined;
     }
@@ -323,6 +344,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
         }
       }
     }
+    this.refreshStoredManifests = false;
     return bundles;
   }
 
@@ -374,6 +396,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
       }
     }
 
+    this.refreshStoredManifests = false;
     return catalog;
   }
 
@@ -453,11 +476,13 @@ export class GitHubAdapter extends BaseSourceAdapter {
    * Clear the manifest cache. Called by consumers (e.g. a manual,
    * user-initiated source re-sync) that need to guarantee fresh data
    * rather than whatever was cached from an earlier `fetchBundles` call.
-   * The release-asset cache is kept: an asset's content never changes under
-   * its URL, and the release list fetched next names any new asset.
+   * The next sync also downloads every manifest again and replaces the
+   * copies in the release-asset cache, which is the way out of a bad entry;
+   * later syncs use the cache again.
    */
   public clearManifestCache(): void {
     this.manifestCache.clear();
+    this.refreshStoredManifests = true;
     this.cachedReleases = undefined;
   }
 }

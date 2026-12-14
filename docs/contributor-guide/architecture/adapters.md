@@ -97,8 +97,13 @@ optional `releaseAssetCache` dependency of `createSourceAdapter` (the
 `ReleaseAssetCache` port), it also keeps the manifest text beyond that, so a
 new adapter, a new window or a restart reads it from the cache instead of the
 API. GitHub never changes an asset's content under its URL (a replaced asset
-gets a new id), so entries are never invalidated; `clearManifestCache()`
-clears only the in-memory copy. A cache failure is treated as a miss.
+gets a new id), so entries are not invalidated by time. Each entry is checked
+against the asset's size in bytes from the fresh release list, and must parse
+to a mapping. A truncated entry (an interrupted write, two windows writing at
+once) is downloaded again and replaced, and an incomplete download is not
+kept. A cache failure is treated as a miss. `clearManifestCache()`, which a
+manual re-sync calls, makes the next sync download every manifest again and
+replace the cached copies; later syncs use the cache again.
 
 The extension passes `FileReleaseAssetCache`, one file per asset URL under
 `github-release-assets/` in the XDG cache folder
