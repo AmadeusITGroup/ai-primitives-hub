@@ -295,13 +295,17 @@ jobs:
         shell: bash
         working-directory: ${{ env.EXTENSION_DIR }}
         run: |
-          # Extract and validate package contents
-          unzip -l ${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix
-
-          # Verify package.json integrity
-          if command -v jq &> /dev/null; then
-            unzip -p ${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix extension/package.json | jq '.'
-          fi
+          # List the package contents and check that its package.json parses.
+          # Node with adm-zip (an extension dependency), not unzip, which the
+          # Windows runners do not have.
+          node -e '
+            const AdmZip = require("adm-zip");
+            const zip = new AdmZip(process.argv[1]);
+            for (const entry of zip.getEntries()) console.log(entry.entryName);
+            const manifest = zip.getEntry("extension/package.json");
+            if (!manifest) throw new Error("extension/package.json is missing from the VSIX");
+            console.log(JSON.stringify(JSON.parse(manifest.getData().toString("utf8")), null, 2));
+          ' "${{env.EXTENSION_NAME}}-${{ matrix.os }}-${{ matrix.node-version }}.vsix"
 
       - name: Upload extension artifacts
         if: ${{ matrix.node-version == env.NODE_VERSION }}
