@@ -12,6 +12,7 @@
  * do not require GitHub authentication; Skills keeps its existing silent policy.
  * @module adapters/infra-adapter-factory
  */
+import * as path from 'node:path';
 import {
   createSourceAdapter,
 } from '@ai-primitives-hub/app';
@@ -25,12 +26,14 @@ import type {
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
+  FileReleaseAssetCache,
   GhCliTokenProvider,
   NodeFileSystem,
   NodeHttpClient,
   NodeProcessRunner,
   normalizeSourceRoot,
   SystemClock,
+  XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import {
   HubTokenVault,
@@ -126,7 +129,11 @@ export function createRegistryAdapter(source: RegistrySource, vault?: SourceToke
  * @param vault
  */
 export function createCoreRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault): SourceAdapter {
-  const baseDeps = githubPromptingSourceTypes.has(source.type) ? promptingDeps : silentDeps;
+  // GitHub release manifests are kept in the user cache folder across
+  // sessions, so a new window does not request them from the API again.
+  // Resolved per adapter, so the XDG environment in effect is the one used.
+  const releaseAssetCache = new FileReleaseAssetCache(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets'), fs);
+  const baseDeps = { ...(githubPromptingSourceTypes.has(source.type) ? promptingDeps : silentDeps), releaseAssetCache };
   const deps: SourceAdapterFactoryDeps = vault === undefined
     ? baseDeps
     : {

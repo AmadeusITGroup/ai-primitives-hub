@@ -9,6 +9,7 @@ import type {
   ProcessResult,
   ProcessRunner,
   RegistrySource,
+  ReleaseAssetCache,
   TokenProvider,
 } from '@ai-primitives-hub/core';
 import {
@@ -152,6 +153,50 @@ describe('createSourceAdapter', () => {
       expect(adapter.type).toBe('artifactory');
       expect(factory).toHaveBeenCalledWith(source);
       expect(fallback.calls).toBe(0);
+    });
+  });
+
+  describe('GitHub release-asset cache wiring', () => {
+    const manifestUrl = 'https://api.github.com/repos/owner/repo/releases/assets/1';
+    /** Answers the release list with one bundle release, and its manifest asset. */
+    class ReleaseHttpClient implements HttpClient {
+      public readonly requests: HttpRequest[] = [];
+      public async fetch(request: HttpRequest): Promise<HttpResponse> {
+        this.requests.push(request);
+        const body = request.url === manifestUrl
+          ? 'id: demo\nname: Demo\nversion: 1.0.0'
+          : JSON.stringify([{ tag_name: 'demo-v1.0.0', name: 'demo', body: '', published_at: '2024-01-01T00:00:00Z', assets: [
+            { name: 'deployment-manifest.yml', browser_download_url: '', url: manifestUrl, size: 1 },
+            { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/owner/repo/releases/assets/2', size: 1 }
+          ] }]);
+        return { statusCode: 200, body: new TextEncoder().encode(body), finalUrl: request.url, headers: {} };
+      }
+    }
+    const store = (): ReleaseAssetCache => {
+      const entries = new Map<string, string>();
+      return {
+        get: (url) => Promise.resolve(entries.get(url)),
+        set: (url, text) => Promise.resolve(void entries.set(url, text))
+      };
+    };
+
+    it('gives GitHub adapters the release-asset cache, so a new adapter does not download a manifest again', async () => {
+      const httpClient = new ReleaseHttpClient();
+      const deps = makeDeps({ httpClient, releaseAssetCache: store() });
+      const source = makeSource({ type: 'github', url: 'https://github.com/owner/repo' });
+      await createSourceAdapter(source, deps).fetchBundles();
+      const bundles = await createSourceAdapter(source, deps).fetchBundles();
+      expect(bundles[0].name).toBe('Demo');
+      expect(httpClient.requests.filter((request) => request.url === manifestUrl)).toHaveLength(1);
+    });
+
+    it('downloads the manifest for each adapter without a release-asset cache', async () => {
+      const httpClient = new ReleaseHttpClient();
+      const deps = makeDeps({ httpClient });
+      const source = makeSource({ type: 'github', url: 'https://github.com/owner/repo' });
+      await createSourceAdapter(source, deps).fetchBundles();
+      await createSourceAdapter(source, deps).fetchBundles();
+      expect(httpClient.requests.filter((request) => request.url === manifestUrl)).toHaveLength(2);
     });
   });
 

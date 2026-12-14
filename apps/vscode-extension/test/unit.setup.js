@@ -59,33 +59,38 @@ function setupMocks() {
 // Setup mocks immediately
 setupMocks();
 
-/** The current test's XDG config folder and the value it replaced. */
-const xdgIsolation = { saved: undefined, temp: '' };
-
-// Outside a test (suite setup, module load) a run-wide XDG config folder is
-// used, so nothing ever reads or writes the real ~/.config.
-const runXdgConfigHome = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-config-run-'));
-process.env.XDG_CONFIG_HOME = runXdgConfigHome;
-process.on('exit', () => fs.rmSync(runXdgConfigHome, { recursive: true, force: true }));
-
+/** The XDG folders each test gets, and the values they replaced. */
+const XDG_VARIABLES = ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME'];
+const xdgIsolation = { saved: {}, temp: '' };
+// Outside a test (suite setup, module load) run-wide XDG config and cache
+// folders are used, so nothing ever reads or writes the real ~/.config or
+// ~/.cache (such as the GitHub release-asset cache).
+const runXdgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-run-'));
+process.env.XDG_CONFIG_HOME = path.join(runXdgHome, 'config');
+process.env.XDG_CACHE_HOME = path.join(runXdgHome, 'cache');
+process.on('exit', () => fs.rmSync(runXdgHome, { recursive: true, force: true }));
 // Export for use in tests if needed
 module.exports = {
   setupMocks,
   mockRelease,
   mockRepo,
-  // Each test gets its own XDG config folder, so the shared user record never
-  // touches the real ~/.config or leaks between tests.
+  // Each test gets its own XDG config and cache folders, so the shared user
+  // record and the caches never touch the real home folder or leak between tests.
   mochaHooks: {
     beforeEach() {
-      xdgIsolation.saved = process.env.XDG_CONFIG_HOME;
-      xdgIsolation.temp = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-config-'));
-      process.env.XDG_CONFIG_HOME = xdgIsolation.temp;
+      xdgIsolation.temp = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-xdg-'));
+      for (const name of XDG_VARIABLES) {
+        xdgIsolation.saved[name] = process.env[name];
+        process.env[name] = path.join(xdgIsolation.temp, name === 'XDG_CACHE_HOME' ? 'cache' : 'config');
+      }
     },
     afterEach() {
-      if (xdgIsolation.saved === undefined) {
-        delete process.env.XDG_CONFIG_HOME;
-      } else {
-        process.env.XDG_CONFIG_HOME = xdgIsolation.saved;
+      for (const name of XDG_VARIABLES) {
+        if (xdgIsolation.saved[name] === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = xdgIsolation.saved[name];
+        }
       }
       fs.rmSync(xdgIsolation.temp, { recursive: true, force: true });
     }

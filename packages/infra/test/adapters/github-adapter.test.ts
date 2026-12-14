@@ -1,5 +1,6 @@
 import type {
   RegistrySource,
+  ReleaseAssetCache,
 } from '@ai-primitives-hub/core';
 import {
   describe,
@@ -28,6 +29,23 @@ function makeSource(overrides: Partial<RegistrySource> = {}): RegistrySource {
   };
 }
 
+/** In-memory `ReleaseAssetCache`, shared by adapters to stand in for the on-disk one. */
+class MapReleaseAssetCache implements ReleaseAssetCache {
+  private readonly entries = new Map<string, string>();
+  public seed(url: string, text: string): this {
+    this.entries.set(url, text);
+    return this;
+  }
+
+  public get(url: string): Promise<string | undefined> {
+    return Promise.resolve(this.entries.get(url));
+  }
+
+  public set(url: string, text: string): Promise<void> {
+    this.entries.set(url, text);
+    return Promise.resolve();
+  }
+}
 const RELEASES_PATH = '/repos/owner/repo/releases';
 const REPO_PATH = '/repos/owner/repo';
 const MANIFEST_ASSET_URL = 'https://api.github.com/repos/owner/repo/releases/assets/1';
@@ -291,6 +309,41 @@ describe('GitHubAdapter', () => {
       expect(recordingApi.countOf('getText')).toBe(2);
     });
 
+    // A release asset's content never changes under its asset URL, so a
+    // manifest read once is kept by the release-asset cache across adapter
+    // instances (a new window, a restart) and costs no further API request.
+    it('reads a manifest from the release-asset cache instead of downloading it', async () => {
+      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]));
+      const cache = new MapReleaseAssetCache().seed(MANIFEST_ASSET_URL, MANIFEST_YAML);
+      const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(bundles[0]).toMatchObject({ id: 'owner-repo-my-collection-1.0.0', description: 'From manifest' });
+      expect(api.countOf('getText')).toBe(0);
+    });
+    it('stores a downloaded manifest in the release-asset cache, so another adapter does not download it again', async () => {
+      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
+      const cache = new MapReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(bundles[0].name).toBe('My Bundle');
+      expect(api.countOf('getText')).toBe(1);
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBe(MANIFEST_YAML);
+    });
+    it('still syncs when the release-asset cache cannot be read or written', async () => {
+      const api = new RecordingGitHubApi(new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease()]).seedText(MANIFEST_ASSET_URL, MANIFEST_YAML));
+      const broken = { get: () => Promise.reject(new Error('unreadable')), set: () => Promise.reject(new Error('read-only')) };
+      const bundles = await new GitHubAdapter(makeSource(), api, { releaseAssetCache: broken }).fetchBundles();
+      expect(bundles[0].name).toBe('My Bundle');
+      expect(api.countOf('getText')).toBe(1);
+    });
+    it('does not cache a manifest that cannot be parsed', async () => {
+      const api = new FakeGitHubApi().seedJson(RELEASES_PATH, [makeRelease({ assets: [
+        { name: 'deployment-manifest.json', browser_download_url: '', url: MANIFEST_ASSET_URL, size: 1 },
+        { name: 'bundle.zip', browser_download_url: '', url: BUNDLE_ASSET_URL, size: 1 }
+      ] })]).seedText(MANIFEST_ASSET_URL, '{ not json');
+      const cache = new MapReleaseAssetCache();
+      await new GitHubAdapter(makeSource(), api, { releaseAssetCache: cache }).fetchBundles();
+      expect(await cache.get(MANIFEST_ASSET_URL)).toBeUndefined();
+    });
     it('wraps a releases-list failure with a descriptive error', async () => {
       await expect(new GitHubAdapter(makeSource(), new FakeGitHubApi()).fetchBundles()).rejects.toThrow(
         'Failed to fetch bundles from GitHub'

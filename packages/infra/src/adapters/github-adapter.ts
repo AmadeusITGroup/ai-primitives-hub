@@ -23,6 +23,7 @@ import type {
   Bundle,
   GitHubApi,
   RegistrySource,
+  ReleaseAssetCache,
   SourceMetadata,
   ValidationResult,
 } from '@ai-primitives-hub/core';
@@ -90,6 +91,17 @@ interface DeploymentManifest {
   mcpInputs?: unknown[];
 }
 
+export interface GitHubAdapterOptions {
+  /**
+   * Keeps the manifests read from release assets beyond this adapter
+   * instance, so syncing the source again in a new session costs one
+   * request (the release list) instead of one per release.
+   */
+  releaseAssetCache?: ReleaseAssetCache;
+}
+function parseManifest(asset: GitHubReleaseAsset, text: string): DeploymentManifest {
+  return (asset.name.endsWith('.json') ? JSON.parse(text) : yaml.load(text)) as DeploymentManifest;
+}
 function isManifestAssetName(name: string): boolean {
   return name === 'deployment-manifest.yml' || name === 'deployment-manifest.yaml' || name === 'deployment-manifest.json';
 }
@@ -161,7 +173,8 @@ export class GitHubAdapter extends BaseSourceAdapter {
 
   public constructor(
     source: RegistrySource,
-    private readonly githubApi: GitHubApi
+    private readonly githubApi: GitHubApi,
+    private readonly options: GitHubAdapterOptions = {}
   ) {
     super(source);
     if (!GitHubAdapter.isValidGitHubUrl(source.url)) {
@@ -192,10 +205,30 @@ export class GitHubAdapter extends BaseSourceAdapter {
     if (cached) {
       return cached;
     }
+    const stored = await this.readStoredManifest(asset);
+    if (stored) {
+      this.manifestCache.set(asset.url, stored);
+      return stored;
+    }
     const text = await this.githubApi.getText(asset.url);
-    const manifest = (asset.name.endsWith('.json') ? JSON.parse(text) : yaml.load(text)) as DeploymentManifest;
+    const manifest = parseManifest(asset, text);
     this.manifestCache.set(asset.url, manifest);
+    await this.options.releaseAssetCache?.set(asset.url, text).catch(() => undefined);
     return manifest;
+  }
+
+  /**
+   * The manifest kept in the release-asset cache, or `undefined` on a miss,
+   * a cache failure, or text that no longer parses (then downloaded again).
+   * @param asset - The manifest asset.
+   */
+  private async readStoredManifest(asset: GitHubReleaseAsset): Promise<DeploymentManifest | undefined> {
+    try {
+      const text = await this.options.releaseAssetCache?.get(asset.url);
+      return text === undefined ? undefined : parseManifest(asset, text);
+    } catch {
+      return undefined;
+    }
   }
 
   private async processRelease(release: GitHubRelease, owner: string, repo: string): Promise<Bundle | undefined> {
@@ -420,6 +453,8 @@ export class GitHubAdapter extends BaseSourceAdapter {
    * Clear the manifest cache. Called by consumers (e.g. a manual,
    * user-initiated source re-sync) that need to guarantee fresh data
    * rather than whatever was cached from an earlier `fetchBundles` call.
+   * The release-asset cache is kept: an asset's content never changes under
+   * its URL, and the release list fetched next names any new asset.
    */
   public clearManifestCache(): void {
     this.manifestCache.clear();

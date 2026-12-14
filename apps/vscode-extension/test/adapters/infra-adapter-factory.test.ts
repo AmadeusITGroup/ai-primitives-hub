@@ -3,6 +3,8 @@
  */
 
 import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import nock from 'nock';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
@@ -102,6 +104,31 @@ suite('createRegistryAdapter', () => {
     await adapter.validate().catch(() => undefined);
 
     assert.ok(getSessionStub.calledWith('github', ['repo'], { createIfNone: true }));
+  });
+
+  // XDG_CACHE_HOME is a per-test temp folder (test/unit.setup.js), so the
+  // release-asset cache starts empty and never touches the real ~/.cache.
+  test('a GitHub adapter built later reads a manifest kept on disk instead of requesting it again', async () => {
+    const manifestPath = '/repos/cache-owner/cache-repo/releases/assets/101';
+    const release = {
+      tag_name: 'demo-v1.0.0', name: 'Release name', body: '', published_at: '2024-01-01T00:00:00Z',
+      assets: [
+        { name: 'deployment-manifest.yml', browser_download_url: '', url: `https://api.github.com${manifestPath}`, size: 1 },
+        { name: 'bundle.zip', browser_download_url: '', url: 'https://api.github.com/repos/cache-owner/cache-repo/releases/assets/102', size: 1 }
+      ]
+    };
+    nock.cleanAll();
+    nock('https://api.github.com').persist().get('/repos/cache-owner/cache-repo/releases').reply(200, [release]);
+    const manifest = nock('https://api.github.com').get(manifestPath).once().reply(200, 'id: demo\nname: Name from manifest\nversion: 1.0.0');
+    nock('https://api.github.com').persist().get(manifestPath).reply(500);
+    const source = makeSource({ type: 'github', url: 'https://github.com/cache-owner/cache-repo' });
+
+    await createRegistryAdapter(source).fetchBundles();
+    const bundles = await createRegistryAdapter(source).fetchBundles();
+
+    assert.ok(manifest.isDone());
+    assert.strictEqual(bundles[0].name, 'Name from manifest');
+    assert.ok(fs.readdirSync(path.join(process.env.XDG_CACHE_HOME ?? '', 'ai-primitives-hub', 'github-release-assets')).length > 0);
   });
 
   test('uses a silent GitHub session lookup for a skills source', async () => {

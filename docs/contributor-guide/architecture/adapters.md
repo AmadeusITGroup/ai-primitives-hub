@@ -85,6 +85,26 @@ The extension supplies its VS Code GitHub-session bridge followed by the
 GitHub CLI provider. The CLI supplies its own available providers. See
 [Authentication](./authentication.md).
 
+## GitHub Release Manifests
+
+A `github` sync costs one request for the release list, plus one per release
+for its `deployment-manifest` asset, read through the API asset URL. A source
+with many releases, or a hub with many sources, can therefore use a large
+share of the hourly REST quota on every sync.
+
+`GitHubAdapter` keeps each manifest in memory for its own lifetime. With the
+optional `releaseAssetCache` dependency of `createSourceAdapter` (the
+`ReleaseAssetCache` port), it also keeps the manifest text beyond that, so a
+new adapter, a new window or a restart reads it from the cache instead of the
+API. GitHub never changes an asset's content under its URL (a replaced asset
+gets a new id), so entries are never invalidated; `clearManifestCache()`
+clears only the in-memory copy. A cache failure is treated as a miss.
+
+The extension passes `FileReleaseAssetCache`, one file per asset URL under
+`github-release-assets/` in the XDG cache folder
+(`~/.cache/ai-primitives-hub` by default). The folder can be deleted at any
+time; the next sync downloads the manifests again.
+
 ## Adding a Source Type
 
 1. Add or extend the source/domain type in `packages/core`.
