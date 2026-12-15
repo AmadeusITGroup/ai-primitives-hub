@@ -21,6 +21,7 @@ import {
   type MigrationReport,
   orderConfiguredSources,
   prepareMcpServers,
+  PreviewRecordFs,
   readLockfile,
   type RecordHubInput,
   recordHubsOf,
@@ -868,20 +869,23 @@ const toPreparedUninstall = async (parts: PreparedUninstallParts): Promise<Prepa
  * @param target - Repository-scope target.
  * @param options - Record files already selected (`uninstall --lockfile`) and the preview flag.
  * @param options.locations - The selected record files.
- * @param options.dryRun - `true` for `--dry-run`, which never migrates.
- * @param fs - Filesystem port.
+ * @param options.dryRun - `true` for `--dry-run`, which migrates only in memory and writes nothing.
+ * @param diskFs - Filesystem port.
  * @throws {RegistryError} A `RECORD.*` error naming the file; nothing was removed.
  */
 export const prepareRepositoryUninstall = async (
   ctx: Context,
   target: Target,
   options: { locations?: readonly RecordLocation[]; dryRun?: boolean } = {},
-  fs: RecordFs = new NodeRecordFs()
+  diskFs: RecordFs = new NodeRecordFs()
 ): Promise<PreparedRepositoryUninstall> => {
+  // A dry run migrates in memory, so it sees the files older lockfiles list as the install will.
+  const fs = options.dryRun === true ? new PreviewRecordFs(diskFs) : diskFs;
   try {
     const { store, service, locations, location, exclusion } = await openRepositoryRecords(ctx, target, fs, options.locations);
     const given = options.locations !== undefined && options.locations.length > 0;
-    const migration = options.dryRun === true || given ? undefined : await migrateLevel({ store, fs, targets: locations, env: ctx.env });
+    const migrated = given ? undefined : await migrateLevel({ store, fs, targets: locations, env: ctx.env });
+    const migration = options.dryRun === true ? undefined : migrated;
     return await toPreparedUninstall({
       location,
       locations,
@@ -930,21 +934,24 @@ const oldUserLockfilePaths = async (ctx: Context, target: Target, home: string):
  * @param ctx - CLI context.
  * @param target - User-scope target.
  * @param options - Preview flag.
- * @param options.dryRun - `true` for `--dry-run`, which never migrates.
- * @param fs - Filesystem port.
+ * @param options.dryRun - `true` for `--dry-run`, which migrates only in memory and writes nothing.
+ * @param diskFs - Filesystem port.
  * @throws {RegistryError} A `RECORD.*` error naming the file; nothing was removed.
  */
 export const prepareUserUninstall = async (
   ctx: Context,
   target: Target,
   options: { dryRun?: boolean } = {},
-  fs: RecordFs = new NodeRecordFs()
+  diskFs: RecordFs = new NodeRecordFs()
 ): Promise<PreparedRepositoryUninstall> => {
+  // A dry run migrates in memory, so it sees the files the old user lockfile lists as the install will.
+  const fs = options.dryRun === true ? new PreviewRecordFs(diskFs) : diskFs;
   const { store, service } = createRecordServices(fs);
   try {
     const location = userRecordLocation(store, ctx.env);
     await store.load(location);
-    const migration = options.dryRun === true ? undefined : await migrateLevel({ store, fs, targets: [location], env: ctx.env });
+    const migrated = await migrateLevel({ store, fs, targets: [location], env: ctx.env });
+    const migration = options.dryRun === true ? undefined : migrated;
     const { record } = await store.load(location);
     const entries = await service.entriesForTool([location], target.type);
     // Once the old user lockfile was imported, the user level no longer reads it.
@@ -1002,7 +1009,7 @@ export const checkRecordSourceHub = async (
  * @param target - Effective target.
  * @param options - Selected files and the preview flag.
  * @param options.locations - Repository level only: record files selected by `--lockfile`.
- * @param options.dryRun - `true` for `--dry-run`, which never migrates.
+ * @param options.dryRun - `true` for `--dry-run`, which migrates only in memory and writes nothing.
  * @returns The prepared record; `undefined` for a target that keeps the old lockfile.
  * @throws {RegistryError} A `RECORD.*` error naming the file; nothing was removed.
  */

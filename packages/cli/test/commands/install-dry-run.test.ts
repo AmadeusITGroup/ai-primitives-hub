@@ -35,6 +35,7 @@ import {
   makeRun,
   recordPathIn,
   writeLocalFooBundle,
+  writeOldLockfile,
 } from '../helpers/install-record-fixtures';
 
 interface Envelope {
@@ -126,6 +127,22 @@ describe('install --dry-run', () => {
     });
     expect(await readFile(prompt(), 'utf8')).toBe(before);
     expect(await readFile(recordPathIn(workspace), 'utf8').catch(() => null)).toBe(recordBefore);
+  });
+
+  it('treats the files an older lockfile lists for the bundle as the install does, and migrates nothing', async () => {
+    await mkdir(path.dirname(prompt()), { recursive: true });
+    await writeFile(prompt(), '# From an earlier release\n');
+    const oldLock = path.join(workspace, 'prompt-registry.lock.json');
+    const oldText = await writeOldLockfile(oldLock, { 'local-foo': { version: '0.9.0', files: ['.github/prompts/hello.prompt.md'] } });
+
+    const dryRun = await run(['install', 'local-foo', '--from', fooDir, '--target', 'repo-vscode', '--dry-run', '-o', 'json']);
+
+    expect(dryRun.exitCode, dryRun.stdout).toBe(0);
+    expect(json(dryRun.stdout).data?.files).toContain(prompt());
+    expect(await readFile(oldLock, 'utf8')).toBe(oldText);
+    expect(await readFile(recordPathIn(workspace), 'utf8').catch(() => null)).toBeNull();
+    expect(await readFile(prompt(), 'utf8')).toBe('# From an earlier release\n');
+    expect((await run(['install', 'local-foo', '--from', fooDir, '--target', 'repo-vscode', '-o', 'json'])).exitCode).toBe(0);
   });
 
   it('with --force, lists the files it would replace and changes nothing', async () => {
