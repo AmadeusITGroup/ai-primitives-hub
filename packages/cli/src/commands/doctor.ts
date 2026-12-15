@@ -42,7 +42,7 @@ import {
 } from '../framework';
 import {
   CHANGED_FILE_LABEL,
-  readRecordStatus,
+  readRecordStatusDetail,
 } from './status';
 
 /**
@@ -405,16 +405,22 @@ const checkProjectConfig = async (ctx: Context, verbose: boolean): Promise<Docto
 const checkInstalledFiles = async (ctx: Context, verbose: boolean): Promise<DoctorCheck> => {
   const logs = createLogger(verbose);
   try {
-    const { entries, records } = await readRecordStatus(ctx);
+    const { status: { entries, records }, unchecked } = await readRecordStatusDetail(ctx);
     log(logs, 'output', `records: ${records.join(', ')}`);
     const changed = entries.filter((row) => (row.changedFiles?.length ?? 0) > 0);
     if (changed.length === 0) {
+      const checked = entries.length - (unchecked?.bundleIds.length ?? 0);
+      const notChecked = unchecked === undefined
+        ? ''
+        : ` ${unchecked.bundleIds.length} bundle${unchecked.bundleIds.length === 1 ? '' : 's'} listed only in ${path.basename(unchecked.lockfile)} `
+          + `${unchecked.bundleIds.length === 1 ? 'was' : 'were'} not checked: ${unchecked.bundleIds.join(', ')}.`;
       return {
         name: 'installed-files',
         status: 'ok',
-        detail: entries.length === 0
+        detail: (entries.length === 0
           ? 'No installed bundles recorded.'
-          : `Every file of ${entries.length} record entr${entries.length === 1 ? 'y' : 'ies'} is as installed.`,
+          : (checked === 0 ? 'No record entry to check.' : `Every file of ${checked} record entr${checked === 1 ? 'y' : 'ies'} is as installed.`))
+        + notChecked,
         logs
       };
     }

@@ -178,12 +178,28 @@ async function runStatus(ctx: Context, fmt: OutputFormat, verbose: boolean): Pro
   }
 }
 
+/** The record fields of `status`, with the bundles whose files were not checked. */
+export interface RecordStatusDetail {
+  status: Pick<StatusData, 'level' | 'records' | 'entries'>;
+  /** Bundles listed only in the old lockfile, whose files are not checked. */
+  unchecked?: { lockfile: string; bundleIds: string[] };
+}
+
 /**
  * The `level`, `records` and `entries` fields for `status`, with old-file-only bundles under tool `unknown`.
  * @param ctx CLI context.
  * @throws {RegistryError} A `RECORD.*` error naming the file.
  */
 export async function readRecordStatus(ctx: Context): Promise<Pick<StatusData, 'level' | 'records' | 'entries'>> {
+  return (await readRecordStatusDetail(ctx)).status;
+}
+
+/**
+ * {@link readRecordStatus}, also naming the bundles whose files were not checked.
+ * @param ctx CLI context.
+ * @throws {RegistryError} A `RECORD.*` error naming the file.
+ */
+export async function readRecordStatusDetail(ctx: Context): Promise<RecordStatusDetail> {
   const prepared = await prepareRecordSelection(ctx, { command: 'status' });
   const { selection, service, fs } = prepared;
   const entries = await service.listEntries(selection.locations, { checkFiles: true });
@@ -197,7 +213,10 @@ export async function readRecordStatus(ctx: Context): Promise<Pick<StatusData, '
   }
   entries.sort((left, right) => compareCodeUnits(left.bundleId, right.bundleId) || compareCodeUnits(left.tool, right.tool));
   const { level, records } = await recordOutputFields(selection, fs, old?.lockPath);
-  return { level, records, entries };
+  return {
+    status: { level, records, entries },
+    ...(old === undefined || old.bundleIds.length === 0 ? {} : { unchecked: { lockfile: old.lockPath, bundleIds: old.bundleIds.toSorted(compareCodeUnits) } })
+  };
 }
 
 /**

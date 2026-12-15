@@ -37,6 +37,7 @@ import {
   initGitRoot,
   makeRun,
   writeLocalFooBundle,
+  writeOldLockfile,
 } from '../helpers/install-record-fixtures';
 
 const PROMPT = '.github/prompts/hello.prompt.md';
@@ -74,6 +75,15 @@ describe('installed files in status and doctor', () => {
     expect(status.status).toBe('ok');
     expect(status.data.entries[0]).not.toHaveProperty('changedFiles');
     expect(await installedFilesCheck()).toMatchObject({ status: 'ok' });
+  });
+
+  it('says in doctor that a bundle listed only in the old lockfile was not checked', async () => {
+    await writeOldLockfile(path.join(workspace, 'prompt-registry.lock.json'), { 'old-only': { version: '0.1.0', sourceId: 's' } });
+
+    expect(await installedFilesCheck()).toEqual(expect.objectContaining({
+      status: 'ok',
+      detail: 'Every file of 1 record entry is as installed. 1 bundle listed only in prompt-registry.lock.json was not checked: old-only.'
+    }));
   });
 
   it.each([
