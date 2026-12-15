@@ -87,10 +87,12 @@ import {
   type BundleMcpServers,
   checkRepositoryInstallMcp,
   Command,
+  conflictingFilesOf,
   type Context,
   createHttpClientAndTokens,
   createHubManager,
   DESTINATION_CONFLICT_HINT,
+  destinationConflictsOf,
   failWith,
   formatOutput,
   installDestinationWritePolicy,
@@ -500,20 +502,6 @@ interface ProfileBundleFailure {
 }
 
 /**
- * The destinations behind a `BUNDLE.DESTINATION_CONFLICT` error, from
- * either the writers' or `writeBundleSafely`'s conflict error.
- * @param err Error thrown by the install.
- * @returns The conflicts, or `undefined` for any other error.
- */
-function destinationConflictsOf(err: unknown): InstallDestinationConflict[] | undefined {
-  if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'BUNDLE.DESTINATION_CONFLICT') {
-    return undefined;
-  }
-  const conflicts = (err as { conflicts?: unknown }).conflicts;
-  return Array.isArray(conflicts) ? [...conflicts as InstallDestinationConflict[]] : undefined;
-}
-
-/**
  * Fetch, validate, and write one profile bundle into one target,
  * mirroring `install.ts`'s `performRemoteInstall` but sourced from an
  * already-resolved `RegistrySource` (from `HubManager.listSources`)
@@ -882,9 +870,7 @@ function requiredBundleMissingError(
       hint: DESTINATION_CONFLICT_HINT + unrecorded,
       context: {
         ...context,
-        conflictingFiles: conflicts
-          .map((c) => ({ path: c.path, reason: c.reason, ...(c.ownerBundleId === undefined ? {} : { owner: c.ownerBundleId }) }))
-          .toSorted((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)))
+        conflictingFiles: conflictingFilesOf(conflicts)
       }
     });
   }

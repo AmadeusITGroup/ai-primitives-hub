@@ -119,7 +119,11 @@ describe('install --dry-run', () => {
 
     expect(dryRun.exitCode).toBe(1);
     expect(json(dryRun.stdout).errors).toEqual(json(real.stdout).errors);
-    expect(json(dryRun.stdout).errors[0]).toMatchObject({ code: 'BUNDLE.DESTINATION_CONFLICT', hint: expect.stringContaining('--force') });
+    expect(json(dryRun.stdout).errors[0]).toMatchObject({
+      code: 'BUNDLE.DESTINATION_CONFLICT',
+      hint: expect.stringContaining('--force'),
+      context: { conflictingFiles: [expect.objectContaining({ path: prompt(), reason: expect.any(String) })] }
+    });
     expect(await readFile(prompt(), 'utf8')).toBe(before);
     expect(await readFile(recordPathIn(workspace), 'utf8').catch(() => null)).toBe(recordBefore);
   });

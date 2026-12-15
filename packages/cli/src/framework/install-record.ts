@@ -147,6 +147,38 @@ export const installDestinationWritePolicy = async (
   };
 };
 
+/**
+ * The destinations behind a `BUNDLE.DESTINATION_CONFLICT` error, from
+ * either the writers' or `writeBundleSafely`'s conflict error.
+ * @param err Error thrown by the install.
+ * @returns The conflicts, or `undefined` for any other error.
+ */
+export function destinationConflictsOf(err: unknown): InstallDestinationConflict[] | undefined {
+  if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'BUNDLE.DESTINATION_CONFLICT') {
+    return undefined;
+  }
+  const conflicts = (err as { conflicts?: unknown }).conflicts;
+  return Array.isArray(conflicts) ? [...conflicts as InstallDestinationConflict[]] : undefined;
+}
+
+/**
+ * Conflicts as the `conflictingFiles` error context of `-o json`, sorted by path.
+ * @param conflicts Conflicting destinations.
+ * @returns One `{ path, reason, owner? }` per conflict.
+ */
+export const conflictingFilesOf = (conflicts: readonly InstallDestinationConflict[]): { path: string; reason: string; owner?: string }[] => conflicts
+  .map((c) => ({ path: c.path, reason: c.reason, ...(c.ownerBundleId === undefined ? {} : { owner: c.ownerBundleId }) }))
+  .toSorted((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)));
+
+/**
+ * The `conflictingFiles` error context for a `BUNDLE.DESTINATION_CONFLICT` error; empty for any other error.
+ * @param err Error thrown by the install.
+ */
+export const conflictingFilesContext = (err: unknown): { conflictingFiles?: ReturnType<typeof conflictingFilesOf> } => {
+  const conflicts = destinationConflictsOf(err);
+  return conflicts === undefined ? {} : { conflictingFiles: conflictingFilesOf(conflicts) };
+};
+
 /** How to get past `BUNDLE.DESTINATION_CONFLICT`, for every conflict reason. */
 export const DESTINATION_CONFLICT_HINT = 'Re-run with `--force` to overwrite these files; save any local edits first. '
   + 'Files owned by another bundle then belong to this one.';

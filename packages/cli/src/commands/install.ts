@@ -105,6 +105,7 @@ import {
   checkRepositoryInstallMcp,
   Command,
   configuredRecordSources,
+  conflictingFilesContext,
   type Context,
   createHubManager,
   createLayoutLoader,
@@ -1362,7 +1363,7 @@ async function performLocalInstall(
       code,
       message: `install: ${(cause as Error).message}`,
       hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.'),
-      context: { from: opts.from },
+      context: { from: opts.from, ...conflictingFilesContext(cause) },
       cause: cause instanceof Error ? cause : undefined
     });
   }
@@ -1952,7 +1953,8 @@ async function performRemoteInstall(
         mode: 'imperative-remote',
         bundle: opts.bundle,
         source: opts.source,
-        target: opts.target
+        target: opts.target,
+        ...conflictingFilesContext(cause)
       },
       cause: cause instanceof Error ? cause : undefined
     });
