@@ -449,6 +449,10 @@ async function planDryRunInstall(
   const writer = createWriterFactory(ctx, opts)(target);
   const skipUnsupported = opts.skipUnsupported === true;
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported, conflictPolicy });
+  // Without --skip-unsupported, fail on what the install checks first.
+  if (!skipUnsupported && plan.firstStop === 'unsupported') {
+    throw new TargetWriteRejectedError(plan.skipped);
+  }
   if (plan.conflicts.length > 0) {
     throw new TargetWriteConflictError(plan.conflicts);
   }

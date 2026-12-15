@@ -163,6 +163,12 @@ export interface BundleWritePlan {
   conflicts: InstallDestinationConflict[];
   /** Existing files the write would replace because the policy sets `force`. */
   overwritten: InstallDestinationConflict[];
+  /**
+   * The failure an install without `skipUnsupported` stops on first: the
+   * manifest items are checked before the path-routed files, each for files
+   * in the way before content the target cannot hold.
+   */
+  firstStop?: 'conflict' | 'unsupported';
 }
 
 /**
@@ -202,11 +208,15 @@ export async function planBundleWrite(
   const destinations = plans.every((plan) => plan.destinations !== undefined)
     ? plans.flatMap((plan) => plan.destinations ?? [])
     : undefined;
+  const firstStop = plans
+    .map((plan) => ((plan.conflicts?.length ?? 0) > 0 ? 'conflict' as const : (plan.skipped.length > 0 ? 'unsupported' as const : undefined)))
+    .find((stop) => stop !== undefined);
   return {
     ...(destinations === undefined || plans.length === 0 ? {} : { destinations }),
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),
-    overwritten: plans.flatMap((plan) => plan.overwritten ?? [])
+    overwritten: plans.flatMap((plan) => plan.overwritten ?? []),
+    ...(firstStop === undefined ? {} : { firstStop })
   };
 }
 

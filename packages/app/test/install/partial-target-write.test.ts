@@ -376,3 +376,46 @@ describe('planBundleWrite', () => {
     expect(await fs.readFile(destination)).toBe('# Mine');
   });
 });
+
+describe('planBundleWrite stop order', () => {
+  const policy = { bundleId: 'sample', owners: [] };
+  const mine = async (fs: ListingFileSystem, destination: string): Promise<void> => {
+    await fs.writeFile(destination, '# Mine');
+  };
+
+  it.each([
+    {
+      name: 'an item the target cannot hold before a routed file in the way',
+      target: (): Target => kiroTarget(['prompt']),
+      files: (): Map<string, Uint8Array> => new Map([
+        ['deployment-manifest.yml', text('id: sample\n')],
+        ['instructions/rules.instructions.md', text('# Rules')],
+        ['prompts/a.prompt.md', text('# A')]
+      ]),
+      manifest: (): ValidatedManifest => ({
+        id: 'sample', version: '1.0.0', name: 'Sample', prompts: [{ id: 'rules', name: 'Rules', file: 'instructions/rules.instructions.md', type: 'instructions' }]
+      }),
+      firstStop: 'unsupported',
+      code: 'BUNDLE.UNSUPPORTED_CONTENT'
+    },
+    {
+      name: 'a file in the way before content the target cannot hold, in one stage',
+      target: (): Target => kiroTarget(),
+      files: pathRoutedBundle,
+      manifest: pathRoutedManifest,
+      firstStop: 'conflict',
+      code: 'BUNDLE.DESTINATION_CONFLICT'
+    }
+  ])('reports the error the install stops on first: $name', async ({ target, files, manifest, firstStop, code }) => {
+    const fs = new ListingFileSystem();
+    await mine(fs, localPath(kiroDir, 'steering', 'a.prompt.md'));
+
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), target(), files(), manifest(), { conflictPolicy: policy });
+
+    expect(plan.conflicts).not.toEqual([]);
+    expect(plan.skipped).not.toEqual([]);
+    expect(plan.firstStop).toBe(firstStop);
+    await expect(writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), target(), files(), manifest(), { conflictPolicy: policy }))
+      .rejects.toMatchObject({ code });
+  });
+});
