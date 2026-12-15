@@ -15,6 +15,7 @@ export * from './map-tool-to-target';
 export * from './mcp-servers';
 export * from './modified-files';
 export * from './plan-record-entries';
+export * from './preview-record-fs';
 export * from './record-file-shape';
 export * from './record-hub';
 export * from './record-identity';
