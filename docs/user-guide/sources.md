@@ -29,6 +29,10 @@ The `local-awesome-copilot` source includes the entire directory of each skill l
 
 Raw-byte packaging also applies to files included by `local`, `local-skills`, `local-apm`, and `apm` sources. This preserves binary assets without changing which files each source includes: APM sources recursively package `.apm/` contents and select supported prompt files elsewhere. Local skill installations that use symlinks continue to link directly to the source files.
 
+### Skills sources in the CLI
+
+The CLI installs a skill from a `skills` or `local-skills` source by its folder name (`install my-skill --source <source-id>`) or by the bundle id the hub lists (`skills-<owner>-<repo>-<skill>` or `local-skills-<folder>-<skill>`); `profile install`, `profile activate` and record replay do the same. The whole skill folder, binary files included, is installed under the target's `skills/<skill>/` folder. A folder without `SKILL.md` is not a skill. A `skills` source is read from its `config.branch`, or from the repository's default branch when none is set.
+
 ### Artifactory sources
 
 An Artifactory source uses a credential-free HTTPS repository root and a static `index-v1.json` file by default. For local development only, `http://localhost`, `http://127.0.0.1`, and `http://[::1]` are accepted with a warning; non-loopback HTTP remains rejected. The index references each bundle's manifest and ZIP archive with a relative path, size, and lowercase SHA-256 digest. Custom index paths can be configured with `indexFile`.

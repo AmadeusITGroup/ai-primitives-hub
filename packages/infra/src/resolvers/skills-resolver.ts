@@ -43,6 +43,9 @@ import {
   createAwesomeCopilotManifest,
 } from '../adapters/awesome-copilot-manifest';
 import {
+  resolveLocalPath,
+} from '../adapters/local-path';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -127,7 +130,7 @@ export class SkillsBundleResolver implements BundleResolver {
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
-    const skillRoot = `${skillsPath}/${spec.bundleId}`;
+    const [owner, repo] = this.opts.repoSlug.split('/');
     const entries: ZipEntry[] = [];
     let foundAny = false;
     const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -148,36 +151,21 @@ export class SkillsBundleResolver implements BundleResolver {
         }
       }
     };
-    await walk(skillRoot, '');
-    if (!foundAny) {
+    // A candidate is a skill only with a SKILL.md at its root.
+    let skillId: string | undefined;
+    for (const candidate of skillIdCandidates(spec.bundleId, `skills-${owner}-${repo}-`)) {
+      entries.length = 0;
+      foundAny = false;
+      await walk(`${skillsPath}/${candidate}`, '');
+      if (entries.some((entry) => entry.path === 'SKILL.md')) {
+        skillId = candidate;
+        break;
+      }
+    }
+    if (!foundAny || skillId === undefined) {
       return null;
     }
-    // Derive id/version/name from SKILL.md frontmatter when present.
-    const skillMd = entries.find((e) => /(^|\/)SKILL\.md$/i.test(e.path));
-    const meta = skillMd === undefined
-      ? { name: spec.bundleId, description: '' }
-      : parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
-    const manifestVersion = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-      ? '0.0.0'
-      : spec.bundleVersion;
-    const manifest = `id: ${spec.bundleId}\n`
-      + `version: ${manifestVersion}\n`
-      + `name: ${quote(meta.name)}\n`
-      + (meta.description.length > 0 ? `description: ${quote(meta.description)}\n` : '');
-    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
-    const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`);
-    return {
-      ref: {
-        sourceId,
-        sourceType: 'skills',
-        bundleId: spec.bundleId,
-        bundleVersion: manifestVersion,
-        installed: false
-      },
-      downloadUrl: '',
-      inlineBytes: zipBytes
-    };
+    return skillInstallable(spec, skillId, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
   }
 }
 
@@ -194,7 +182,8 @@ export interface LocalSkillsResolverOptions {
 
 /**
  * Local-filesystem skills resolver. Same convention but reads from a local clone of the
- * skills repo. The `rootPath` may be absolute or `file://`-prefixed.
+ * skills repo. The `rootPath` may be an absolute path or a `file://` URL, read as
+ * `resolveLocalPath` reads it for source validation.
  */
 export class LocalSkillsBundleResolver implements BundleResolver {
   public constructor(private readonly opts: LocalSkillsResolverOptions) {}
@@ -205,59 +194,22 @@ export class LocalSkillsBundleResolver implements BundleResolver {
    * @returns Installable, or null when the directory is missing.
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
-    const root = stripFileScheme(this.opts.rootPath);
+    const root = resolveLocalPath(this.opts.rootPath);
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
-    const skillRoot = path.join(root, skillsPath, spec.bundleId);
-    const entries: ZipEntry[] = [];
-    const walk = async (abs: string, prefix: string): Promise<void> => {
-      if (!(await this.opts.fs.exists(abs))) {
-        return;
+    const candidates = skillIdCandidates(spec.bundleId, `local-skills-${path.basename(root)}-`);
+    // A candidate is a skill only when the files it packs have a SKILL.md at the root.
+    let skillId = spec.bundleId;
+    let entries: ZipEntry[] = [];
+    for (const candidate of candidates) {
+      const skillRoot = path.join(root, skillsPath, candidate);
+      const files = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
+      if (files.some((file) => file.path === 'SKILL.md')) {
+        skillId = candidate;
+        entries = files;
+        break;
       }
-      const items = await this.opts.fs.readDir(abs);
-      for (const name of items) {
-        const child = path.join(abs, name);
-        const localPath = `${prefix}${name}`;
-        // Heuristic: if readDir returns a name without an extension,
-        // try as a directory first by attempting to read it.
-        try {
-          await this.opts.fs.readDir(child);
-          // Successful readDir → directory.
-          await walk(child, `${localPath}/`);
-        } catch {
-          const text = await this.opts.fs.readFile(child);
-          entries.push({ path: localPath, bytes: Buffer.from(text, 'utf8') });
-        }
-      }
-    };
-    await walk(skillRoot, '');
-    if (entries.length === 0) {
-      return null;
     }
-    const skillMd = entries.find((e) => /(^|\/)SKILL\.md$/i.test(e.path));
-    const meta = skillMd === undefined
-      ? { name: spec.bundleId, description: '' }
-      : parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
-    const manifestVersion = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-      ? '0.0.0'
-      : spec.bundleVersion;
-    const manifest = `id: ${spec.bundleId}\n`
-      + `version: ${manifestVersion}\n`
-      + `name: ${quote(meta.name)}\n`
-      + (meta.description.length > 0 ? `description: ${quote(meta.description)}\n` : '');
-    entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(manifest, 'utf8') });
-    const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('local-skills', `file://${root}`);
-    return {
-      ref: {
-        sourceId,
-        sourceType: 'local-skills',
-        bundleId: spec.bundleId,
-        bundleVersion: manifestVersion,
-        installed: false
-      },
-      downloadUrl: '',
-      inlineBytes: zipBytes
-    };
+    return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
 
@@ -284,7 +236,7 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
    * @returns Installable, or null when the collection is missing.
    */
   public async resolve(spec: BundleSpec): Promise<Installable | null> {
-    const root = stripFileScheme(this.opts.rootPath);
+    const root = resolveLocalPath(this.opts.rootPath);
     const collectionsPath = (this.opts.collectionsPath ?? 'collections').replaceAll(/^\/+|\/+$/g, '');
     const collectionFile = `${spec.bundleId}.collection.yml`;
     const collectionAbs = path.join(root, collectionsPath, collectionFile);
@@ -306,8 +258,16 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
       if (!(await this.opts.fs.exists(itemAbs))) {
         continue;
       }
-      const text = await this.opts.fs.readFile(itemAbs);
-      entries.push({ path: awesomeCopilotArchivePath(item), bytes: Buffer.from(text, 'utf8') });
+      if (item.kind === 'skill') {
+        // The whole skill folder, as `LocalAwesomeCopilotAdapter` packs it.
+        const skillDir = path.posix.dirname(item.path);
+        for (const file of await listFilesBytes(this.opts.fs, path.join(root, skillDir))) {
+          entries.push({ path: `${skillDir}/${file.path}`, bytes: file.bytes });
+        }
+      } else {
+        // Bytes, not text: a file may be binary (issue #357).
+        entries.push({ path: awesomeCopilotArchivePath(item), bytes: await this.opts.fs.readFileBytes(itemAbs) });
+      }
       fetched.push(item);
     }
     if (entries.length === 0) {
@@ -332,7 +292,7 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
     );
     entries.push({ path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') });
     const zipBytes = buildZip(entries);
-    const sourceId = generateSourceId('local-awesome-copilot', `file://${root}`);
+    const sourceId = generateSourceId('local-awesome-copilot', `file://${stripFileScheme(this.opts.rootPath)}`);
     return {
       ref: {
         sourceId,
@@ -350,6 +310,66 @@ export class LocalAwesomeCopilotBundleResolver implements BundleResolver {
 // ---------------------------------------------------------------------------
 //  Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The skill folders a bundle id may name, in the order to look for them: for
+ * an id the skills source adapters list (`<prefix><skill>`), which hubs and
+ * profiles use, the skill name first, then the id itself, which can also be a
+ * folder name.
+ * @param bundleId Requested bundle id.
+ * @param adapterPrefix The adapter's prefix for this source.
+ * @returns One or two folder names.
+ */
+const skillIdCandidates = (bundleId: string, adapterPrefix: string): string[] =>
+  bundleId.startsWith(adapterPrefix) && bundleId.length > adapterPrefix.length
+    ? [bundleId.slice(adapterPrefix.length), bundleId]
+    : [bundleId];
+
+/**
+ * Package one skill's files as the skills source adapters do: the files
+ * under `skills/<id>/`, and a manifest listing the skill, so writers place
+ * it like any bundled skill (#740).
+ * @param spec Requested bundle; its id becomes the manifest id.
+ * @param skillId Skill folder name.
+ * @param files The skill folder's files, relative to the folder.
+ * @param sourceType `skills` or `local-skills`.
+ * @param sourceId Id of the source the skill came from.
+ * @returns Installable, or null when the folder has no `SKILL.md`, so it is not a skill.
+ */
+const skillInstallable = (
+  spec: BundleSpec,
+  skillId: string,
+  files: readonly ZipEntry[],
+  sourceType: 'skills' | 'local-skills',
+  sourceId: string
+): Installable | null => {
+  const skillMd = files.find((entry) => entry.path === 'SKILL.md');
+  if (skillMd === undefined) {
+    return null;
+  }
+  const meta = parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
+  const name = meta.name.length > 0 ? meta.name : skillId;
+  const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
+    ? '0.0.0'
+    : spec.bundleVersion;
+  const description = meta.description.length > 0 ? { description: meta.description } : {};
+  const manifest = {
+    id: spec.bundleId,
+    version,
+    name,
+    ...description,
+    prompts: [{ id: skillId, name, ...description, file: `skills/${skillId}/SKILL.md`, type: 'skill' }]
+  };
+  const entries: ZipEntry[] = [
+    ...files.map((entry) => ({ path: `skills/${skillId}/${entry.path}`, bytes: entry.bytes })),
+    { path: 'deployment-manifest.yml', bytes: Buffer.from(yaml.dump(manifest), 'utf8') }
+  ];
+  return {
+    ref: { sourceId, sourceType, bundleId: spec.bundleId, bundleVersion: version, installed: false },
+    downloadUrl: '',
+    inlineBytes: buildZip(entries)
+  };
+};
 
 /**
  * Extract `name` + `description` from a SKILL.md YAML frontmatter block.
@@ -371,14 +391,46 @@ const parseSkillFrontmatter = (md: string): { name: string; description: string 
   }
 };
 
-const stripFileScheme = (p: string): string => p.replace(/^file:\/\//, '');
-
-const quote = (s: string): string => {
-  if (s.length === 0) {
-    return '""';
-  }
-  if (/^[\w. -]+$/.test(s)) {
-    return s;
-  }
-  return `'${s.replaceAll("'", "''")}'`;
+/**
+ * Every file below a folder, relative to it with `/`, read as bytes. An entry
+ * whose real path is outside the folder, such as a link to another folder, is
+ * left out, so a skill cannot pull files from elsewhere on the machine.
+ * @param fs Filesystem port.
+ * @param dir Absolute folder.
+ */
+const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> => {
+  const files: ZipEntry[] = [];
+  const realRoot = fs.realpath === undefined ? undefined : await fs.realpath(dir);
+  const isInside = async (abs: string): Promise<boolean> => {
+    if (realRoot === undefined || fs.realpath === undefined) {
+      return true;
+    }
+    const real = await fs.realpath(abs);
+    return real === realRoot || real.startsWith(`${realRoot}${path.sep}`);
+  };
+  // Folders already walked, by real path: a link back to one of them is a loop.
+  const walked = new Set<string>();
+  const walk = async (abs: string, prefix: string): Promise<void> => {
+    const real = fs.realpath === undefined ? abs : await fs.realpath(abs);
+    if (walked.has(real)) {
+      return;
+    }
+    walked.add(real);
+    for (const name of await fs.readDir(abs)) {
+      const child = path.join(abs, name);
+      if (!(await isInside(child))) {
+        continue;
+      }
+      if ((await fs.stat(child)).isDirectory) {
+        await walk(child, `${prefix}${name}/`);
+      } else {
+        files.push({ path: `${prefix}${name}`, bytes: await fs.readFileBytes(child) });
+      }
+    }
+  };
+  await walk(dir, '');
+  return files;
 };
+
+// Source ids stay built from the root as configured, so they do not change with path decoding.
+const stripFileScheme = (p: string): string => p.replace(/^file:\/\//, '');

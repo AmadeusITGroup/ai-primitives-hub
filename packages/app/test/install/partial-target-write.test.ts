@@ -313,3 +313,22 @@ describe('writeBundleForInstall (skipUnsupported)', () => {
     expect(outcome.skipped).toEqual([]);
   });
 });
+
+describe('writeBundleForInstall (skipUnsupported) with an item and a routed file on one destination', () => {
+  it('treats the item\'s new file as written by this install, as the default write does', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: sample\n')],
+      ['raw/a.md', text('# Item')],
+      ['prompts/hello.prompt.md', text('# Routed')]
+    ]);
+    const manifest: ValidatedManifest = { id: 'sample', version: '1.0.0', name: 'Sample', prompts: [{ id: 'hello', name: 'Hello', file: 'raw/a.md', type: 'prompt' }] };
+    const policy = { bundleId: 'sample', owners: [] };
+
+    const reference = await writeBundleForInstall(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files, manifest, { conflictPolicy: policy });
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files, manifest, {
+      skipUnsupported: true, conflictPolicy: policy
+    });
+
+    expect(outcome.result.written.toSorted()).toEqual(reference.result.written.toSorted());
+  });
+});

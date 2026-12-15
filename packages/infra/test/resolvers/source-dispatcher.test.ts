@@ -13,6 +13,12 @@ import {
 import {
   SourceDispatcher,
 } from '../../src/resolvers/resolver-registry';
+import {
+  FakeGitHubApi,
+} from '../helpers/fake-github-api';
+import {
+  RecordingGitHubApi,
+} from '../helpers/recording-github-api';
 
 const fs = {} as FileSystem;
 const api = {} as GitHubApi;
@@ -58,5 +64,14 @@ describe('SourceDispatcher', () => {
 
     expect(dispatcher.resolverFor(source)).not.toBeNull();
     expect(seen).toEqual([source]);
+  });
+
+  it('reads a skills source from its configured branch, as the skills adapter does', async () => {
+    const githubApi = new RecordingGitHubApi(new FakeGitHubApi());
+    const skills: RegistrySource = { ...source, type: 'skills', config: { branch: 'dev' } };
+
+    await new SourceDispatcher({ githubApi, fs }).resolverFor(skills)?.resolve({ bundleId: 'my-skill' });
+
+    expect(githubApi.calls[0]).toEqual({ method: 'getJson', pathOrUrl: '/repos/owner/repo/contents/skills/my-skill?ref=dev' });
   });
 });
