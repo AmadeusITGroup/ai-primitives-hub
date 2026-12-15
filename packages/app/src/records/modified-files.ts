@@ -87,7 +87,8 @@ export const findChangedFiles = async (fs: RecordFs, root: string, files: readon
   const changed = new Map<string, ChangedRecordedFile['state']>();
   for (const file of files) {
     if (!changed.has(file.path)) {
-      const state = await fileState(fs, root, file);
+      // A file that cannot be inspected cannot be shown to be unchanged.
+      const state = await fileState(fs, root, file).catch((): ChangedRecordedFile['state'] => 'modified');
       if (state !== undefined) {
         changed.set(file.path, state);
       }

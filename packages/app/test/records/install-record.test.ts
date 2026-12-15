@@ -107,6 +107,17 @@ class SecondRecordSaveFailsFs extends NodeRecordFs {
 }
 
 /** `NodeRecordFs` that cannot delete an old `prompt-registry.*` file, to interrupt a migration after its saves. */
+/** `NodeRecordFs` whose `lstat` of one file fails, as when its folder cannot be searched. */
+class FailingLstatFs extends NodeRecordFs {
+  public constructor(private readonly failing: string) {
+    super();
+  }
+
+  public override lstat(file: string): ReturnType<NodeRecordFs['lstat']> {
+    return path.basename(file) === this.failing ? Promise.reject(new Error('EACCES: permission denied')) : super.lstat(file);
+  }
+}
+
 class FailingOldUnlinkFs extends NodeRecordFs {
   public override unlink(file: string): Promise<void> {
     return path.basename(file).startsWith('prompt-registry.') ? Promise.reject(new Error('EPERM: unlink failed')) : super.unlink(file);
@@ -1369,6 +1380,19 @@ describe('repository install record', () => {
         { path: '.github/prompts/b.prompt.md', state: 'modified' }
       ]);
       expect(plain).not.toHaveProperty('changedFiles');
+    });
+
+    it('with checkFiles, lists a file that cannot be inspected as modified and still checks the others', async () => {
+      await install('vscode', ['.github/prompts/a.prompt.md', '.github/prompts/b.prompt.md']);
+      fs.rmSync(path.join(root, '.github/prompts/b.prompt.md'));
+      await build(new FailingLstatFs('a.prompt.md'));
+
+      const [checked] = await service.listEntries([committed], { checkFiles: true });
+
+      expect(checked.changedFiles).toEqual([
+        { path: '.github/prompts/a.prompt.md', state: 'modified' },
+        { path: '.github/prompts/b.prompt.md', state: 'missing' }
+      ]);
     });
 
     it('with checkFiles, leaves out the field for a row whose files are all unchanged', async () => {
