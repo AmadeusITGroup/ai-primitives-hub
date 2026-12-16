@@ -21,6 +21,7 @@ import {
   vi,
 } from 'vitest';
 import {
+  planBundleWrite,
   writeBundleForInstall,
 } from '../../src/install/partial-target-write';
 import {
@@ -330,5 +331,91 @@ describe('writeBundleForInstall (skipUnsupported) with an item and a routed file
     });
 
     expect(outcome.result.written.toSorted()).toEqual(reference.result.written.toSorted());
+  });
+});
+
+describe('planBundleWrite', () => {
+  it.each([
+    ['a path-routed bundle', pathRoutedBundle, pathRoutedManifest],
+    ['a bundle with manifest items', itemBundle, itemManifest]
+  ])('plans what writeBundleForInstall writes and skips for %s, and writes nothing', async (_label, bundle, manifest) => {
+    const planFs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: planFs, env }), kiroTarget(), bundle(), manifest(), { skipUnsupported: true });
+    const written = await writeBundleForInstall(
+      new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), bundle(), manifest(), { skipUnsupported: true }
+    );
+
+    expect(plan.destinations?.toSorted()).toEqual(written.result.written.toSorted());
+    expect(plan.skipped).toEqual(written.skipped.map((item) => item.path));
+    expect(plan.conflicts).toEqual([]);
+    expect(planFs.list(kiroDir)).toEqual([]);
+  });
+
+  it('lists the content a target cannot hold without failing', async () => {
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest());
+
+    expect(plan.skipped).toEqual(['hooks/pre-commit.hook.json']);
+    expect(plan.destinations).toEqual([localPath(kiroDir, 'steering', 'a.prompt.md')]);
+  });
+
+  it('reports the conflicts the write would stop on, and what --force would replace', async () => {
+    const fs = new ListingFileSystem();
+    const destination = localPath(kiroDir, 'steering', 'rules.instructions.md');
+    await fs.writeFile(destination, '# Mine');
+    const policy = { bundleId: 'sample-items', owners: [] };
+
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), { conflictPolicy: policy });
+    const forced = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      conflictPolicy: { ...policy, force: true }
+    });
+
+    expect(plan.conflicts).toEqual([{ path: destination, reason: 'unrecorded-file' }]);
+    expect(plan.overwritten).toEqual([]);
+    expect(forced.conflicts).toEqual([]);
+    expect(forced.overwritten).toEqual([{ path: destination, reason: 'unrecorded-file' }]);
+    expect(await fs.readFile(destination)).toBe('# Mine');
+  });
+});
+
+describe('planBundleWrite stop order', () => {
+  const policy = { bundleId: 'sample', owners: [] };
+  const mine = async (fs: ListingFileSystem, destination: string): Promise<void> => {
+    await fs.writeFile(destination, '# Mine');
+  };
+
+  it.each([
+    {
+      name: 'an item the target cannot hold before a routed file in the way',
+      target: (): Target => kiroTarget(['prompt']),
+      files: (): Map<string, Uint8Array> => new Map([
+        ['deployment-manifest.yml', text('id: sample\n')],
+        ['instructions/rules.instructions.md', text('# Rules')],
+        ['prompts/a.prompt.md', text('# A')]
+      ]),
+      manifest: (): ValidatedManifest => ({
+        id: 'sample', version: '1.0.0', name: 'Sample', prompts: [{ id: 'rules', name: 'Rules', file: 'instructions/rules.instructions.md', type: 'instructions' }]
+      }),
+      firstStop: 'unsupported',
+      code: 'BUNDLE.UNSUPPORTED_CONTENT'
+    },
+    {
+      name: 'a file in the way before content the target cannot hold, in one stage',
+      target: (): Target => kiroTarget(),
+      files: pathRoutedBundle,
+      manifest: pathRoutedManifest,
+      firstStop: 'conflict',
+      code: 'BUNDLE.DESTINATION_CONFLICT'
+    }
+  ])('reports the error the install stops on first: $name', async ({ target, files, manifest, firstStop, code }) => {
+    const fs = new ListingFileSystem();
+    await mine(fs, localPath(kiroDir, 'steering', 'a.prompt.md'));
+
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), target(), files(), manifest(), { conflictPolicy: policy });
+
+    expect(plan.conflicts).not.toEqual([]);
+    expect(plan.skipped).not.toEqual([]);
+    expect(plan.firstStop).toBe(firstStop);
+    await expect(writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), target(), files(), manifest(), { conflictPolicy: policy }))
+      .rejects.toMatchObject({ code });
   });
 });

@@ -176,7 +176,8 @@ describe('characterisation: RepositoryScopeWriter output per manifest', () => {
         const fs = new InMemoryFileSystem();
         const writer = new RepositoryScopeWriter({ fs, workspaceRoot: WORKSPACE_ROOT, commitMode: 'commit' });
         const files = bundle(manifest, KIND_FILES);
-        const preflight = await writer.preflight(files, allowedKinds);
+        const plan = await writer.preflight(files, allowedKinds);
+        const preflight = { ...plan, destinations: plan.destinations?.map((filePath) => toPosix(filePath)) };
         const result = await writer.write(files, allowedKinds);
         const write = {
           ...result,
@@ -334,7 +335,7 @@ items:
   - { path: plugins/bar/plugin.json, kind: plugin, id: bar }
 `, { 'plugins/bar/plugin.json': '{"name":"bar"}\n', 'plugins/bar/skills/s/SKILL.md': '# S\n' });
 
-    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'] });
+    expect(await writer.preflight(files)).toEqual({ writable: [], skipped: ['plugins/bar/plugin.json'], destinations: [] });
     const result = await writer.write(files);
     expect(result).toEqual({
       written: [],

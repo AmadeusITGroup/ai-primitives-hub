@@ -40,6 +40,10 @@ import {
   type OutputStatus,
   RegistryError,
 } from '../framework';
+import {
+  CHANGED_FILE_LABEL,
+  readRecordStatusDetail,
+} from './status';
 
 /**
  * A single log line captured while a check is running.
@@ -235,6 +239,7 @@ const runDoctorChecks = async (ctx: Context, verbose: boolean): Promise<DoctorRe
     checkPathEnvVar(ctx, verbose),
     await checkProjectConfig(ctx, verbose),
     await checkTargets(ctx, verbose),
+    await checkInstalledFiles(ctx, verbose),
     checkNetworkConfig(ctx, verbose),
     await checkXdgConfig(ctx, verbose),
     await checkGitHubAuth(ctx, verbose),
@@ -386,6 +391,55 @@ const checkProjectConfig = async (ctx: Context, verbose: boolean): Promise<Docto
       name: 'project-config',
       status: 'fail',
       detail: msg,
+      logs
+    };
+  }
+};
+
+/**
+ * Check that the files the install record lists are still as installed.
+ * @param ctx CLI context.
+ * @param verbose Whether to record logs.
+ * @returns Doctor check result.
+ */
+const checkInstalledFiles = async (ctx: Context, verbose: boolean): Promise<DoctorCheck> => {
+  const logs = createLogger(verbose);
+  try {
+    const { status: { entries, records }, unchecked } = await readRecordStatusDetail(ctx);
+    log(logs, 'output', `records: ${records.join(', ')}`);
+    const changed = entries.filter((row) => (row.changedFiles?.length ?? 0) > 0);
+    if (changed.length === 0) {
+      const checked = entries.length - (unchecked?.bundleIds.length ?? 0);
+      const notChecked = unchecked === undefined
+        ? ''
+        : ` ${unchecked.bundleIds.length} bundle${unchecked.bundleIds.length === 1 ? '' : 's'} listed only in ${path.basename(unchecked.lockfile)} `
+          + `${unchecked.bundleIds.length === 1 ? 'was' : 'were'} not checked: ${unchecked.bundleIds.join(', ')}.`;
+      return {
+        name: 'installed-files',
+        status: 'ok',
+        detail: (entries.length === 0
+          ? 'No installed bundles recorded.'
+          : (checked === 0 ? 'No record entry to check.' : `Every file of ${checked} record entr${checked === 1 ? 'y' : 'ies'} is as installed.`))
+        + notChecked,
+        logs
+      };
+    }
+    const files = changed.flatMap((row) => (row.changedFiles ?? [])
+      .map((file) => `${row.bundleId} (${row.tool}): ${file.path} (${CHANGED_FILE_LABEL[file.state]})`));
+    return {
+      name: 'installed-files',
+      status: 'warn',
+      detail: `${files.length} installed file${files.length === 1 ? ' is' : 's are'} missing or edited: ${files.join('; ')}. `
+        + 'Install the bundle again to restore missing files; add `--force` to replace edited ones, after saving any edits you want to keep.',
+      logs
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log(logs, 'error', msg);
+    return {
+      name: 'installed-files',
+      status: 'warn',
+      detail: `Could not read the install record: ${msg}`,
       logs
     };
   }
