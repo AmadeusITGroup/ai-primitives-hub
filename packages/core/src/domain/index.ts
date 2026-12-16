@@ -21,6 +21,7 @@ export * from './source/types';
 export * from './source/artifactory-source-index';
 export * from './source/github-repository-target';
 export * from './source/github-source-authentication';
+export * from './source/validate-source-config';
 export * from './source-id';
 export * from './install/types';
 export * from './install/target';
