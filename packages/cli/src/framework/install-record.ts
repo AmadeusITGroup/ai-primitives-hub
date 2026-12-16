@@ -20,6 +20,7 @@ import {
   migrateLevel,
   type MigrationReport,
   orderConfiguredSources,
+  prepareCopilotMcpDefinition,
   prepareMcpServers,
   readLockfile,
   type RecordHubInput,
@@ -31,6 +32,7 @@ import {
   type RecordSourceInput,
   type RecordStore,
   type ReleasedRecordFile,
+  resolveCopilotHome,
   resolveExcludeFile,
   resolveLayoutAsync,
   resolveMcpLayoutConfig,
@@ -394,7 +396,7 @@ const planBundleMcp = (
   location: RecordLocation,
   install: BundleMcpInstall,
   layers: TargetLayoutsConfig[]
-): { file: McpConfigFile; servers: McpServerToWrite[] } | { warnings: string[] } => {
+): { file: McpConfigFile; servers: McpServerToWrite[]; warnings: string[] } | { warnings: string[] } => {
   const names = Object.keys(install.mcp.servers ?? {});
   const layout = (TARGET_TYPES as readonly string[]).includes(install.tool)
     ? resolveMcpLayoutConfig(install.tool as TargetType, location.level, layers)
@@ -408,9 +410,11 @@ const planBundleMcp = (
       HOME: home,
       USERPROFILE: home,
       workspaceRoot: install.workspaceRoot,
+      copilotHome: resolveCopilotHome(home, install.mcp.env.COPILOT_HOME),
       vscodeUserDir: vscodeUserDirOf(install.mcp.env, install.tool, home)
     })),
-    serversKey: layout.serversKey
+    serversKey: layout.serversKey,
+    ...(layout.copilotNative ? { copilotNative: true } : {})
   };
   const servers = prepareMcpServers({
     servers: install.mcp.servers,
@@ -422,7 +426,24 @@ const planBundleMcp = (
     bundlePath: location.level === 'user' ? home : install.workspaceRoot,
     ...(layout.envPlaceholderStyle === undefined ? {} : { envPlaceholderStyle: layout.envPlaceholderStyle })
   });
-  return { file, servers };
+  const warnings: string[] = [];
+  return {
+    file,
+    servers: layout.copilotNative
+      ? servers.flatMap((server) => {
+        const prepared = prepareCopilotMcpDefinition(server.item, server.definition);
+        if (!('definition' in prepared)) {
+          warnings.push(prepared.warning);
+          return [];
+        }
+        if (prepared.warning) {
+          warnings.push(prepared.warning);
+        }
+        return [{ ...server, definition: prepared.definition }];
+      })
+      : servers,
+    warnings
+  };
 };
 
 /**
@@ -440,7 +461,7 @@ export const checkBundleMcpServers = async (
   layers: TargetLayoutsConfig[]
 ): Promise<void> => {
   const plan = planBundleMcp(location, install, layers);
-  if ('file' in plan) {
+  if ('file' in plan && plan.servers.length > 0) {
     await service.checkMcpServers({ location, file: plan.file, servers: plan.servers });
   }
 };
@@ -462,10 +483,10 @@ export const writeBundleMcpServers = async (
   layers: TargetLayoutsConfig[]
 ): Promise<{ mcpServers: RecordedMcpServer[]; warnings: string[] }> => {
   const plan = planBundleMcp(location, install, layers);
-  if (!('file' in plan)) {
+  if (!('file' in plan) || plan.servers.length === 0) {
     return { mcpServers: [], warnings: plan.warnings };
   }
-  return { mcpServers: await service.writeMcpServers({ location, file: plan.file, servers: plan.servers }), warnings: [] };
+  return { mcpServers: await service.writeMcpServers({ location, file: plan.file, servers: plan.servers }), warnings: plan.warnings };
 };
 
 /**

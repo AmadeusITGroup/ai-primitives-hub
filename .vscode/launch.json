@@ -13,7 +13,10 @@
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "preLaunchTask": "build: nested skills acceptance",
-      "env": { "APH_NESTED_MODE": "all" }
+      "env": {
+        "APH_NESTED_MODE": "all",
+        "VSCODE_EXECUTABLE_PATH": "${execPath}"
+      }
     },
     {
       "name": "Run Extension",

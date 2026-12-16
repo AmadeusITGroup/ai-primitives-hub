@@ -15,6 +15,62 @@ const WORKSPACE_FOLDERS_GLOBAL = '__mockWorkspaceFolders';
 
 suite('MCP environment persistence', () => {
   for (const scope of ['user', 'repository'] as const) {
+    test(`VS Code writes and removes native Copilot MCP servers at ${scope} scope`, async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-mcp-'));
+      const sandbox = sinon.createSandbox();
+      const env = vscode.env as { appName: string; uriScheme: string };
+      sandbox.stub(env, 'appName').value('Visual Studio Code');
+      sandbox.stub(env, 'uriScheme').value('vscode');
+      sandbox.stub(os, 'homedir').returns(root);
+      const copilotHome = path.join(root, 'custom-copilot-home');
+      const originalCopilotHome = process.env.COPILOT_HOME;
+      process.env.COPILOT_HOME = copilotHome;
+      try {
+        const config = scope === 'user' ? path.join(copilotHome, 'mcp-config.json') : path.join(root, '.mcp.json');
+        const manual = { type: 'stdio', command: 'my-server', tools: ['read'] };
+        await fs.mkdir(path.dirname(config), { recursive: true });
+        await fs.writeFile(config, JSON.stringify({ mcpServers: { manual } }));
+        const manifest: McpServersManifest = {
+          gateway: { type: 'http', url: 'https://example.invalid/mcp', disabled: true, headers: { Authorization: 'Bearer ${env:TEST_MCP_TOKEN}' } },
+          legacy: { type: 'stdio', command: 'legacy', envFile: '.env' }
+        };
+        const manager = new McpServerManager();
+        const result = scope === 'user'
+          ? await manager.installServers('bundle-env', '1.0.0', root, manifest, { scope: 'user' })
+          : await manager.installServersToWorkspace('bundle-env', '1.0.0', root, manifest, { commitMode: 'commit' });
+        assert.strictEqual(result.success, true, result.errors?.join(', '));
+        assert.match(result.warnings?.join(' ') ?? '', /envFile/);
+        assert.match(result.warnings?.join(' ') ?? '', /installed enabled by default/i);
+        assert.match(result.warnings?.join(' ') ?? '', /recommends that it be disabled by default/i);
+        assert.match(result.warnings?.join(' ') ?? '', /copilot mcp disable <configured-server-name>/i);
+        assert.match(result.warnings?.join(' ') ?? '', /Chat: Open Customizations from Ctrl\+Shift\+P/i);
+        assert.deepStrictEqual(JSON.parse(await fs.readFile(config, 'utf8')), {
+          mcpServers: {
+            manual,
+            'ai-primitives-hub:bundle-env:gateway': {
+              type: 'http', url: 'https://example.invalid/mcp', tools: ['*'],
+              headers: { Authorization: 'Bearer ${TEST_MCP_TOKEN}' }
+            }
+          }
+        });
+        const removed = scope === 'user'
+          ? await manager.uninstallServers('bundle-env', 'user')
+          : await manager.uninstallServersFromWorkspace('bundle-env', root);
+        assert.strictEqual(removed.success, true, removed.errors?.join(', '));
+        assert.deepStrictEqual(JSON.parse(await fs.readFile(config, 'utf8')), { mcpServers: { manual } });
+      } finally {
+        if (originalCopilotHome === undefined) {
+          delete process.env.COPILOT_HOME;
+        } else {
+          process.env.COPILOT_HOME = originalCopilotHome;
+        }
+        sandbox.restore();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scope of ['user', 'repository'] as const) {
     for (const exported of [true, false]) {
       for (const disabled of [true, false]) {
         test(`Kiro ${scope}: exported=${exported}, disabled=${disabled} writes references, not environment values`, async () => {

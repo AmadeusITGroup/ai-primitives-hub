@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import {
   mcpServerChecksumOf,
+  prepareCopilotMcpDefinition,
+  substituteMcpDefinition,
   writeMcpConfigText,
 } from '@ai-primitives-hub/app';
 import {
@@ -95,6 +97,24 @@ export class McpServerManager {
     return existing !== undefined && mcpServerChecksumOf(existing) === mcpServerChecksumOf(written);
   }
 
+  private prepareServer(
+    name: string,
+    definition: McpServerConfig,
+    bundleId: string,
+    version: string,
+    bundlePath: string,
+    location: McpConfigLocation | undefined
+  ): { definition: McpServerConfig; warning?: string } | { warning: string } {
+    if (location?.copilotNative) {
+      return prepareCopilotMcpDefinition(name, substituteMcpDefinition(definition, {
+        bundleId, version, bundlePath, envPlaceholderStyle: location.envPlaceholderStyle
+      }));
+    }
+    return {
+      definition: this.configService.processServerDefinition(name, definition, bundleId, version, bundlePath, location?.envPlaceholderStyle)
+    };
+  }
+
   // Names an install may write over: listed by the record, or still tracked from an older install.
   private async ownedNames(level: 'user' | 'repository', configPath: string, tracking: McpTrackingMetadata, workspaceRoot?: string): Promise<Map<string, string>> {
     const owners = await (this.ownership as McpRecordOwnership).recordedServers(level, configPath, workspaceRoot);
@@ -147,6 +167,9 @@ export class McpServerManager {
     owners?: ReadonlyMap<string, string>
   ): Promise<void> {
     try {
+      if (McpConfigLocator.getMcpConfigLocation(scope === 'workspace' ? 'repository' : 'user')?.copilotNative) {
+        return;
+      }
       const config = await this.configService.readMcpConfig(scope);
       let needsUpdate = false;
 
@@ -558,19 +581,20 @@ export class McpServerManager {
         ? this.removeSupersededServers(await this.configService.readMcpConfig(options.scope), tracking, bundleId)
         : await this.configService.readMcpConfig(options.scope);
 
-      const serversToInstall: Record<string, any> = {};
+      const serversToInstall: Record<string, McpServerConfig> = {};
 
       for (const [serverName, definition] of Object.entries(serversManifest)) {
         const prefixedName = this.configService.generatePrefixedServerName(bundleId, serverName, options);
 
-        const serverConfig = this.configService.processServerDefinition(
-          serverName,
-          definition,
-          bundleId,
-          bundleVersion,
-          bundlePath,
-          location?.envPlaceholderStyle
-        );
+        const prepared = this.prepareServer(serverName, definition, bundleId, bundleVersion, bundlePath, location);
+        if (!('definition' in prepared)) {
+          result.warnings?.push(prepared.warning);
+          continue;
+        }
+        if (prepared.warning) {
+          result.warnings?.push(prepared.warning);
+        }
+        const serverConfig = prepared.definition;
 
         serversToInstall[prefixedName] = serverConfig;
         if (owned !== undefined && (owned.has(prefixedName) || McpServerManager.isSameServer(existingConfig.servers[prefixedName], serverConfig))) {
@@ -588,6 +612,11 @@ export class McpServerManager {
             scope: options.scope
           };
         }
+      }
+
+      if (location?.copilotNative && Object.keys(serversToInstall).length === 0) {
+        result.success = true;
+        return result;
       }
 
       // See the note in installServersToWorkspace: hosts that cannot resolve
@@ -626,14 +655,15 @@ export class McpServerManager {
         result.config = { path: location.configPath, serversKey: location.serversKey };
       }
 
-      // Detect and disable duplicate servers across all bundles
-      const owners = owned === undefined ? undefined : new Map([...owned, ...Object.keys(serversToInstall).map((name): [string, string] => [name, bundleId])]);
-      const { duplicatesDisabled, config: deduplicatedConfig } = await this.configService.detectAndDisableDuplicates(options.scope, owners);
-      if (duplicatesDisabled.length > 0) {
-        await this.configService.writeMcpConfig(deduplicatedConfig, options.scope);
-        const duplicateNames = duplicatesDisabled.map((d) => d.serverName).join(', ');
-        result.warnings?.push(`Disabled ${duplicatesDisabled.length} duplicate server(s): ${duplicateNames}`);
-        this.logger.info(`Disabled ${duplicatesDisabled.length} duplicate MCP servers: ${duplicateNames}`);
+      if (!location?.copilotNative) {
+        const owners = owned === undefined ? undefined : new Map([...owned, ...Object.keys(serversToInstall).map((name): [string, string] => [name, bundleId])]);
+        const { duplicatesDisabled, config: deduplicatedConfig } = await this.configService.detectAndDisableDuplicates(options.scope, owners);
+        if (duplicatesDisabled.length > 0) {
+          await this.configService.writeMcpConfig(deduplicatedConfig, options.scope);
+          const duplicateNames = duplicatesDisabled.map((d) => d.serverName).join(', ');
+          result.warnings?.push(`Disabled ${duplicatesDisabled.length} duplicate server(s): ${duplicateNames}`);
+          this.logger.info(`Disabled ${duplicatesDisabled.length} duplicate MCP servers: ${duplicateNames}`);
+        }
       }
 
       result.success = true;
@@ -731,20 +761,21 @@ export class McpServerManager {
         ? this.removeSupersededServers(await this.readWorkspaceMcpConfig(workspaceRoot), tracking, bundleId)
         : await this.readWorkspaceMcpConfig(workspaceRoot);
 
-      const serversToInstall: Record<string, any> = {};
+      const serversToInstall: Record<string, McpServerConfig> = {};
       const conflicts: string[] = [];
 
       for (const [serverName, definition] of Object.entries(serversManifest)) {
         const prefixedName = this.configService.generatePrefixedServerName(bundleId, serverName, options);
 
-        const serverConfig = this.configService.processServerDefinition(
-          serverName,
-          definition,
-          bundleId,
-          bundleVersion,
-          workspaceRoot,
-          workspaceLocation.envPlaceholderStyle
-        );
+        const prepared = this.prepareServer(serverName, definition, bundleId, bundleVersion, workspaceRoot, workspaceLocation);
+        if (!('definition' in prepared)) {
+          result.warnings?.push(prepared.warning);
+          continue;
+        }
+        if (prepared.warning) {
+          result.warnings?.push(prepared.warning);
+        }
+        const serverConfig = prepared.definition;
 
         // Check for conflicts; a server the record or the tracking lists, or one already as written, is this bundle's
         const isOwn = owned !== undefined
@@ -779,6 +810,11 @@ export class McpServerManager {
       if (conflicts.length > 0 && !options.skipOnConflict && !options.overwrite) {
         result.errors?.push(`Conflicts detected: ${conflicts.join(', ')}`);
         result.success = false;
+        return result;
+      }
+
+      if (workspaceLocation.copilotNative && Object.keys(serversToInstall).length === 0) {
+        result.success = true;
         return result;
       }
 

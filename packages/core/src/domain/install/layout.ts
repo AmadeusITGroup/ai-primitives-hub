@@ -60,7 +60,7 @@ export interface TargetLayoutDef {
 
 /**
  * The JSON key used for MCP server entries in an IDE config file.
- * VS Code Copilot uses `'servers'`; all other known IDEs use `'mcpServers'`.
+ * Legacy VS Code Local configuration uses `'servers'`; native Copilot uses `'mcpServers'`.
  */
 export type McpServersKey = 'servers' | 'mcpServers';
 
@@ -83,14 +83,14 @@ export interface McpLayoutConfig {
   readonly path: string;
   /**
    * JSON root key used for MCP server entries.
-   * VS Code Copilot uses `'servers'`; all other known IDEs use `'mcpServers'`.
+   * Legacy VS Code Local configuration uses `'servers'`; native Copilot uses `'mcpServers'`.
    */
   readonly serversKey: McpServersKey;
   /**
    * Whether the host resolves `${input:id}` placeholders against an `inputs` array,
-   * prompting the user for the value. This is a VS Code Copilot feature.
+   * prompting the user for the value. This is a legacy VS Code Local feature.
    *
-   * Defaults to `false` when absent, because only VS Code is known to support it.
+   * Defaults to `false` when absent.
    *
    * A host that does not support inputs receives the placeholder as a literal string,
    * so the server is written successfully and then fails at startup. Callers must
@@ -98,6 +98,8 @@ export interface McpLayoutConfig {
    * than relying on the write succeeding.
    */
   readonly supportsInputs?: boolean;
+  /** Whether to write native Copilot server definitions instead of legacy editor definitions. */
+  readonly copilotNative?: boolean;
   /**
    * Syntax the host uses to resolve environment variables at runtime.
    * `${env:VAR}` placeholders from bundles are translated to this syntax and
@@ -332,6 +334,9 @@ function validateMcpLayoutConfig(raw: unknown, path: string): void {
   }
   if (obj.supportsInputs !== undefined && typeof obj.supportsInputs !== 'boolean') {
     throw new TypeError(`layout config: "${path}.supportsInputs" must be a boolean`);
+  }
+  if (obj.copilotNative !== undefined && typeof obj.copilotNative !== 'boolean') {
+    throw new TypeError(`layout config: "${path}.copilotNative" must be a boolean`);
   }
   if (
     obj.envPlaceholderStyle !== undefined

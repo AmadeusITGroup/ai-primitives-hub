@@ -18,7 +18,9 @@ pnpm run compile
 pnpm test
 ```
 
-Press `F5` in VS Code to launch Extension Development Host.
+Select **Run Extension** in Run and Debug, then press `F5` to launch Extension Development Host.
+
+**Nested Skills Acceptance (Isolated)** runs the CLI and isolated extension-host acceptance scenarios instead. It uses the current VS Code executable through `${execPath}`, so no separate installation path is needed when launching it with `F5`.
 
 ## Commands
 

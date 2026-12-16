@@ -33,17 +33,17 @@ suite('McpConfigLocator.getMcpLayoutConfig — reads per scope from default-layo
     assert.strictEqual(mc.path, '${workspaceRoot}/.kiro/settings/mcp.json');
   });
 
-  test('VS Code user: servers key, vscodeUserDir token', () => {
+  test('VS Code user: mcpServers key in the Copilot home', () => {
     const mc = McpConfigLocator.getMcpLayoutConfig('vscode', 'user');
     assert.ok(mc, 'VS Code should define a user-scope mcpConfig');
-    assert.strictEqual(mc.serversKey, 'servers');
-    assert.strictEqual(mc.path, '${vscodeUserDir}/mcp.json');
+    assert.strictEqual(mc.serversKey, 'mcpServers');
+    assert.strictEqual(mc.path, '${copilotHome}/mcp-config.json');
   });
 
-  test('VS Code repository: .vscode/mcp.json', () => {
+  test('VS Code repository: root .mcp.json', () => {
     const mc = McpConfigLocator.getMcpLayoutConfig('vscode', 'repository');
     assert.ok(mc);
-    assert.strictEqual(mc.path, '${workspaceRoot}/.vscode/mcp.json');
+    assert.strictEqual(mc.path, '${workspaceRoot}/.mcp.json');
   });
 
   test('Claude Code repository: root-level .mcp.json, not mcp.json', () => {
@@ -107,26 +107,6 @@ suite('McpConfigLocator — path resolution', () => {
     assert.strictEqual(result, path.join(os.homedir(), '.claude.json'));
   });
 
-  test('VS Code user: resolves the vscodeUserDir token, leaving no literal token', () => {
-    const result = McpConfigLocator.getMcpConfigPath('user', 'vscode');
-    assert.ok(result, 'VS Code user path should resolve');
-    assert.ok(!result.includes('${'), `token left unresolved in ${result}`);
-    assert.ok(result.endsWith('mcp.json'));
-    assert.ok(!result.includes(path.join('.kiro', 'settings')), 'must not be the Kiro path');
-  });
-
-  test('VS Code user: resolves the default profile, not a per-profile path (known limitation)', () => {
-    // Documents a known limitation rather than desired behaviour: globalStorageUri is
-    // not profile-scoped, so <userDataDir>/User/profiles/<id>/mcp.json is never
-    // targeted. No API resolves the active profile (microsoft/vscode#160466 and
-    // #211890, both closed as not planned).
-    // See docs/contributor-guide/architecture/mcp-integration.md.
-    const result = McpConfigLocator.getMcpConfigPath('user', 'vscode');
-    assert.ok(result);
-    assert.ok(!result.includes(`${path.sep}profiles${path.sep}`),
-      'user path is default-profile only; update the docs if this ever changes');
-  });
-
   test('repository scope: resolves ${workspaceRoot} from the supplied root', () => {
     const root = path.join(os.tmpdir(), 'some-workspace');
     const result = McpConfigLocator.getMcpConfigPath('repository', 'kiro', root);
@@ -158,7 +138,7 @@ suite('McpConfigLocator — path resolution', () => {
 
   test('getMcpWorkspaceConfigFolder returns the folder relative to the workspace root', () => {
     assert.strictEqual(McpConfigLocator.getMcpWorkspaceConfigFolder('kiro'), path.join('.kiro', 'settings'));
-    assert.strictEqual(McpConfigLocator.getMcpWorkspaceConfigFolder('vscode'), '.vscode');
+    assert.strictEqual(McpConfigLocator.getMcpWorkspaceConfigFolder('vscode'), '.');
   });
 
   test('getMcpWorkspaceConfigFolder returns "." for a root-level config file', () => {
@@ -201,12 +181,8 @@ suite('McpConfigLocator — path resolution', () => {
     assert.strictEqual(mc.path, '${workspaceRoot}/.mcp.json');
   });
 
-  test('only VS Code hosts declare input support', () => {
-    // ${input:id} is a VS Code Copilot feature. Any other host receives the
-    // placeholder literally, so the flag must stay off for them.
-    assert.strictEqual(McpConfigLocator.getMcpLayoutConfig('vscode', 'user')?.supportsInputs, true);
-    assert.strictEqual(McpConfigLocator.getMcpLayoutConfig('vscode-insiders', 'user')?.supportsInputs, true);
-    for (const host of ['kiro', 'windsurf', 'claude-code', 'copilot-cli'] as const) {
+  test('built-in layouts do not declare legacy input prompt support', () => {
+    for (const host of ['vscode', 'vscode-insiders', 'kiro', 'windsurf', 'claude-code', 'copilot-cli'] as const) {
       assert.notStrictEqual(
         McpConfigLocator.getMcpLayoutConfig(host, 'user')?.supportsInputs,
         true,
