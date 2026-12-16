@@ -15,6 +15,7 @@ import {
 } from '../services/update-cache';
 import {
   Bundle,
+  InstallationScope,
   InstalledBundle,
   Profile,
   RegistrySource,
@@ -352,17 +353,24 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
   /**
    * Check if a bundle has an available update
    * @param bundleId
+   * @param scope
    */
-  private hasUpdate(bundleId: string): boolean {
-    return this.availableUpdates.has(bundleId);
+  private updateKey(bundleId: string, scope?: InstallationScope): string {
+    return `${bundleId}\u0000${scope ?? ''}`;
+  }
+
+  private hasUpdate(bundleId: string, scope?: InstallationScope): boolean {
+    return this.getUpdateInfo(bundleId, scope) !== undefined;
   }
 
   /**
    * Get update information for a bundle
    * @param bundleId
+   * @param scope
    */
-  private getUpdateInfo(bundleId: string): UpdateCheckResult | undefined {
-    return this.availableUpdates.get(bundleId);
+  private getUpdateInfo(bundleId: string, scope?: InstallationScope): UpdateCheckResult | undefined {
+    return this.availableUpdates.get(this.updateKey(bundleId, scope))
+      ?? (scope ? this.availableUpdates.get(this.updateKey(bundleId)) : undefined);
   }
 
   /**
@@ -409,9 +417,15 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
    * @param treeItem
    * @param bundleId
    * @param currentVersion
+   * @param scope
    */
-  private setVersionDisplay(treeItem: RegistryTreeItem, bundleId: string, currentVersion: string): void {
-    const updateInfo = this.getUpdateInfo(bundleId);
+  private setVersionDisplay(
+    treeItem: RegistryTreeItem,
+    bundleId: string,
+    currentVersion: string,
+    scope?: InstallationScope
+  ): void {
+    const updateInfo = this.getUpdateInfo(bundleId, scope);
 
     treeItem.description = updateInfo
       ? `v${currentVersion} → v${updateInfo.latestVersion}`
@@ -892,7 +906,7 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
           const details = await this.registryManager.getBundleDetails(bundle.bundleId);
 
           // Check if update available from our tracked updates
-          const updateInfo = this.getUpdateInfo(bundle.bundleId);
+          const updateInfo = this.getUpdateInfo(bundle.bundleId, bundle.scope);
           const hasUpdate = updateInfo !== undefined;
 
           // Resolve auto-update state from preloaded preferences
@@ -912,7 +926,7 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
           );
 
           // Set version display with update information
-          this.setVersionDisplay(treeItem, bundle.bundleId, bundle.version);
+          this.setVersionDisplay(treeItem, bundle.bundleId, bundle.version, bundle.scope);
 
           // Set context value to enable/disable update menu option and auto-update toggle
           treeItem.contextValue = this.getContextValue(contextValue, bundle);
@@ -927,7 +941,7 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
         } catch (error) {
           // Bundle details not available - fall back to ID display
           this.logger.debug(`Could not get details for bundle '${bundle.bundleId}'`, error);
-          const updateInfo = this.getUpdateInfo(bundle.bundleId);
+          const updateInfo = this.getUpdateInfo(bundle.bundleId, bundle.scope);
           const hasUpdate = updateInfo !== undefined;
 
           const autoUpdateEnabled = autoUpdatePreferences[bundle.bundleId] ?? false;
@@ -1085,7 +1099,7 @@ export class RegistryTreeProvider implements vscode.TreeDataProvider<RegistryTre
 
     // Store new updates
     for (const update of updates) {
-      this.availableUpdates.set(update.bundleId, update);
+      this.availableUpdates.set(this.updateKey(update.bundleId, update.scope), update);
     }
 
     // Refresh tree to show update indicators

@@ -42,7 +42,7 @@ import type {
  * update (and roll it back on failure).
  */
 export interface BundleOperations {
-  updateBundle(bundleId: string, version?: string): Promise<void>;
+  updateBundle(bundleId: string, version?: string, scope?: InstallationScope): Promise<void>;
   listInstalledBundles(): Promise<InstalledBundle[]>;
   getBundleDetails(bundleId: string): Promise<Bundle>;
 }

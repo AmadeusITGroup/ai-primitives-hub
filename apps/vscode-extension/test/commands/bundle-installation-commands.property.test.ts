@@ -28,6 +28,7 @@ import {
 } from '../../src/utils/scope-selection-ui';
 import {
   BundleBuilder,
+  createMockInstalledBundle,
 } from '../helpers/bundle-test-helpers';
 import {
   BundleGenerators,
@@ -44,6 +45,7 @@ suite('BundleInstallationCommands - Property Tests', () => {
   let mockCreateQuickPick: sinon.SinonStub;
   let mockWithProgress: sinon.SinonStub;
   let mockShowInformationMessage: sinon.SinonStub;
+  let mockShowWarningMessage: sinon.SinonStub;
   let originalWorkspaceFolders: typeof vscode.workspace.workspaceFolders;
 
   // Store event handlers for scope selection dialog
@@ -199,6 +201,7 @@ suite('BundleInstallationCommands - Property Tests', () => {
     mockCreateQuickPick = sandbox.stub(vscode.window, 'createQuickPick');
     mockWithProgress = sandbox.stub(vscode.window, 'withProgress');
     mockShowInformationMessage = sandbox.stub(vscode.window, 'showInformationMessage');
+    mockShowWarningMessage = sandbox.stub(vscode.window, 'showWarningMessage');
 
     // Save original workspace folders and set workspace as open
     originalWorkspaceFolders = vscode.workspace.workspaceFolders;
@@ -216,6 +219,27 @@ suite('BundleInstallationCommands - Property Tests', () => {
     sandbox.restore();
     // Restore original workspace folders
     (vscode.workspace as any).workspaceFolders = originalWorkspaceFolders;
+  });
+
+  test('uninstall by bundle ID selects a scope when the bundle is installed more than once', async () => {
+    const bundleId = 'duplicate-bundle';
+    mockRegistryManager.listInstalledBundles.resolves([
+      createMockInstalledBundle(bundleId, '1.0.0', { scope: 'user', installPath: '/user/bundle' }),
+      createMockInstalledBundle(bundleId, '1.0.0', { scope: 'repository', installPath: '/repo/bundle' })
+    ]);
+    mockRegistryManager.getBundleDetails.resolves(
+      BundleBuilder.fromSource(bundleId, 'GITHUB').withVersion('1.0.0').build()
+    );
+    mockShowQuickPick.resolves({ scope: 'repository' });
+    mockShowWarningMessage.resolves('Uninstall');
+    mockWithProgress.callsFake(async (_options: any, task: any) => await task({ report: sinon.stub() }));
+
+    await commands.uninstallBundle(bundleId);
+
+    assert.deepStrictEqual(mockRegistryManager.uninstallBundle.firstCall.args, [
+      bundleId,
+      'repository'
+    ]);
   });
 
   // ===== Property Tests =====

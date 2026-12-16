@@ -406,6 +406,24 @@ suite('RegistryManager - Event Emission Behavior', () => {
     listener.dispose();
   });
 
+  test('does not guess which installation to uninstall when multiple scopes match', async () => {
+    const userInstallation: InstalledBundle = {
+      bundleId: 'test-bundle',
+      version: '1.0.0',
+      installedAt: new Date().toISOString(),
+      scope: 'user',
+      installPath: '/user/path',
+      manifest: { id: 'test-bundle', name: 'Test', version: '1.0.0' } as any
+    };
+    const repositoryInstallation = { ...userInstallation, scope: 'repository' as const, installPath: '/repo/path' };
+    sandbox.stub(manager, 'listInstalledBundles').resolves([userInstallation, repositoryInstallation]);
+
+    await assert.rejects(
+      manager.uninstallBundle('test-bundle'),
+      /multiple installations.*specify a scope/i
+    );
+  });
+
   test('should fire onBundleUpdated event when bundle is updated', async () => {
     // Requirement 6.3: Fire onBundleUpdated event
     let eventFired = false;
@@ -486,6 +504,79 @@ suite('RegistryManager - Event Emission Behavior', () => {
     assert.strictEqual(firedUpdate.version, '2.0.0', 'Event should contain new version');
 
     listener.dispose();
+  });
+
+  test('updates only the requested scope when the bundle is installed at multiple scopes', async () => {
+    const userInstallation: InstalledBundle = {
+      bundleId: 'test-bundle',
+      version: '1.0.0',
+      installedAt: new Date().toISOString(),
+      scope: 'user',
+      installPath: '/user/path',
+      manifest: { id: 'test-bundle', name: 'Test', version: '1.0.0' } as any
+    };
+    const workspaceInstallation = { ...userInstallation, scope: 'workspace' as const, installPath: '/workspace/path' };
+    sandbox.stub(manager, 'listInstalledBundles').resolves([userInstallation, workspaceInstallation]);
+    sandbox.stub(manager as any, 'prepareWrite').resolves();
+
+    const updatedBundle = {
+      id: 'test-bundle',
+      name: 'Test Bundle',
+      version: '2.0.0',
+      description: 'Test',
+      author: 'Test',
+      tags: [],
+      sourceId: 'test-source',
+      downloadUrl: 'http://example.com/bundle.zip',
+      manifestUrl: 'http://example.com/manifest.json',
+      lastUpdated: new Date().toISOString(),
+      downloads: 0,
+      rating: 0,
+      environments: []
+    };
+    mockStorage.getSources.resolves([{
+      id: 'test-source',
+      name: 'Test Source',
+      type: 'local',
+      url: 'file:///test',
+      enabled: true,
+      priority: 0
+    }]);
+    mockStorage.recordInstallation.resolves();
+    sandbox.stub(InfraAdapterFactory, 'createRegistryAdapter').returns({
+      downloadBundle: sandbox.stub().resolves(Buffer.from('test'))
+    } as any);
+    sandbox.stub(manager as any, 'getBundleDetails').resolves(updatedBundle);
+
+    const installer = (manager as any).installer;
+    const updateStub = sandbox.stub(installer, 'update').resolves({
+      ...workspaceInstallation,
+      version: '2.0.0'
+    });
+
+    await manager.updateBundle('test-bundle', undefined, 'workspace');
+
+    assert.strictEqual(updateStub.firstCall.args[0], workspaceInstallation);
+  });
+
+  test('rejects an unscoped update when multiple installations match before reloading them', async () => {
+    const userInstallation: InstalledBundle = {
+      bundleId: 'test-bundle',
+      version: '1.0.0',
+      installedAt: new Date().toISOString(),
+      scope: 'user',
+      installPath: '/user/path',
+      manifest: { id: 'test-bundle', name: 'Test', version: '1.0.0' } as any
+    };
+    const repositoryInstallation = { ...userInstallation, scope: 'repository' as const, installPath: '/repo/path' };
+    const listInstalledBundles = sandbox.stub(manager, 'listInstalledBundles');
+    listInstalledBundles.onFirstCall().resolves([userInstallation, repositoryInstallation]);
+    listInstalledBundles.onSecondCall().resolves([]);
+
+    await assert.rejects(
+      manager.updateBundle('test-bundle'),
+      /multiple installations found.*user, repository.*specify a scope to update it/i
+    );
   });
 
   test('should pass source metadata to installer during update', async () => {

@@ -19,6 +19,7 @@ import {
 } from '../../src/services/registry-manager';
 import {
   BundleBuilder,
+  createMockInstalledBundle,
   createMockUpdateCheckResult as createMockUpdate,
   resetBundleCommandsMocks,
   setupNoUpdatesAvailable,
@@ -113,6 +114,23 @@ suite('BundleCommands - Check Bundle Updates Fix', () => {
   });
 
   suite('Bug Reproduction - Original Issue', () => {
+    test('direct update selects the intended installation when the bundle exists in multiple scopes', async () => {
+      const bundleId = 'duplicate-bundle';
+      mockRegistryManager.listInstalledBundles.resolves([
+        createMockInstalledBundle(bundleId, '1.0.0', { scope: 'user', installPath: '/user/bundle' }),
+        createMockInstalledBundle(bundleId, '1.0.0', { scope: 'repository', installPath: '/repo/bundle' })
+      ]);
+      mockShowQuickPick.resolves({ scope: 'repository' });
+
+      await bundleCommands.updateBundle(bundleId);
+
+      assert.deepStrictEqual(mockRegistryManager.updateBundle.firstCall.args, [
+        bundleId,
+        undefined,
+        'repository'
+      ]);
+    });
+
     test('REPRODUCES BUG: updateBundle() directly installs without showing options', async () => {
       // This test reproduces the original bug where checking for updates on a single bundle
       // directly calls updateBundle() instead of just checking and showing options

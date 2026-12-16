@@ -19,6 +19,7 @@ import type {
 } from '@ai-primitives-hub/app';
 import type {
   BundleOperations,
+  InstallationScope,
   SourceOperations,
 } from '@ai-primitives-hub/core';
 // RegistryManager import removed to avoid circular dependency
@@ -43,6 +44,7 @@ export interface AutoUpdateOptions {
   bundleId: string;
   targetVersion: string;
   showProgress: boolean;
+  scope?: InstallationScope;
 }
 
 export type {

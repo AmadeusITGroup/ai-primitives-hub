@@ -25,6 +25,7 @@ import {
 } from '../../src/ui/marketplace-view-provider';
 import {
   BundleBuilder,
+  createMockBundleDetails,
   createMockInstalledBundle,
 } from '../helpers/bundle-test-helpers';
 import {
@@ -109,6 +110,94 @@ suite('MarketplaceViewProvider - Empty State UI', () => {
   teardown(() => {
     marketplaceProvider.dispose();
     sandbox.restore();
+  });
+
+  test('asks which installation scope to update or uninstall when a bundle exists in multiple scopes', async () => {
+    const bundle = createMockBundleDetails('shared-bundle', { sourceId: 'source-1', version: '2.0.0' });
+    const userInstallation = createMockInstalledBundle('shared-bundle', '1.0.0', { sourceId: 'source-1', scope: 'user' });
+    const repositoryInstallation = createMockInstalledBundle('shared-bundle', '1.0.0', {
+      sourceId: 'source-1',
+      scope: 'repository',
+      commitMode: 'local-only'
+    });
+    mockRegistryManager.searchBundles.resolves([bundle]);
+    mockRegistryManager.listInstalledBundles.resolves([userInstallation, repositoryInstallation]);
+    mockRegistryManager.listSources.resolves([{
+      id: 'source-1',
+      name: 'Test source',
+      type: 'local',
+      url: 'file:///test',
+      enabled: true,
+      priority: 0
+    }]);
+    (mockRegistryManager as any).updateBundle = sandbox.stub().resolves();
+    (mockRegistryManager as any).uninstallBundle = sandbox.stub().resolves();
+    (mockRegistryManager as any).installBundle = sandbox.stub().resolves();
+
+    const quickPick = sandbox.stub(vscode.window, 'showQuickPick');
+    quickPick.callsFake((items: any) => Promise.resolve(
+      items.find((item: any) => item.installation?.scope === 'repository')
+    ) as any);
+    sandbox.stub(vscode.window, 'withProgress').callsFake(async (_options, task) =>
+      await task({ report: sandbox.stub() }, {} as vscode.CancellationToken)
+    );
+
+    marketplaceProvider.resolveWebviewView({
+      webview: mockWebview,
+      onDidChangeVisibility: sandbox.stub().returns({ dispose: () => {} })
+    } as any, {} as any, {} as any);
+    const receiveMessage = mockWebview.onDidReceiveMessage.lastCall.args[0];
+
+    await receiveMessage({ type: 'update', bundleId: bundle.id });
+    await receiveMessage({ type: 'uninstall', bundleId: bundle.id });
+    await receiveMessage({ type: 'installVersion', bundleId: bundle.id, version: '0.9.0' });
+
+    assert.ok(quickPick.calledThrice);
+    assert.ok((mockRegistryManager as any).updateBundle.calledWith('shared-bundle', undefined, 'repository'));
+    assert.ok((mockRegistryManager as any).uninstallBundle.calledWith('shared-bundle', 'repository'));
+    assert.ok((mockRegistryManager as any).installBundle.calledWith('shared-bundle', {
+      scope: 'repository',
+      version: '0.9.0',
+      commitMode: 'local-only'
+    }));
+  });
+
+  test('installs a selected version into the sole existing installation scope', async () => {
+    const bundle = createMockBundleDetails('shared-bundle', { sourceId: 'source-1' });
+    const installation = createMockInstalledBundle('shared-bundle', '1.0.0', {
+      sourceId: 'source-1',
+      scope: 'repository',
+      commitMode: 'commit'
+    });
+    mockRegistryManager.searchBundles.resolves([bundle]);
+    mockRegistryManager.listInstalledBundles.resolves([installation]);
+    mockRegistryManager.listSources.resolves([{
+      id: 'source-1',
+      name: 'Test source',
+      type: 'local',
+      url: 'file:///test',
+      enabled: true,
+      priority: 0
+    }]);
+    (mockRegistryManager as any).installBundle = sandbox.stub().resolves();
+    const scopePicker = sandbox.stub(vscode.window, 'createQuickPick');
+    sandbox.stub(vscode.window, 'withProgress').callsFake(async (_options, task) =>
+      await task({ report: sandbox.stub() }, {} as vscode.CancellationToken)
+    );
+
+    marketplaceProvider.resolveWebviewView({
+      webview: mockWebview,
+      onDidChangeVisibility: sandbox.stub().returns({ dispose: () => {} })
+    } as any, {} as any, {} as any);
+    const receiveMessage = mockWebview.onDidReceiveMessage.lastCall.args[0];
+    await receiveMessage({ type: 'installVersion', bundleId: bundle.id, version: '0.9.0' });
+
+    assert.ok(scopePicker.notCalled, 'should preserve the existing scope without prompting');
+    assert.ok((mockRegistryManager as any).installBundle.calledWith('shared-bundle', {
+      scope: 'repository',
+      version: '0.9.0',
+      commitMode: 'commit'
+    }));
   });
 
   suite('Setup state in bundlesLoaded message', () => {
