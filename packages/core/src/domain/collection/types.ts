@@ -31,6 +31,12 @@ export interface CollectionItem {
   name?: string;
   description?: string;
   tags?: string[];
+  evals?: string | EvalFileReference;
+}
+
+export interface EvalFileReference {
+  path: string;
+  framework: string;
 }
 
 /**

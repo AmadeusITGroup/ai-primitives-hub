@@ -128,6 +128,32 @@ items: []
     expect(generateMarkdown(result, 1)).toContain('### Warnings');
   });
 });
+
+describe('eval case references', () => {
+  it.each([
+    ['missing file', undefined, 'not found'],
+    ['missing evals array', '{}', 'evals array'],
+    ['invalid JSON', 'not JSON', 'valid JSON'],
+    ['oversized file', ' '.repeat(1_000_001), '1 MB']
+  ])('rejects a cases file with %s', (_label, bytes, message) => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    if (bytes !== undefined) {
+      fs.writeFileSync(path.join(tempDir, 'cases.json'), bytes);
+    }
+    const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+    const result = validateCollectionFile(tempDir, file);
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain(message);
+  });
+});
+
 describe('plugin items', () => {
   const SCHEMA_URI = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
   const PREFIX = 'collections/foo.collection.yml: items[0] plugin';

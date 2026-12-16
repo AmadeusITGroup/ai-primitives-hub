@@ -228,6 +228,20 @@ describe('validateCollectionObject', () => {
     expect(result.errors.some((error) => error.includes(expectedError))).toBe(true);
   });
 
+  it.each([
+    ['agent', 'evals/example.json', 'skills only'],
+    ['skill', '../example.json', 'repo-relative'],
+    ['skill', '/example.json', 'repo-relative'],
+    ['skill', { path: 'example.json', framework: '' }, 'framework']
+  ])('rejects invalid eval declarations for %s (%j)', (kind, evals, error) => {
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example', items: [{ path: 'skills/example/SKILL.md', kind, evals }]
+    }, 'example.collection.yml');
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('items[0].evals');
+    expect(result.errors.join('\n')).toContain(error);
+  });
+
   it('rejects non-object', () => {
     const result = validateCollectionObject(null, 'test');
     expect(result.ok).toBe(false);

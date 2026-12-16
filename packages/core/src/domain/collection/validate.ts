@@ -18,6 +18,7 @@ import {
 } from '../primitive/types';
 import type {
   CollectionFieldValidationResult,
+  EvalFileReference,
   ObjectValidationResult,
   ValidationRules,
 } from './types';
@@ -182,6 +183,53 @@ export function isSafeRepoRelativePath(p: string): boolean {
 }
 
 /**
+ * Validate and normalize the optional skill evaluation declaration.
+ * @param kind
+ * @param value
+ */
+export function normalizeEvalFileReference(kind: unknown, value: unknown): EvalFileReference | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof kind !== 'string' || kind.toLowerCase() !== 'skill') {
+    throw new Error('evals are supported for skills only');
+  }
+  const reference = typeof value === 'string' ? { path: value, framework: 'skill-eval' } : value;
+  if (!reference || typeof reference !== 'object' || !('path' in reference)
+    || !('framework' in reference) || typeof reference.framework !== 'string' || !reference.framework.trim()) {
+    throw new Error('expected a path or an object with path and framework');
+  }
+  const raw = typeof reference.path === 'string' ? reference.path.trim().replaceAll('\\', '/') : '';
+  if (!raw || raw.includes('\0') || /^(\/|[a-z]:)/i.test(raw) || !isSafeRepoRelativePath(raw)
+    || path.posix.normalize(raw) === '.') {
+    throw new Error('expected a safe repo-relative path');
+  }
+  return { path: normalizeRepoRelativePath(raw), framework: reference.framework };
+}
+
+/**
+ * Check the exact cases bytes before packaging.
+ * @param bytes
+ * @param framework
+ */
+export function validateEvalFileBytes(bytes: Uint8Array, framework: string): void {
+  if (bytes.byteLength > 1_000_000) {
+    throw new Error('cases file exceeds 1 MB');
+  }
+  if (framework === 'skill-eval') {
+    let data: unknown;
+    try {
+      data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch (error) {
+      throw new Error('cases file must be valid JSON', { cause: error });
+    }
+    if (!data || typeof data !== 'object' || !('evals' in data) || !Array.isArray(data.evals)) {
+      throw new Error('cases file must contain an evals array');
+    }
+  }
+}
+
+/**
  * Validate a collection object structure.
  * @param collection - Parsed collection object
  * @param sourceLabel - Label for error messages
@@ -265,6 +313,11 @@ export function validateCollectionObject(
         if (!kindResult.valid) {
           errors.push(`${prefix}: ${kindResult.error}`);
         }
+      }
+      try {
+        normalizeEvalFileReference(it.kind, it.evals);
+      } catch (error) {
+        errors.push(`${prefix}.evals: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
   }

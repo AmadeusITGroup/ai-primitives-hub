@@ -332,6 +332,21 @@ items: [unclosed
       assert.strictEqual(result.ok, false);
       assert.ok(result.errors.some((e) => e.includes('not found')));
     });
+
+    it('rejects a missing declared eval cases file', () => {
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+      assert.strictEqual(result.ok, false);
+      assert.match(result.errors.join('\n'), /items\[0\]\.evals.*not found/);
+    });
   });
 
   describe('validateAllCollections()', () => {

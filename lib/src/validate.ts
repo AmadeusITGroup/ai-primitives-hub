@@ -12,6 +12,7 @@ import * as yaml from 'js-yaml';
 import type {
   AllCollectionsResult,
   Collection,
+  CollectionItem,
   FileValidationResult,
   ObjectValidationResult,
   ValidationResult,
@@ -217,6 +218,53 @@ export function isSafeRepoRelativePath(p: string): boolean {
 }
 
 /**
+ * Validate and normalize the optional skill evaluation declaration.
+ * @param kind
+ * @param value
+ */
+export function normalizeEvalFileReference(kind: unknown, value: unknown): { path: string; framework: string } | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof kind !== 'string' || kind.toLowerCase() !== 'skill') {
+    throw new Error('evals are supported for skills only');
+  }
+  const reference = typeof value === 'string' ? { path: value, framework: 'skill-eval' } : value;
+  if (!reference || typeof reference !== 'object' || !('path' in reference)
+    || !('framework' in reference) || typeof reference.framework !== 'string' || !reference.framework.trim()) {
+    throw new Error('expected a path or an object with path and framework');
+  }
+  const raw = typeof reference.path === 'string' ? reference.path.trim().replace(/\\/g, '/') : '';
+  if (!raw || raw.includes('\0') || /^(\/|[a-z]:)/i.test(raw) || !isSafeRepoRelativePath(raw)
+    || path.posix.normalize(raw) === '.') {
+    throw new Error('expected a safe repo-relative path');
+  }
+  return { path: normalizeRepoRelativePath(raw), framework: reference.framework };
+}
+
+/**
+ * Check the exact cases bytes before packaging.
+ * @param bytes
+ * @param framework
+ */
+export function validateEvalFileBytes(bytes: Uint8Array, framework: string): void {
+  if (bytes.byteLength > 1_000_000) {
+    throw new Error('cases file exceeds 1 MB');
+  }
+  if (framework === 'skill-eval') {
+    let data: unknown;
+    try {
+      data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch (error) {
+      throw new Error(`cases file must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!data || typeof data !== 'object' || !('evals' in data) || !Array.isArray(data.evals)) {
+      throw new Error('cases file must contain an evals array');
+    }
+  }
+}
+
+/**
  * Validate a collection object structure.
  * @param collection - Parsed collection object
  * @param sourceLabel - Label for error messages
@@ -304,10 +352,40 @@ export function validateCollectionObject(
           errors.push(`${prefix}: ${kindResult.error}`);
         }
       }
+      try {
+        normalizeEvalFileReference(it.kind, it.evals);
+      } catch (error) {
+        errors.push(`${prefix}.evals: ${error instanceof Error ? error.message : String(error)}`);
+      }
     });
   }
 
   return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Check a declared evaluation case file on disk; returns an error message, or null when valid.
+ * @param repoRoot - Repository root path
+ * @param item - Collection item declaring the case file
+ */
+function evalFileError(repoRoot: string, item: CollectionItem): string | null {
+  try {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      return null;
+    }
+    const resolved = fs.realpathSync(path.join(repoRoot, reference.path));
+    const relative = path.relative(fs.realpathSync(repoRoot), resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      || !fs.statSync(resolved).isFile()) {
+      return `expected a regular cases file inside the repository: ${reference.path}`;
+    }
+    validateEvalFileBytes(fs.readFileSync(resolved), reference.framework);
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.includes('ENOENT') ? 'cases file not found' : message;
+  }
 }
 
 /**
@@ -376,6 +454,15 @@ export function validateCollectionFile(
     }
   } else {
     warnings.push(`${rel}: Collection has no readme. Consider adding a readme to help users understand this collection.`);
+  }
+
+  if (schema.ok && Array.isArray(collection?.items)) {
+    collection.items.forEach((item, idx) => {
+      const evalError = item?.evals === undefined ? null : evalFileError(repoRoot, item);
+      if (evalError) {
+        errors.push(`${rel}: items[${idx}].evals: ${evalError}`);
+      }
+    });
   }
 
   return { ok: errors.length === 0, errors, warnings, collection };
