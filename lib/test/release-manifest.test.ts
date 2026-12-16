@@ -2,6 +2,9 @@ import * as assert from 'node:assert';
 import {
   spawnSync,
 } from 'node:child_process';
+import {
+  createHash,
+} from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -173,6 +176,138 @@ items:
     assert.strictEqual(manifest.provenance.revision, revision);
     assert.strictEqual(prompt?.bytes.toString('utf8'), '# Hello\n');
     assert.ok(snapshot?.bytes.toString('utf8').includes('id: example'));
+  });
+
+  it('packages committed evaluation cases as metadata and exposes legacy cases separately', () => {
+    const content = '{"evals":[]}\n';
+    const sourcePath = 'evals/example/evals.json';
+    writeFile(tempDir, sourcePath, content);
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: ${sourcePath}
+`);
+    runGit(tempDir, ['add', '.']);
+    runGit(tempDir, ['commit', '-m', 'Add eval cases']);
+    const revision = runGit(tempDir, ['rev-parse', 'HEAD']);
+    writeFile(tempDir, sourcePath, '{"evals":[1]}\n');
+
+    const plan = createReleaseManifestPlan({
+      repoRoot: tempDir,
+      collectionFile: 'collections/example.collection.yml',
+      version: '1.2.3',
+      source: 'https://github.com/example/example.git',
+      revision
+    });
+    const manifest = plan.manifest as {
+      items: { evals: unknown }[];
+      files: { path: string; role: string; size: number; sha256: string }[];
+    };
+    const archivePath = 'metadata/evals/example/evals.json';
+    assert.deepStrictEqual(manifest.items[0].evals, { path: archivePath, sourcePath, framework: 'skill-eval' });
+    assert.strictEqual(plan.entries.find((entry) => entry.path === archivePath)?.bytes.toString(), content);
+    assert.deepStrictEqual(manifest.files.find((file) => file.path === archivePath), {
+      path: archivePath, role: 'metadata', size: Buffer.byteLength(content),
+      sha256: `sha256:${createHash('sha256').update(content).digest('hex')}`
+    });
+
+    const legacy = createLegacyReleaseManifestPlan({
+      repoRoot: tempDir,
+      collectionFile: 'collections/example.collection.yml',
+      version: '1.2.3'
+    });
+    const legacyManifest = legacy.manifest as { prompts: { evals: unknown }[] };
+    const assets = (legacy as typeof legacy & { evalsAssets?: { path: string; bytes: Buffer }[] }).evalsAssets;
+    assert.deepStrictEqual(legacyManifest.prompts[0].evals, { sourcePath, framework: 'skill-eval' });
+    assert.deepStrictEqual(assets, [{ path: 'example.example.evals.json', bytes: Buffer.from('{"evals":[1]}\n') }]);
+    assert.ok(!legacy.entries.some((entry) => entry.path.includes('evals.json')));
+  });
+
+  it('rejects cases symlinks outside the repository in a legacy plan', function () {
+    if (process.platform === 'win32') {
+      this.skip();
+    }
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: cases.yaml, framework: custom }
+`);
+    const outside = createTempDir('outside-eval-cases-');
+    try {
+      writeFile(outside, 'cases.yaml', 'test: true\n');
+      fs.symlinkSync(path.join(outside, 'cases.yaml'), path.join(tempDir, 'cases.yaml'));
+      assert.throws(() => createLegacyReleaseManifestPlan({
+        repoRoot: tempDir,
+        collectionFile: 'collections/example.collection.yml',
+        version: '1.2.3'
+      }), /regular|inside/i);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('handles custom cases inside a skill without packaging fixtures as installable files', () => {
+    writeFile(tempDir, 'skills/example/evals/config.yaml', 'tests: []\n');
+    writeFile(tempDir, 'skills/example/evals/files/input.txt', 'fixture\n');
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: skills/example/evals/config.yaml, framework: custom }
+`);
+    runGit(tempDir, ['add', '.']);
+    runGit(tempDir, ['commit', '-m', 'Add custom cases']);
+    const options = {
+      repoRoot: tempDir,
+      collectionFile: 'collections/example.collection.yml',
+      version: '1.2.3',
+      source: 'https://github.com/example/example.git',
+      revision: runGit(tempDir, ['rev-parse', 'HEAD'])
+    };
+    const governed = createReleaseManifestPlan(options);
+    const legacy = createLegacyReleaseManifestPlan(options);
+    const manifest = governed.manifest as { items: { evals: unknown }[] };
+    assert.deepStrictEqual(manifest.items[0].evals, {
+      path: 'metadata/evals/example/config.yaml',
+      sourcePath: 'skills/example/evals/config.yaml',
+      framework: 'custom'
+    });
+    for (const plan of [governed, legacy]) {
+      assert.ok(!plan.entries.some((entry) => entry.path === 'skills/example/evals/config.yaml'));
+      assert.ok(!plan.entries.some((entry) => entry.path === 'skills/example/evals/files/input.txt'));
+      assert.ok(plan.entries.some((entry) => entry.path === 'skills/example/references/reference.md'));
+    }
+    assert.strictEqual(legacy.evalsAssets?.[0].path, 'example.example.config.yaml');
+    assert.strictEqual(legacy.evalsAssets?.[0].bytes.toString(), 'tests: []\n');
+  });
+
+  it('rejects a committed symlink as evaluation cases', () => {
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: cases.yaml, framework: custom }
+`);
+    runGit(tempDir, ['add', 'collections/example.collection.yml']);
+    const result = spawnSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: tempDir, input: 'target.yaml', encoding: 'utf8'
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    runGit(tempDir, ['update-index', '--add', '--cacheinfo', `120000,${result.stdout.trim()},cases.yaml`]);
+    runGit(tempDir, ['commit', '-m', 'Add symlink']);
+    assert.throws(() => createReleaseManifestPlan({
+      repoRoot: tempDir,
+      collectionFile: 'collections/example.collection.yml',
+      version: '1.2.3',
+      source: 'https://github.com/example/example.git',
+      revision: runGit(tempDir, ['rev-parse', 'HEAD'])
+    }), /regular/i);
   });
 
   it('plans a legacy archive without fabricating governed license evidence', () => {

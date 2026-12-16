@@ -18,7 +18,9 @@ import type {
   CollectionItem,
 } from './types';
 import {
+  normalizeEvalFileReference,
   normalizeRepoRelativePath,
+  validateEvalFileBytes,
 } from './validate';
 
 /** Canonical primitive values accepted by governed release manifests. */
@@ -52,6 +54,7 @@ export interface ReleaseManifestPlan {
   entries: ReleaseArchiveEntry[];
   collectionPath: string;
   readmeSourcePath?: string;
+  evalsAssets?: { path: string; bytes: Buffer }[];
 }
 
 /** Inputs resolved by a command or publisher before planning a release. */
@@ -115,8 +118,16 @@ export function createReleaseManifestPlan(
   const revision = sourceTree.revision;
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
-  const itemEntries = collectItemEntries(sourceTree, items);
-  const canonicalItems = items.map((item) => createCanonicalItem(sourceTree, item));
+  const evals = planEvalCases((filePath) => readRegularGitFile(options.repoRoot, revision, filePath), items);
+  const itemEntries = collectItemEntries(sourceTree, items, evals);
+  const canonicalItems = items.map((item, index) => {
+    const canonical = createCanonicalItem(sourceTree, item);
+    const cases = evals[index];
+    if (cases) {
+      canonical.evals = { path: cases.archivePath, sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    return canonical;
+  });
   const legacyItems = canonicalItems.map((item) => createLegacyItem(item));
 
   const sourceSnapshotPath = `metadata/source/${collectionPath}`;
@@ -128,6 +139,12 @@ export function createReleaseManifestPlan(
       bytes: sourceTree.readFile(collectionPath)
     }
   ];
+
+  for (const cases of evals) {
+    if (cases) {
+      entries.push({ path: cases.archivePath, role: 'metadata', bytes: cases.bytes });
+    }
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   let readmePath: string | undefined;
@@ -219,16 +236,22 @@ export function createLegacyReleaseManifestPlan(
 
   const packageMetadata = (options.packageMetadata ?? readWorkingTreePackageMetadata(options.repoRoot)) as PackageMetadata;
   const items = Array.isArray(collection.items) ? collection.items : [];
+  const evals = planEvalCases((filePath) => readRegularWorkingTreeFile(options.repoRoot, filePath), items);
   const prompts: Record<string, unknown>[] = [];
   const entriesByPath = new Map<string, ReleaseArchiveEntry>();
 
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const itemPath = normalizeRepoRelativePath(item.path);
     const itemBytes = readWorkingTreeFile(options.repoRoot, itemPath);
-    prompts.push(createLegacyManifestItem(item, itemPath, itemBytes.toString('utf8')));
+    const prompt = createLegacyManifestItem(item, itemPath, itemBytes.toString('utf8'));
+    const cases = evals[index];
+    if (cases) {
+      prompt.evals = { sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    prompts.push(prompt);
 
     for (const entryPath of resolveLegacyItemPaths(options.repoRoot, itemPath, item.kind)) {
-      if (!entriesByPath.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entriesByPath.has(entryPath)) {
         entriesByPath.set(entryPath, {
           path: entryPath,
           role: 'installable',
@@ -240,6 +263,12 @@ export function createLegacyReleaseManifestPlan(
 
   const entries = sortByPath([...entriesByPath.values()]);
   assertUniqueArchivePaths(entries);
+  const evalsAssets = evals.flatMap((cases) => cases
+    ? [{ path: `${collection.id}.${cases.itemId}.${path.posix.basename(cases.sourcePath)}`, bytes: cases.bytes }]
+    : []);
+  if (new Set(evalsAssets.map((asset) => asset.path)).size !== evalsAssets.length) {
+    throw new Error('Release contains duplicate eval asset names');
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   const mcpServers = collection.mcpServers ?? collection.mcp?.items;
@@ -266,7 +295,8 @@ export function createLegacyReleaseManifestPlan(
     manifest,
     entries,
     collectionPath,
-    ...(readmeSourcePath === null ? {} : { readmeSourcePath })
+    ...(readmeSourcePath === null ? {} : { readmeSourcePath }),
+    ...(evalsAssets.length === 0 ? {} : { evalsAssets })
   };
 }
 
@@ -344,6 +374,59 @@ const readGitBlob = (repoRoot: string, revision: string, repositoryPath: string)
   return result.stdout;
 };
 
+const readRegularGitFile = (repoRoot: string, revision: string, repositoryPath: string): Buffer => {
+  const normalizedPath = normalizeRepoRelativePath(repositoryPath);
+  const output = runGit(repoRoot, ['--literal-pathspecs', 'ls-tree', '-z', revision, '--', normalizedPath]);
+  const tab = output.indexOf('\t');
+  const mode = tab === -1 ? '' : output.slice(0, tab).split(' ')[0];
+  const foundPath = tab === -1 ? '' : output.slice(tab + 1).replace(/\0$/, '');
+  if ((mode !== '100644' && mode !== '100755') || foundPath !== normalizedPath) {
+    throw new Error(`Expected a regular source file at revision ${revision}: ${normalizedPath}`);
+  }
+  return readGitBlob(repoRoot, revision, normalizedPath);
+};
+
+const readRegularWorkingTreeFile = (repoRoot: string, repositoryPath: string): Buffer => {
+  const root = fs.realpathSync(repoRoot);
+  const resolved = fs.realpathSync(path.join(repoRoot, normalizeRepoRelativePath(repositoryPath)));
+  const relative = path.relative(root, resolved);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    || !fs.statSync(resolved).isFile()) {
+    throw new Error(`Expected a regular source file inside the repository: ${repositoryPath}`);
+  }
+  return fs.readFileSync(resolved);
+};
+
+interface PlannedEvalCases {
+  itemId: string;
+  sourcePath: string;
+  archivePath: string;
+  framework: string;
+  bytes: Buffer;
+}
+
+const planEvalCases = (readFile: (filePath: string) => Buffer, items: CollectionItem[]): (PlannedEvalCases | undefined)[] =>
+  items.map((item) => {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      return undefined;
+    }
+    const bytes = readFile(reference.path);
+    validateEvalFileBytes(bytes, reference.framework);
+    const itemId = generateItemId(normalizeRepoRelativePath(item.path), 'skill');
+    return {
+      itemId,
+      sourcePath: reference.path,
+      archivePath: `metadata/evals/${itemId}/${path.posix.basename(reference.path)}`,
+      framework: reference.framework,
+      bytes
+    };
+  });
+
+const isEvalSource = (filePath: string, evals: (PlannedEvalCases | undefined)[]): boolean =>
+  evals.some((cases) => cases !== undefined && (filePath === cases.sourcePath
+    || filePath.startsWith(`${path.posix.join(path.posix.dirname(cases.sourcePath), 'files')}/`)));
+
 const listGitTreeFiles = (repoRoot: string, revision: string, repositoryDirectory: string): string[] => {
   const normalizedDirectory = normalizeRepoRelativePath(repositoryDirectory);
   const output = normalizedDirectory === '.'
@@ -356,7 +439,11 @@ const listGitTreeFiles = (repoRoot: string, revision: string, repositoryDirector
     .filter((entry) => normalizedDirectory === '.' || entry === normalizedDirectory || entry.startsWith(`${normalizedDirectory}/`));
 };
 
-const collectItemEntries = (sourceTree: GitSourceTree, items: CollectionItem[]): ReleaseArchiveEntry[] => {
+const collectItemEntries = (
+  sourceTree: GitSourceTree,
+  items: CollectionItem[],
+  evals: (PlannedEvalCases | undefined)[]
+): ReleaseArchiveEntry[] => {
   const entries = new Map<string, ReleaseArchiveEntry>();
   for (const item of items) {
     const itemPath = normalizeRepoRelativePath(item.path);
@@ -364,7 +451,7 @@ const collectItemEntries = (sourceTree: GitSourceTree, items: CollectionItem[]):
       ? listInstallableSkillFiles(sourceTree, path.posix.dirname(itemPath))
       : [itemPath];
     for (const entryPath of paths) {
-      if (!entries.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entries.has(entryPath)) {
         entries.set(entryPath, {
           path: entryPath,
           role: 'installable',

@@ -42,7 +42,9 @@ import type {
   ReleaseManifestFileRole,
 } from './types';
 import {
+  normalizeEvalFileReference,
   normalizeRepoRelativePath,
+  validateEvalFileBytes,
 } from './validate';
 
 /** Error message used when governed release evidence is incomplete. */
@@ -77,6 +79,7 @@ export interface ReleaseManifestPlan {
   entries: ReleaseArchiveEntry[];
   collectionPath: string;
   readmeSourcePath?: string;
+  evalsAssets?: { path: string; bytes: Uint8Array }[];
 }
 
 /** Inputs resolved by a command before planning a release. */
@@ -147,10 +150,16 @@ export async function createReleaseManifestPlan(
   const revision = sourceTree.revision;
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
-  const itemEntries = await collectItemEntries(sourceTree, items);
+  const evals = await planEvalCases(sourceTree, items);
+  const itemEntries = await collectItemEntries(sourceTree, items, evals);
   const canonicalItems: Record<string, unknown>[] = [];
-  for (const item of items) {
-    canonicalItems.push(await createCanonicalItem(sourceTree, item));
+  for (const [index, item] of items.entries()) {
+    const canonical = await createCanonicalItem(sourceTree, item);
+    const cases = evals[index];
+    if (cases) {
+      canonical.evals = { path: cases.archivePath, sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    canonicalItems.push(canonical);
   }
   const legacyItems = canonicalItems.map((item) => createLegacyItem(item));
 
@@ -164,6 +173,12 @@ export async function createReleaseManifestPlan(
       mode: RELEASE_FILE_MODE
     }
   ];
+
+  for (const cases of evals) {
+    if (cases) {
+      entries.push({ path: cases.archivePath, role: 'metadata', bytes: cases.bytes, mode: RELEASE_FILE_MODE });
+    }
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   let readmePath: string | undefined;
@@ -266,17 +281,23 @@ export async function createLegacyReleaseManifestPlan(
 
   const packageMetadata = (options.packageMetadata ?? await readPackageMetadata(workingTree)) as PackageMetadata;
   const items = Array.isArray(collection.items) ? collection.items : [];
+  const evals = await planEvalCases(workingTree, items);
   const prompts: Record<string, unknown>[] = [];
   const entriesByPath = new Map<string, ReleaseArchiveEntry>();
 
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const itemPath = normalizeRepoRelativePath(item.path);
     const itemBytes = await workingTree.readFile(itemPath);
-    prompts.push(createLegacyManifestItem(item, itemPath, decodeUtf8(itemBytes)));
+    const prompt = createLegacyManifestItem(item, itemPath, decodeUtf8(itemBytes));
+    const cases = evals[index];
+    if (cases) {
+      prompt.evals = { sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    prompts.push(prompt);
     const kind = normalizePrimitiveKind(item.kind.trim()) ?? item.kind.trim().toLowerCase();
 
     for (const entryPath of await resolveLegacyItemPaths(workingTree, itemPath, kind)) {
-      if (!entriesByPath.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entriesByPath.has(entryPath)) {
         entriesByPath.set(entryPath, {
           path: entryPath,
           role: 'installable',
@@ -289,6 +310,12 @@ export async function createLegacyReleaseManifestPlan(
 
   const entries = sortByPath([...entriesByPath.values()]);
   assertUniqueArchivePaths(entries);
+  const evalsAssets = evals.flatMap((cases) => cases
+    ? [{ path: `${collection.id}.${cases.itemId}.${path.posix.basename(cases.sourcePath)}`, bytes: cases.bytes }]
+    : []);
+  if (new Set(evalsAssets.map((asset) => asset.path)).size !== evalsAssets.length) {
+    throw new Error('Release contains duplicate eval asset names');
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   const mcpServers = collection.mcpServers ?? collection.mcp?.items;
@@ -315,7 +342,8 @@ export async function createLegacyReleaseManifestPlan(
     manifest,
     entries,
     collectionPath,
-    ...(readmeSourcePath === null ? {} : { readmeSourcePath })
+    ...(readmeSourcePath === null ? {} : { readmeSourcePath }),
+    ...(evalsAssets.length === 0 ? {} : { evalsAssets })
   };
 }
 
@@ -363,6 +391,43 @@ export function assertImmutableRevision(revision: string): string {
 const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const decodeUtf8 = (bytes: Uint8Array): string => utf8Decoder.decode(bytes);
 
+interface PlannedEvalCases {
+  itemId: string;
+  sourcePath: string;
+  archivePath: string;
+  framework: string;
+  bytes: Uint8Array;
+}
+
+const planEvalCases = async (tree: ReleaseSourceTree, items: CollectionItem[]): Promise<(PlannedEvalCases | undefined)[]> => {
+  const planned: (PlannedEvalCases | undefined)[] = [];
+  for (const item of items) {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      planned.push(undefined);
+      continue;
+    }
+    if (!tree.readRegularFile) {
+      throw new Error('Release source reader must support regular-file reads to package evaluation cases');
+    }
+    const bytes = await tree.readRegularFile(reference.path);
+    validateEvalFileBytes(bytes, reference.framework);
+    const itemId = generateItemId(normalizeRepoRelativePath(item.path), 'skill');
+    planned.push({
+      itemId,
+      sourcePath: reference.path,
+      archivePath: `metadata/evals/${itemId}/${path.posix.basename(reference.path)}`,
+      framework: reference.framework,
+      bytes
+    });
+  }
+  return planned;
+};
+
+const isEvalSource = (filePath: string, evals: (PlannedEvalCases | undefined)[]): boolean =>
+  evals.some((cases) => cases !== undefined && (filePath === cases.sourcePath
+    || filePath.startsWith(`${path.posix.join(path.posix.dirname(cases.sourcePath), 'files')}/`)));
+
 const resolveSourceRepository = async (
   sources: ReleaseSourceReader,
   repoRoot: string,
@@ -378,7 +443,8 @@ const resolveSourceRepository = async (
 
 const collectItemEntries = async (
   sourceTree: ReleaseSourceTree,
-  items: CollectionItem[]
+  items: CollectionItem[],
+  evals: (PlannedEvalCases | undefined)[]
 ): Promise<ReleaseArchiveEntry[]> => {
   const entries = new Map<string, ReleaseArchiveEntry>();
   for (const item of items) {
@@ -388,7 +454,7 @@ const collectItemEntries = async (
       ? await listInstallableDirectoryFiles(sourceTree, path.posix.dirname(itemPath))
       : [itemPath];
     for (const entryPath of paths) {
-      if (!entries.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entries.has(entryPath)) {
         entries.set(entryPath, {
           path: entryPath,
           role: 'installable',

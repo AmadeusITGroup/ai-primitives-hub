@@ -152,6 +152,15 @@ class PinnedGitTree {
     return readGitBlob(resolved.tree.root, resolved.tree.revision, resolved.file);
   }
 
+  public readRegularFile(file: string): Buffer {
+    const resolved = this.resolveFile(file);
+    const mode = resolved.tree.getEntries().get(resolved.file)?.mode;
+    if (mode !== '100644' && mode !== '100755') {
+      throw new Error(`Expected a regular source file at revision ${this.revision}: ${file}`);
+    }
+    return readGitBlob(resolved.tree.root, resolved.tree.revision, resolved.file);
+  }
+
   public isExecutable(file: string): boolean {
     const resolved = this.resolveFile(file);
     return resolved.tree.getEntries().get(resolved.file)?.mode === GIT_EXECUTABLE_MODE;
@@ -200,6 +209,7 @@ export class NodeReleaseSourceReader implements ReleaseSourceReader {
       return {
         revision: commit,
         readFile: (repositoryPath) => settle(() => tree.readFile(normalizeRepoRelativePath(repositoryPath))),
+        readRegularFile: (repositoryPath) => settle(() => tree.readRegularFile(normalizeRepoRelativePath(repositoryPath))),
         listFiles: (repositoryDirectory, { recursive = true } = {}) => settle(() =>
           tree.listFiles(normalizeRepoRelativePath(repositoryDirectory).replace(/\/$/, ''), recursive)),
         isExecutable: (repositoryPath) => settle(() => tree.isExecutable(normalizeRepoRelativePath(repositoryPath)))
@@ -211,6 +221,16 @@ export class NodeReleaseSourceReader implements ReleaseSourceReader {
     return {
       readFile: (repositoryPath) => settle(() =>
         fs.readFileSync(path.join(repoRoot, normalizeRepoRelativePath(repositoryPath)))),
+      readRegularFile: (repositoryPath) => settle(() => {
+        const root = fs.realpathSync(repoRoot);
+        const resolved = fs.realpathSync(path.join(repoRoot, normalizeRepoRelativePath(repositoryPath)));
+        const relative = path.relative(root, resolved);
+        if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+          || !fs.statSync(resolved).isFile()) {
+          throw new Error(`Expected a regular source file inside the repository: ${repositoryPath}`);
+        }
+        return fs.readFileSync(resolved);
+      }),
       listFiles: (repositoryDirectory, { recursive = true } = {}) => settle(() => {
         const directory = path.join(repoRoot, normalizeRepoRelativePath(repositoryDirectory));
         if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {

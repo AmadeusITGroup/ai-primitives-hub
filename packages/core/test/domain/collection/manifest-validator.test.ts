@@ -340,6 +340,27 @@ describe('validateManifest', () => {
     ]);
   });
 
+  it.each([
+    { path: 'metadata/evals/missing.json', sourcePath: 'evals/cases.json', framework: 'custom' },
+    { path: 'prompts/hello.prompt.md', sourcePath: 'evals/cases.json', framework: 'custom' },
+    { path: 'README.md', sourcePath: '../outside.json', framework: 'custom' },
+    { path: 'README.md', sourcePath: 'evals/cases.json', framework: '' }
+  ])('rejects invalid governed evaluation references: $path, $sourcePath, $framework', (evals) => {
+    const files = createGovernedReleaseArchive();
+    const manifest = validateManifest(files, {});
+    if (!isReleaseDeploymentManifest(manifest)) {
+      throw new Error('Expected governed fixture');
+    }
+    files.set('deployment-manifest.yml', bytes(dumpYaml({
+      ...manifest,
+      items: [{ ...manifest.items[0], kind: 'skill', evals }]
+    })));
+
+    expect(() => validateManifest(files, {})).toThrowError(
+      expect.objectContaining({ code: 'BUNDLE.MANIFEST_INVALID' })
+    );
+  });
+
   it('rejects a versioned manifest when archive content is not declared in its inventory', () => {
     const malformed = new Map(createGovernedReleaseArchive());
     malformed.set('unexpected.txt', bytes('not declared'));

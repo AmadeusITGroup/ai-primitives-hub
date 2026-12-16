@@ -464,6 +464,20 @@ const validateReleaseItems = (
     validateOptionalString(rawItem.name, `${prefix}.name`);
     validateOptionalString(rawItem.description, `${prefix}.description`);
     validateOptionalStringArray(rawItem.tags, `${prefix}.tags`);
+    if (rawItem.evals !== undefined) {
+      if (rawItem.kind !== 'skill' || !isRecord(rawItem.evals)) {
+        throw invalidManifest(`${prefix}.evals must be an object on a skill`);
+      }
+      const evalPath = readCanonicalBundlePath(rawItem.evals.path, `${prefix}.evals.path`);
+      assertMetadataInventoryPath(evalPath, `${prefix}.evals.path`, inventory);
+      const sourcePath = readCanonicalBundlePath(rawItem.evals.sourcePath, `${prefix}.evals.sourcePath`);
+      if (/^[a-z]:/i.test(sourcePath) || sourcePath.includes('\0')) {
+        throw invalidManifest(`${prefix}.evals.sourcePath must be a safe repo-relative path`);
+      }
+      if (!isNonEmptyString(rawItem.evals.framework) || !rawItem.evals.framework.trim()) {
+        throw invalidManifest(`${prefix}.evals.framework must be a non-empty string`);
+      }
+    }
   }
 };
 
