@@ -31,6 +31,8 @@ export { default as COLLECTION_SCHEMA } from './public/schemas/collection.schema
  * not satisfy this governed release contract.
  */
 export { default as DEPLOYMENT_MANIFEST_SCHEMA } from './public/schemas/deployment-manifest.schema.json';
+/** Framework-neutral schema for release evaluation summaries. */
+export { default as EVAL_SUMMARY_SCHEMA } from './public/schemas/eval-summary.schema.json';
 
 /**
  * Hub configuration schema used by the CLI and other non-extension callers.
