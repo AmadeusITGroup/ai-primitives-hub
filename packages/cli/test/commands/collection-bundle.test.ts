@@ -13,6 +13,9 @@ import {
   execFileSync,
 } from 'node:child_process';
 import {
+  createHash,
+} from 'node:crypto';
+import {
   existsSync,
 } from 'node:fs';
 import {
@@ -783,6 +786,136 @@ items:
       expect(await readFile(envelope.data.apmManifestAsset)).toEqual(Buffer.from(files.get('apm.yml')!));
       expect((await run(argv)).exitCode).toBe(0);
       expect(await readFile(envelope.data.zipAsset)).toEqual(archive);
+    });
+
+    it('embeds eval summaries and writes report assets with an encoded release URL', async () => {
+      const cases = JSON.stringify({ evals: [{ id: 'case-1', expectations: ['answer'] }] });
+      await mkdir(path.join(workspace, 'skills', 'demo'), { recursive: true });
+      await mkdir(path.join(workspace, 'evals'), { recursive: true });
+      await mkdir(path.join(workspace, 'ci', 'summaries'), { recursive: true });
+      await mkdir(path.join(workspace, 'ci', 'reports'), { recursive: true });
+      await writeFile(path.join(workspace, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+      await writeFile(path.join(workspace, 'evals', 'cases.json'), cases);
+      await writeFile(path.join(workspace, 'ci', 'reports', 'demo.html'), `<html>${'x'.repeat(1024)}</html>`);
+      await writeFile(path.join(workspace, 'ci', 'summaries', 'demo.json'), JSON.stringify({
+        kind: 'skill',
+        framework: { name: 'promptfoo', version: '1.0.0' },
+        suite: {
+          evalCount: 1,
+          sha256: createHash('sha256').update(cases).digest('hex')
+        },
+        latest: {
+          iteration: 1,
+          date: '2026-12-01T00:00:00Z',
+          evalsRun: 1,
+          harness: 'test',
+          models: ['model-a'],
+          passRate: { withSkill: 1, withoutSkill: null, previous: null },
+          blindComparison: null,
+          usage: { totalTokens: null, durationSeconds: null },
+          reportUrl: 'https://stale.example/report'
+        },
+        history: []
+      }));
+      await writeFile(path.join(workspace, 'ci', 'eval-inputs.json'), JSON.stringify({
+        schemaVersion: 1,
+        collections: {
+          foo: {
+            demo: { summary: 'summaries/demo.json', report: 'reports/demo.html' }
+          }
+        }
+      }));
+      await writeFile(path.join(workspace, 'collections', 'foo.collection.yml'), `id: foo
+name: Foo Collection
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals:
+      path: evals/cases.json
+      framework: promptfoo
+`);
+      commitFixtureChanges();
+
+      const tagged = await run([
+        'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml',
+        '--eval-inputs', 'ci/eval-inputs.json', '--release-tag', 'release/v1', '--out-dir', 'dist-tagged', '-o', 'json'
+      ]);
+
+      expect(tagged.exitCode, `${tagged.stderr}\n${tagged.stdout}`).toBe(0);
+      const taggedData = parseJson<{ zipAsset: string; evalReportAssets: string[] }>(tagged.stdout).data;
+      const taggedFiles = await new ZipBundleExtractor().extract(await readFile(taggedData.zipAsset));
+      const taggedManifest = yaml.load(new TextDecoder().decode(taggedFiles.get('deployment-manifest.yml'))) as {
+        evals: { items: Record<string, { suite: { path: string; sourcePath: string }; latest: { reportUrl: string | null } }> };
+      };
+      expect(taggedData.evalReportAssets).toEqual([
+        path.join(workspace, 'dist-tagged', 'foo', 'foo.demo.eval-report.html').replaceAll('\\', '/')
+      ]);
+      expect(taggedManifest.evals.items.demo).toMatchObject({
+        suite: { path: 'metadata/evals/demo/cases.json', sourcePath: 'evals/cases.json' },
+        latest: {
+          reportUrl: 'https://github.com/example/test-collection/releases/download/release%2Fv1/foo.demo.eval-report.html'
+        }
+      });
+
+      const untagged = await run([
+        'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml',
+        '--eval-inputs', 'ci/eval-inputs.json', '--out-dir', 'dist-untagged', '-o', 'json'
+      ]);
+      expect(untagged.exitCode, `${untagged.stderr}\n${untagged.stdout}`).toBe(0);
+      const untaggedData = parseJson<{ zipAsset: string; evalReportAssets: string[] }>(untagged.stdout).data;
+      const untaggedFiles = await new ZipBundleExtractor().extract(await readFile(untaggedData.zipAsset));
+      const untaggedManifest = yaml.load(new TextDecoder().decode(untaggedFiles.get('deployment-manifest.yml'))) as {
+        evals: { items: Record<string, { latest: { reportUrl: string | null } }> };
+      };
+      expect(untaggedData.evalReportAssets).toHaveLength(1);
+      expect(untaggedManifest.evals.items.demo.latest.reportUrl).toBeNull();
+    });
+
+    it('reports malformed eval inputs as a clear command error', async () => {
+      await writeFile(path.join(workspace, 'eval-inputs.json'), '{');
+
+      const result = await run([
+        'bundle', 'build', '--version', '1.0.0', '--eval-inputs', 'eval-inputs.json', '-o', 'json'
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout).errors[0]).toMatchObject({
+        code: 'EVALS.INVALID_INPUTS',
+        message: expect.stringContaining('valid JSON')
+      });
+    });
+
+    it('writes legacy eval cases as separate assets outside the bundle zip', async () => {
+      const cases = JSON.stringify({ evals: [{ id: 'case-1', expectations: ['answer'] }] });
+      await rm(path.join(workspace, 'LICENSE'));
+      await mkdir(path.join(workspace, 'skills', 'demo'), { recursive: true });
+      await mkdir(path.join(workspace, 'evals'), { recursive: true });
+      await writeFile(path.join(workspace, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+      await writeFile(path.join(workspace, 'evals', 'cases.json'), cases);
+      await writeFile(path.join(workspace, 'collections', 'foo.collection.yml'), `id: foo
+name: Foo Collection
+license: MIT
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals:
+      path: evals/cases.json
+      framework: skill-eval
+`);
+      commitFixtureChanges();
+
+      const result = await run([
+        'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml', '-o', 'json'
+      ]);
+
+      expect(result.exitCode, `${result.stderr}\n${result.stdout}`).toBe(0);
+      const data = parseJson<{ zipAsset: string; evalsAssets: string[] }>(result.stdout).data;
+      expect(data.evalsAssets).toEqual([
+        path.join(workspace, 'dist', 'foo', 'foo.demo.cases.json').replaceAll('\\', '/')
+      ]);
+      expect(await readFile(data.evalsAssets[0])).toEqual(Buffer.from(cases));
+      const files = await new ZipBundleExtractor().extract(await readFile(data.zipAsset));
+      expect(files.has('foo.demo.cases.json')).toBe(false);
     });
 
     it('builds a self-contained governed archive and retains metadata outside target content', async () => {

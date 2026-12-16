@@ -29,7 +29,9 @@ import {
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
+  attachEvalSummaryToReleasePlan,
   planBundleRelease,
+  prepareReleaseEvalInputs,
 } from '@ai-primitives-hub/app';
 import {
   generateBundleId,
@@ -65,6 +67,8 @@ interface BundleBuildData {
   zipAsset: string;
   apmManifestAsset?: string;
   readmeAsset?: string;
+  evalsAssets: string[];
+  evalReportAssets: string[];
   bundleId: string;
 }
 
@@ -176,6 +180,8 @@ export class BundleBuildCommand extends Command {
         --out-dir <dir>             Output directory (default: dist)
         --repo-slug <slug>          Repo slug (owner-repo, or GITHUB_REPOSITORY env var, or cwd dirname)
         --layout <aph|apm>          Archive layout (default: aph; apm is experimental)
+        --eval-inputs <file>        Optional eval summaries, workspaces, and reports
+        --release-tag <tag>         GitHub release tag used to form report URLs
     `
   });
 
@@ -185,6 +191,8 @@ export class BundleBuildCommand extends Command {
   public outDir = Option.String('--out-dir');
   public repoSlug = Option.String('--repo-slug');
   public layout = Option.String('--layout', 'aph');
+  public evalInputs = Option.String('--eval-inputs');
+  public releaseTag = Option.String('--release-tag');
   public commandContext!: { ctx: Context };
 
   public async execute(): Promise<number> {
@@ -208,12 +216,14 @@ export class BundleBuildCommand extends Command {
       // injected working directories (Context invariant).
       const outDirRel = this.outDir ?? 'dist';
       const outDir = path.isAbsolute(outDirRel) ? outDirRel : path.join(cwd, outDirRel);
-      const { plan: releasePlan, warnings } = await planBundleRelease({
+      const plannedRelease = await planBundleRelease({
         repoRoot: cwd,
         collectionFile,
         version,
         layout: this.layout
       });
+      let releasePlan = plannedRelease.plan;
+      const warnings = [...plannedRelease.warnings];
       const collectionId = String(releasePlan.manifest.id);
       if (typeof collectionId !== 'string' || collectionId.length === 0) {
         throw new RegistryError({
@@ -221,10 +231,41 @@ export class BundleBuildCommand extends Command {
           message: 'collection.id is required'
         });
       }
+      const reportAssets: { fileName: string; bytes: Uint8Array }[] = [];
+      if (this.evalInputs !== undefined) {
+        const prepared = await prepareReleaseEvalInputs({
+          fs: ctx.fs,
+          inputsFile: path.resolve(cwd, this.evalInputs),
+          collectionId,
+          repoRoot: cwd,
+          items: readReleaseItems(releasePlan.manifest),
+          ...(typeof releasePlan.manifest.repository === 'string'
+            ? { repositoryUrl: releasePlan.manifest.repository }
+            : {}),
+          ...(this.releaseTag === undefined ? {} : { releaseTag: this.releaseTag })
+        });
+        warnings.push(...prepared.warnings);
+        reportAssets.push(...prepared.reportAssets);
+        if (prepared.summary !== undefined) {
+          releasePlan = attachEvalSummaryToReleasePlan(releasePlan, prepared.summary);
+        }
+      }
 
       const bundleId = generateBundleId(repoSlug, collectionId, version);
       const collectionOutDir = path.join(outDir, collectionId);
       await ctx.fs.mkdir(collectionOutDir, { recursive: true });
+      const evalsAssets: string[] = [];
+      for (const asset of releasePlan.evalsAssets ?? []) {
+        const assetPath = path.join(collectionOutDir, asset.path);
+        await ctx.fs.writeFileBytes(assetPath, asset.bytes);
+        evalsAssets.push(assetPath.replaceAll('\\', '/'));
+      }
+      const evalReportAssets: string[] = [];
+      for (const asset of reportAssets) {
+        const reportPath = path.join(collectionOutDir, asset.fileName);
+        await ctx.fs.writeFileBytes(reportPath, asset.bytes);
+        evalReportAssets.push(reportPath.replaceAll('\\', '/'));
+      }
 
       const standaloneManifestPath = path.join(collectionOutDir, 'deployment-manifest.yml');
       const manifestYaml = serializeReleaseManifest(releasePlan.manifest);
@@ -250,6 +291,8 @@ export class BundleBuildCommand extends Command {
         zipAsset: zipPath.replaceAll('\\', '/'),
         ...(apmManifestPath === undefined ? {} : { apmManifestAsset: apmManifestPath.replaceAll('\\', '/') }),
         ...(releasePlan.readmeSourcePath ? { readmeAsset: releasePlan.readmeSourcePath.replaceAll('\\', '/') } : {}),
+        evalsAssets,
+        evalReportAssets,
         bundleId
       };
       formatOutput({
@@ -276,6 +319,44 @@ export class BundleBuildCommand extends Command {
     }
   }
 }
+
+const readReleaseItems = (manifest: Record<string, unknown>): {
+  id: string;
+  kind: string;
+  evals?: { path?: string; sourcePath: string; framework: string };
+}[] => {
+  const rawItems = Array.isArray(manifest.items)
+    ? manifest.items
+    : (Array.isArray(manifest.prompts) ? manifest.prompts : []);
+  return rawItems.flatMap((raw) => {
+    if (!isRecord(raw) || typeof raw.id !== 'string') {
+      return [];
+    }
+    const kind = typeof raw.kind === 'string' ? raw.kind : raw.type;
+    if (typeof kind !== 'string') {
+      return [];
+    }
+    const evals = raw.evals;
+    if (!isRecord(evals)
+      || typeof evals.sourcePath !== 'string'
+      || typeof evals.framework !== 'string'
+      || (evals.path !== undefined && typeof evals.path !== 'string')) {
+      return [{ id: raw.id, kind }];
+    }
+    return [{
+      id: raw.id,
+      kind,
+      evals: {
+        ...(typeof evals.path === 'string' ? { path: evals.path } : {}),
+        sourcePath: evals.sourcePath,
+        framework: evals.framework
+      }
+    }];
+  });
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Verify the exact bytes written to the ZIP satisfy the release contract.

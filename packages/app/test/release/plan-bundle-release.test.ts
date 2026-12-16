@@ -39,6 +39,12 @@ const createTree = (files: Map<string, string>): ReleaseSourceTree => ({
       ? Promise.reject(new Error(`missing: ${repositoryPath}`))
       : Promise.resolve(encoder.encode(content));
   },
+  readRegularFile: (repositoryPath) => {
+    const content = files.get(repositoryPath);
+    return content === undefined
+      ? Promise.reject(new Error(`missing: ${repositoryPath}`))
+      : Promise.resolve(encoder.encode(content));
+  },
   listFiles: (directory) => Promise.resolve([...files.keys()].filter(
     (file) => directory === '.' || file.startsWith(`${directory}/`)
   ))
@@ -83,6 +89,61 @@ describe('planBundleRelease()', () => {
     });
     expect(result.warnings).toEqual([]);
     expect(result.plan.manifest.formatVersion).toBe(1);
+  });
+
+  it('attaches validated eval summaries to the planned manifest', async () => {
+    const sources = createSources({
+      'skills/demo/SKILL.md': '# Demo\n',
+      'evals/cases.json': JSON.stringify({ evals: [{ id: 'case-1', expectations: ['answer'] }] }),
+      [COLLECTION_FILE]: `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals:
+      path: evals/cases.json
+      framework: promptfoo
+`,
+      LICENSE: 'License\n'
+    });
+
+    const result = await planBundleRelease({
+      repoRoot: '/repo',
+      collectionFile: COLLECTION_FILE,
+      version: '1.0.0',
+      sources,
+      evalSummary: {
+        schemaVersion: 1,
+        items: {
+          demo: {
+            kind: 'skill',
+            framework: { name: 'promptfoo', version: '1.0.0' },
+            suite: {
+              evalCount: 1,
+              sha256: 'a'.repeat(64),
+              path: 'evals/cases.json',
+              sourcePath: 'evals/cases.json'
+            },
+            latest: {
+              iteration: 1,
+              date: '2026-12-01T00:00:00Z',
+              evalsRun: 1,
+              harness: 'test',
+              models: ['model-a'],
+              passRate: { withSkill: 1, withoutSkill: null, previous: null },
+              blindComparison: null,
+              usage: { totalTokens: null, durationSeconds: null },
+              reportUrl: null
+            },
+            history: []
+          }
+        }
+      }
+    });
+
+    expect(result.plan.manifest).toMatchObject({
+      evals: { schemaVersion: 1, items: { demo: { framework: { name: 'promptfoo' } } } }
+    });
   });
 
   it('falls back to the legacy plan with a warning when license evidence is missing', async () => {

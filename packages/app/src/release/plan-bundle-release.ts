@@ -16,9 +16,11 @@
 import * as path from 'node:path';
 import {
   applyReleaseLayout,
+  attachEvalSummary,
   type BundleArchiveLayout,
   createLegacyReleaseManifestPlan,
   createReleaseManifestPlan,
+  type EvalSummary,
   isMissingSourceLicenseError,
   LEGACY_RELEASE_WARNING,
   normalizePrimitiveKind,
@@ -29,6 +31,7 @@ import {
   type ReleaseSourceTree,
   type RevisionedReleaseSourceTree,
   validateAgentPluginItem,
+  validateEvalSummary,
 } from '@ai-primitives-hub/core';
 import {
   NodeReleaseSourceReader,
@@ -47,6 +50,8 @@ export interface PlanBundleReleaseOptions {
   /** Collection file, repo-relative or absolute under `repoRoot`. */
   collectionFile: string;
   version: string;
+  /** Validated eval summary to attach to the release manifest. */
+  evalSummary?: EvalSummary;
   /** Source reader; defaults to {@link NodeReleaseSourceReader}. */
   sources?: ReleaseSourceReader;
   layout?: BundleArchiveLayout;
@@ -187,6 +192,20 @@ const assertNoFatalPluginIssues = (findings: PluginItemFindings): void => {
 };
 
 /**
+ * Attach a validated eval summary to an already planned release manifest.
+ * @param plan - Planned release.
+ * @param summary - Summary to validate and attach.
+ * @returns The plan with its manifest updated.
+ */
+export const attachEvalSummaryToReleasePlan = (
+  plan: ReleaseManifestPlan,
+  summary: EvalSummary
+): ReleaseManifestPlan => ({
+  ...plan,
+  manifest: attachEvalSummary(plan.manifest, validateEvalSummary(summary))
+});
+
+/**
  * Plan the release archive for one collection.
  * @param options - Planning inputs.
  * @returns The governed plan, or the legacy plan plus {@link LEGACY_RELEASE_WARNING};
@@ -224,11 +243,18 @@ export async function planBundleRelease(options: PlanBundleReleaseOptions): Prom
     assertNoFatalPluginIssues(workingTreeFindings);
     const legacyLayout = applyReleaseLayout(await createLegacyReleaseManifestPlan(planOptions, sources), options.layout);
     return {
-      plan: legacyLayout.plan,
+      plan: options.evalSummary === undefined
+        ? legacyLayout.plan
+        : attachEvalSummaryToReleasePlan(legacyLayout.plan, options.evalSummary),
       warnings: [LEGACY_RELEASE_WARNING, ...workingTreeFindings.warnings, ...legacyLayout.warnings]
     };
   }
   assertNoFatalPluginIssues(revisionFindings);
   const layout = applyReleaseLayout(plan, options.layout);
-  return { plan: layout.plan, warnings: [...revisionFindings.warnings, ...layout.warnings] };
+  return {
+    plan: options.evalSummary === undefined
+      ? layout.plan
+      : attachEvalSummaryToReleasePlan(layout.plan, options.evalSummary),
+    warnings: [...revisionFindings.warnings, ...layout.warnings]
+  };
 }
