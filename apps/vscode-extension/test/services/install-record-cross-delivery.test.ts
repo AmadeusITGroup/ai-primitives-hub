@@ -561,6 +561,21 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
   });
 
+  test('two prompts of one file that would be one file at user scope fail the install too, as the shared writer refuses them (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
+      'prompts/shared.md': '# Shared\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('would both be installed as') && error.message.includes('hello.prompt.md')
+    );
+    assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
