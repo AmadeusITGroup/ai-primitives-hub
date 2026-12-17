@@ -1191,9 +1191,10 @@ export class HubHarvester {
 /**
  * Version of what extraction stores in a primitive; a snapshot of another
  * version is not reused. Version 2 keeps the body text and bundle tags
- * that keyword ranking version 2 indexes.
+ * that keyword ranking version 2 indexes; version 3 keeps inline code in
+ * the body text.
  */
-const SNAPSHOT_EXTRACTION_VERSION = 2;
+const SNAPSHOT_EXTRACTION_VERSION = 3;
 
 /**
  * Snapshot of the latest Primitive[] per sourceId. Persisted next to the

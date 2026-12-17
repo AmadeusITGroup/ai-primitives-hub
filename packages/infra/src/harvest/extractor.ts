@@ -235,6 +235,18 @@ function cleanBodyText(body: string): string {
     .trim();
 }
 
+/**
+ * The whole body as plain text for keyword ranking version 2. Unlike the
+ * preview it keeps the text of inline code, which is often the identifier a
+ * user searches for, such as `flamegraph`. Fenced code blocks are still left
+ * out: their tokens would mostly add noise to the body terms.
+ * @param body - Full file body.
+ * @returns The body text.
+ */
+function bodyTextOf(body: string): string {
+  return cleanBodyText(body.replaceAll(/```[\s\S]*?```/g, ' ').replaceAll(/`([^`]+)`/g, '$1'));
+}
+
 function firstWords(text: string, maxWords: number): string {
   const words = text.split(/\s+/).filter((w) => w.length > 0);
   return words.slice(0, maxWords).join(' ');
@@ -347,7 +359,7 @@ export function extractFromFile(
     model,
     bodyPreview: buildBodyPreview(parsed.body),
     bodySummary: buildBodySummary(parsed.body),
-    bodyText: cleanBodyText(parsed.body),
+    bodyText: bodyTextOf(parsed.body),
     contentHash: hashContent(file.content)
   };
 }

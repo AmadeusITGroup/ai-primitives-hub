@@ -257,6 +257,15 @@ describe('extractFromFile', () => {
     expect(result?.bodyText?.length).toBeGreaterThan(600);
   });
 
+  it('keeps inline code in the body text, and leaves fenced code blocks out', () => {
+    const body = 'Run `flamegraph` on the build.\n\n```sh\nperf record --call-graph dwarf\n```\n';
+    const result = extractFromFile(ctx, { path: 'guide.prompt.md', content: `---\ntitle: Guide\n---\n${body}` });
+    expect(result?.bodyText).toContain('flamegraph');
+    expect(result?.bodyText).not.toContain('`');
+    expect(result?.bodyText).not.toContain('dwarf');
+    expect(result?.bodyPreview).not.toContain('flamegraph');
+  });
+
   it('extracts primitive from file without frontmatter', () => {
     const file: HarvestedFile = {
       path: 'test.prompt.md',
