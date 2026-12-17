@@ -23,6 +23,7 @@ import {
   determineFileType,
   getInstallableBundleFiles,
   isPrimitiveKind,
+  RegistryError,
 } from '@ai-primitives-hub/core';
 import {
   rollbackAfterFailure,
@@ -124,16 +125,30 @@ export async function writeBundleForInstall(
   }
   const declinedSet = new Set(options.declinedPaths?.map((declinedPath) => path.resolve(declinedPath)));
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
-  const destinations = plan.destinations ?? [];
+  if (plan.destinations === undefined) {
+    throw new RegistryError({
+      code: 'INTERNAL.DESTINATIONS_UNKNOWN',
+      message: `the writer for target "${target.name}" does not report where each file goes, so the files the user kept in place cannot be left out`
+    });
+  }
   const isDeclined = (destination: string | undefined): boolean => declinedSet.has(path.resolve(destination ?? ''));
-  const declinedSources = new Set(plan.writable.filter((_bundlePath, index) => isDeclined(destinations[index])));
-  // A file two items share stays while one of its destinations is kept; only the declined items go.
-  const sharedSources = new Set(plan.writable.filter((bundlePath, index) => declinedSources.has(bundlePath) && !isDeclined(destinations[index])));
-  const leftOut = new Set([...declinedSources].filter((bundlePath) => !sharedSources.has(bundlePath)));
-  const declinedItems = await itemsPlacedOnlyOn(writer, target, files, manifest, sharedSources, isDeclined);
-  const declined = destinations.filter((destination) => isDeclined(destination)).toSorted();
-  const { files: kept, manifest: keptManifest } = withoutBundlePaths(files, manifest, leftOut, declinedItems);
-  if (plan.writable.length > 0 && plan.writable.every((bundlePath, index) => leftOut.has(bundlePath) || isDeclined(destinations[index]))) {
+  const declined = plan.destinations.filter((destination) => isDeclined(destination)).toSorted();
+  let kept = files;
+  let keptManifest = manifest;
+  let current = plan;
+  // Leaving files out can free a destination for an item the plan skipped, such as the later of
+  // two items on one destination: plan again until no declined destination is written.
+  for (let round = 0; round <= files.size && declinedPlacements(current, isDeclined); round += 1) {
+    ({ files: kept, manifest: keptManifest } = await withoutDeclined(writer, target, kept, keptManifest, current, isDeclined));
+    current = await planBundleWrite(writer, target, kept, keptManifest, { skipUnsupported: true });
+  }
+  if (declinedPlacements(current, isDeclined)) {
+    throw new RegistryError({
+      code: 'INTERNAL.DECLINED_NOT_LEFT_OUT',
+      message: `the files the user kept in place could not be left out of the write to target "${target.name}"`
+    });
+  }
+  if (plan.writable.length > 0 && current.writable.length === 0) {
     // Nothing left to write, but content the target cannot hold is still refused, or skipped with the flag.
     if (plan.skipped.length > 0 && options.skipUnsupported !== true) {
       throw new TargetWriteRejectedError(plan.skipped);
@@ -150,6 +165,43 @@ export async function writeBundleForInstall(
 
 // Manifest lists whose entries name a bundle file, in both manifest formats.
 const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills', 'hooks', 'plugins'] as const;
+
+/**
+ * Whether a plan writes a declined destination.
+ * @param plan - Write plan with destinations.
+ * @param isDeclined - Whether a destination is declined.
+ * @returns `true` when one of its destinations is declined.
+ */
+const declinedPlacements = (plan: BundleWritePlan, isDeclined: (destination: string) => boolean): boolean =>
+  (plan.destinations ?? []).some((destination) => isDeclined(destination));
+
+/**
+ * The bundle without the files whose every destination in the plan is
+ * declined, and without the items placed only on declined destinations.
+ * @param writer - Target writer.
+ * @param target - Target configuration.
+ * @param files - Bundle files.
+ * @param manifest - Validated manifest.
+ * @param plan - Their write plan, with destinations.
+ * @param isDeclined - Whether a destination is declined.
+ * @returns The files and manifest to write.
+ */
+const withoutDeclined = async (
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  plan: BundleWritePlan,
+  isDeclined: (destination: string) => boolean
+): Promise<{ files: ExtractedFiles; manifest: ValidatedManifest }> => {
+  const destinations = plan.destinations ?? [];
+  const declinedSources = new Set(plan.writable.filter((_bundlePath, index) => isDeclined(destinations[index] ?? '')));
+  // A file two items share stays while one of its destinations is kept; only the declined items go.
+  const sharedSources = new Set(plan.writable.filter((bundlePath, index) => declinedSources.has(bundlePath) && !isDeclined(destinations[index] ?? '')));
+  const leftOut = new Set([...declinedSources].filter((bundlePath) => !sharedSources.has(bundlePath)));
+  const declinedItems = await itemsPlacedOnlyOn(writer, target, files, manifest, sharedSources, isDeclined);
+  return withoutBundlePaths(files, manifest, leftOut, declinedItems);
+};
 
 /**
  * The manifest items naming one of `sources` whose every destination is

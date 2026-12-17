@@ -15,6 +15,10 @@ import type {
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
+  RepositoryScopeWriter,
+  RepositoryScopeWriterAdapter,
+} from '@ai-primitives-hub/infra';
+import {
   describe,
   expect,
   it,
@@ -31,10 +35,6 @@ import {
 import {
   FileTreeTargetWriter,
 } from '../../src/writers/file-tree-writer';
-import {
-  RepositoryScopeWriter,
-  RepositoryScopeWriterAdapter,
-} from '@ai-primitives-hub/infra';
 import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
@@ -525,6 +525,46 @@ describe('writeBundleForInstall (declinedPaths)', () => {
       skipUnsupported: true,
       declinedPaths: [localPath(kiroDir, 'steering', 'gone.instructions.md')]
     })).rejects.toBeInstanceOf(TargetWriteRejectedError);
+  });
+
+  it('never writes a declined destination that an item the first plan skipped would take', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: colliding\n')],
+      ['instructions/alpha.instructions.md', text('# Alpha')],
+      ['instructions/other.instructions.md', text('# Other')],
+      ['instructions/rules.instructions.md', text('# Rules')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'colliding',
+      version: '1.0.0',
+      name: 'Colliding',
+      prompts: [
+        { id: 'alpha', name: 'Alpha', file: 'instructions/alpha.instructions.md', type: 'instructions' },
+        { id: 'alpha.instructions', name: 'Alpha 2', file: 'instructions/other.instructions.md', type: 'instructions' },
+        { id: 'rules', name: 'Rules', file: 'instructions/rules.instructions.md', type: 'instructions' }
+      ]
+    };
+    const fs = new ListingFileSystem();
+    const alpha = localPath(kiroDir, 'steering', 'alpha.instructions.md');
+    await fs.writeFile(alpha, '# Mine');
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      skipUnsupported: true,
+      declinedPaths: [alpha]
+    });
+
+    expect(outcome.declined).toEqual([alpha]);
+    expect(outcome.result.written).toEqual([rules]);
+    expect(await fs.readFile(alpha)).toBe('# Mine');
+  });
+
+  it('refuses declined files, writing nothing, when the writer cannot tell where each file goes', async () => {
+    const write = vi.fn(() => Promise.resolve({ written: [], skipped: [] } as TargetWriteResult));
+    const writer: TargetWriter = { write, remove: () => Promise.resolve() };
+
+    await expect(writeBundleForInstall(writer, kiroTarget(), itemBundle(), itemManifest(), { declinedPaths: [rules] }))
+      .rejects.toMatchObject({ code: 'INTERNAL.DESTINATIONS_UNKNOWN' });
+    expect(write).not.toHaveBeenCalled();
   });
 
   it('writes the other files of a plugin whose plugin.json is declined, at repository scope', async () => {
