@@ -53,6 +53,12 @@ describe('bench', () => {
     expect(md.includes('| `q1` | 1 |')).toBe(true);
   });
 
+  it('runBenchWith reports a case run more times than a call can take arguments', async () => {
+    const r = await runBenchWith(() => Promise.resolve({ hits: [], total: 0 } as unknown as ReturnType<PrimitiveIndex['search']>), [{ id: 'q', query: { q: 'x' } }], 250_000);
+
+    expect(r.perCase[0].iterations).toBe(250_000);
+  });
+
   it('runBenchWith times each query through the searcher and reports its profile', async () => {
     const idx = PrimitiveIndex.fromPrimitives([mkP('a', 'code-review'), mkP('b', 'azure-pricing')]);
     let calls = 0;

@@ -118,7 +118,9 @@ export function runBench(index: PrimitiveIndex, cases: BenchCase[], iterations =
       times.push(performance.now() - t0);
       total = res.total;
     }
-    allMs.push(...times);
+    for (const ms of times) {
+      allMs.push(ms);
+    }
     perCase.push(caseResult(c, total, times));
   }
   return buildReport(perCase, allMs, iterations, performance.now() - startAll, undefined);
@@ -149,7 +151,9 @@ export async function runBenchWith(search: BenchSearcher, cases: BenchCase[], it
         searchProfileId ??= res.searchProfileId;
       }
     }
-    allMs.push(...times);
+    for (const ms of times) {
+      allMs.push(ms);
+    }
     perCase.push(caseResult(c, total, times));
   }
   return buildReport(perCase, allMs, iterations, performance.now() - startAll, searchProfileId);
