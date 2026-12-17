@@ -550,11 +550,13 @@ export class PrimitiveIndex {
     }
 
     const ranking = getRankingConfig(opts.rankingVersion);
+    // Read before this index takes the new version: a refresh passes itself as the previous index.
+    const previousVersion = opts.previousIndex?.ranking.version;
     this.ranking = ranking;
     const reusableByIdAndHash = new Map<string, InternalRecord>();
     const reuseEmbeddings = this.canReuseEmbeddingsFrom(opts.previousIndex, opts);
     // Terms depend on the ranking version, so only reuse them from an index of the same version.
-    if (opts.previousIndex && opts.previousIndex.ranking.version === ranking.version) {
+    if (opts.previousIndex && previousVersion === ranking.version) {
       for (const prevRecord of opts.previousIndex.records) {
         reusableByIdAndHash.set(
           getPrimitiveSearchSignature(prevRecord.primitive),
