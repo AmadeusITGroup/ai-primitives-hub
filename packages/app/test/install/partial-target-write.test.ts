@@ -483,6 +483,19 @@ describe('writeBundleForInstall (declinedPaths)', () => {
     expect(skipping.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: kiroReason }]);
   });
 
+  it('rejects a bundle the target can hold none of, with --skip-unsupported, though a decline is recorded', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: hooks-only\n')],
+      ['hooks/pre-commit.hook.json', text('{"hooks":{}}')]
+    ]);
+    const manifest: ValidatedManifest = { id: 'hooks-only', version: '1.0.0', name: 'Hooks Only' };
+
+    await expect(writeBundleForInstall(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files, manifest, {
+      skipUnsupported: true,
+      declinedPaths: [localPath(kiroDir, 'steering', 'gone.instructions.md')]
+    })).rejects.toBeInstanceOf(TargetWriteRejectedError);
+  });
+
   it('plans the writable bundle path of each destination', async () => {
     const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), itemBundle(), itemManifest());
 
