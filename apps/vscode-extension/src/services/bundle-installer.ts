@@ -377,7 +377,9 @@ export class BundleInstaller {
           'vscode.diff',
           vscode.Uri.file(file.source),
           vscode.Uri.file(file.path),
-          `${path.basename(file.path)}: ${bundle.name} ↔ yours`
+          `${path.basename(file.path)}: ${bundle.name} ↔ yours`,
+          // A preview tab would be replaced by the next file's comparison.
+          { preview: false }
         );
       } catch (error) {
         this.logger.warn(`Could not open ${file.path} next to the version from ${bundle.name}: ${error instanceof Error ? error.message : String(error)}`);
