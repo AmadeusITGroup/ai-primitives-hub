@@ -107,6 +107,8 @@ export class PrimitiveIndexService {
   private disposed = false;
   private emptyIndexRecoveryAttempted = false;
   private fallbackIndexPath?: string;
+  /** Index the last build with primitives wrote: a search that falls back to it still reads the current index. */
+  private lastBuiltIndexPath?: string;
   /** Calls to rebuild() not finished yet, queued or running. */
   private activeBuilds = 0;
   /** True until the initial source sync settles, when there is one to wait for. */
@@ -205,6 +207,8 @@ export class PrimitiveIndexService {
     });
     if (result.primitives === 0) {
       await this.resolveFallbackIndexPath(indexKey);
+    } else {
+      this.lastBuiltIndexPath = path.resolve(result.outFile);
     }
     return result;
   }
@@ -427,7 +431,10 @@ export class PrimitiveIndexService {
       query: installedBundleKeys ? { ...query, installedBundleKeys } : query,
       profile: this.profile
     });
-    return { ...result, indexSnapshot: useFallbackIndex || useLegacyIndex ? 'previous' : 'current' };
+    // Builds and searches may key the index differently, so the fallback can be the index just built.
+    const fallbackIsCurrent = useFallbackIndex && this.lastBuiltIndexPath !== undefined
+      && path.resolve(this.fallbackIndexPath ?? '') === this.lastBuiltIndexPath;
+    return { ...result, indexSnapshot: (useFallbackIndex && !fallbackIsCurrent) || useLegacyIndex ? 'previous' : 'current' };
   }
 
   /** Build the index on first use when no persisted index exists yet. */
