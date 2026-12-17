@@ -208,6 +208,26 @@ profiles:
     expect(entry.declined).toBeUndefined();
   });
 
+  it('writes a file declined in favour of another bundle when that file is gone at the next activation', async () => {
+    expect((await run(['profile', 'activate', 'foo-profile', '--target', 'repo-vscode', '-o', 'json'])).exitCode).toBe(0);
+    const file = recordPathIn(workspace);
+    const record = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: Entry } }> };
+    for (const bundle of Object.values(record.bundles)) {
+      bundle.tools.vscode.files = bundle.tools.vscode.files.filter((recorded) => recorded.path !== PROMPT);
+      bundle.tools.vscode.declined = [{ path: PROMPT, heldBy: 'other-bundle' }];
+    }
+    await writeFile(file, JSON.stringify(record, null, 2));
+    await rm(prompt());
+
+    const result = await run(['profile', 'activate', 'foo-profile', '--target', 'repo-vscode', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    const after = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: Entry } }> };
+    const [entry] = Object.values(after.bundles).map((bundle) => bundle.tools.vscode);
+    expect(entry.files.map((recorded) => recorded.path)).toContain(PROMPT);
+    expect(entry.declined).toBeUndefined();
+  });
+
   it('leaves a declined file in place when the profile is activated again, and keeps the choice', async () => {
     expect((await run(['profile', 'activate', 'foo-profile', '--target', 'repo-vscode', '-o', 'json'])).exitCode).toBe(0);
     const file = recordPathIn(workspace);

@@ -119,6 +119,7 @@ import {
   renderRecordLine,
   requireActiveHubOrFail,
   resolveEffectiveTarget,
+  stillDeclined,
   takingOverOwnedFiles,
   toCommandRecordError,
   unrecordedDestinationWritePolicy,
@@ -595,7 +596,7 @@ async function activateBundleForTarget(
       ? []
       : [
         ...await declinedDestinations(record, bundleRef.id, manifest.version, target.type),
-        ...(remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
+        ...await stillDeclined(ctx, remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
       ].filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index);
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,

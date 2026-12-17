@@ -331,6 +331,23 @@ export const rememberDeclines = async (ctx: Context, target: Target): Promise<Re
 };
 
 /**
+ * The remembered declines that still hold after the removal: a file declined
+ * in favour of another bundle that is gone now was released by that bundle's uninstall.
+ * @param ctx - CLI context.
+ * @param declined - Declines read before the removal.
+ * @returns Those still to honour.
+ */
+export const stillDeclined = async (ctx: Context, declined: readonly DeclinedDestination[]): Promise<DeclinedDestination[]> => {
+  const kept: DeclinedDestination[] = [];
+  for (const item of declined) {
+    if (item.heldBy === undefined || await ctx.fs.exists(item.path)) {
+      kept.push(item);
+    }
+  }
+  return kept;
+};
+
+/**
  * One warning per destination an install left in place because the user declined it.
  * @param declined - Absolute destinations.
  */

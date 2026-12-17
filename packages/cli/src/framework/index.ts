@@ -156,6 +156,7 @@ export {
   recordRepositoryUninstall,
   recordUnknownUninstall,
   rememberDeclines,
+  stillDeclined,
   renderMigration,
   renderRecordLine,
   toCommandRecordError,
