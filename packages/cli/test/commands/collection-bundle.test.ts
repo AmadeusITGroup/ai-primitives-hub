@@ -94,6 +94,11 @@ interface JsonEnvelope<T> {
 // Windows CI can take longer than Vitest's default 10-second hook timeout
 // while initializing and removing a Git-backed real-filesystem fixture.
 const REAL_FS_HOOK_TIMEOUT_MS = 30_000;
+const REPOSITORY_ROOT = path.resolve(__dirname, '../../../../');
+const LIBRARY_BUNDLE_BUILDER = path.join(REPOSITORY_ROOT, 'lib', 'bin', 'build-collection-bundle.js');
+// Digest of the archive entries (order, path, content), not the zip bytes: compressed
+// bytes depend on the zlib bundled with the Node runtime.
+const NO_EVALS_BASELINE_ENTRIES_SHA256 = 'ad5802934be28ef0c6647dd06a4a3648cb40c3de8450f7c98af4ae4dc661895d';
 
 describe('collection/bundle/version/skill commands', () => {
   let workspace: string;
@@ -113,6 +118,13 @@ describe('collection/bundle/version/skill commands', () => {
   });
 
   const parseJson = <T>(stdout: string): JsonEnvelope<T> => JSON.parse(stdout) as JsonEnvelope<T>;
+
+  const buildLibraryBundle = (args: string[], cwd: string): Record<string, unknown> => {
+    execFileSync('pnpm', ['-C', 'lib', 'build'], { cwd: REPOSITORY_ROOT, stdio: 'pipe' });
+    const output = execFileSync(process.execPath, [LIBRARY_BUNDLE_BUILDER, ...args], { cwd, encoding: 'utf8' });
+    return JSON.parse(output) as Record<string, unknown>;
+  };
+  const resolveWorkspaceAsset = (asset: string): string => path.isAbsolute(asset) ? asset : path.join(workspace, asset);
 
   const commitFixtureChanges = (): void => {
     execFileSync('git', ['add', '.'], { cwd: workspace });
@@ -828,6 +840,8 @@ items:
       await writeFile(path.join(workspace, 'collections', 'foo.collection.yml'), `id: foo
 name: Foo Collection
 items:
+  - path: prompts/hello.prompt.md
+    kind: prompt
   - path: skills/demo/SKILL.md
     kind: skill
     evals:
@@ -845,6 +859,7 @@ items:
       const taggedData = parseJson<{ zipAsset: string; evalReportAssets: string[] }>(tagged.stdout).data;
       const taggedFiles = await new ZipBundleExtractor().extract(await readFile(taggedData.zipAsset));
       const taggedManifest = yaml.load(new TextDecoder().decode(taggedFiles.get('deployment-manifest.yml'))) as {
+        files: { path: string; role: string; size: number; sha256: string }[];
         evals: { items: Record<string, { suite: { path: string; sourcePath: string }; latest: { reportUrl: string | null } }> };
       };
       expect(taggedData.evalReportAssets).toEqual([
@@ -856,6 +871,29 @@ items:
           reportUrl: 'https://github.com/example/test-collection/releases/download/release%2Fv1/foo.demo.eval-report.html'
         }
       });
+
+      const libraryBuild = buildLibraryBundle([
+        '--collection-file', 'collections/foo.collection.yml',
+        '--version', '1.0.0',
+        '--repo-slug', 'example/test-collection',
+        '--out-dir', 'dist-library',
+        '--eval-inputs', 'ci/eval-inputs.json',
+        '--release-tag', 'release/v1'
+      ], workspace) as {
+        zipAsset: string;
+        evalReportAssets: string[];
+      };
+      const libraryArchive = await readFile(resolveWorkspaceAsset(libraryBuild.zipAsset));
+      const libraryFiles = await new ZipBundleExtractor().extract(libraryArchive);
+      const libraryManifest = yaml.load(new TextDecoder().decode(libraryFiles.get('deployment-manifest.yml'))) as typeof taggedManifest;
+      expect(libraryManifest).toEqual(taggedManifest);
+      expect(libraryManifest.files).toEqual(taggedManifest.files);
+      expect([...libraryFiles.keys()].toSorted()).toEqual([...taggedFiles.keys()].toSorted());
+      expect(libraryArchive).toEqual(await readFile(taggedData.zipAsset));
+      expect(path.basename(libraryBuild.evalReportAssets[0] ?? '')).toBe('foo.demo.eval-report.html');
+      expect(await readFile(resolveWorkspaceAsset(libraryBuild.evalReportAssets[0] ?? ''))).toEqual(
+        await readFile(taggedData.evalReportAssets[0] ?? '')
+      );
 
       const untagged = await run([
         'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml',
@@ -869,6 +907,38 @@ items:
       };
       expect(untaggedData.evalReportAssets).toHaveLength(1);
       expect(untaggedManifest.evals.items.demo.latest.reportUrl).toBeNull();
+    });
+
+    it('keeps no-evals archives byte-identical to the pre-feature CLI baseline', async () => {
+      const fixtureDate = '2026-12-01T00:00:00+00:00';
+      execFileSync('git', ['commit', '--amend', '--no-edit', '--date', fixtureDate], {
+        cwd: workspace,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_DATE: fixtureDate,
+          GIT_COMMITTER_DATE: fixtureDate
+        },
+        stdio: 'ignore'
+      });
+      const result = await run([
+        'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml',
+        '--repo-slug', 'example/test-collection', '--out-dir', 'dist-no-evals', '-o', 'json'
+      ]);
+      expect(result.exitCode, `${result.stderr}\n${result.stdout}`).toBe(0);
+      const cliData = parseJson<{ zipAsset: string }>(result.stdout).data;
+      const baselineArchive = await readFile(cliData.zipAsset);
+      const baselineEntries = [...await new ZipBundleExtractor().extract(baselineArchive)]
+        .map(([entryPath, bytes]) => [entryPath, createHash('sha256').update(bytes).digest('hex')]);
+      expect(createHash('sha256').update(JSON.stringify(baselineEntries)).digest('hex'))
+        .toBe(NO_EVALS_BASELINE_ENTRIES_SHA256);
+      const libraryBuild = buildLibraryBundle([
+        '--collection-file', 'collections/foo.collection.yml',
+        '--version', '1.0.0',
+        '--repo-slug', 'example/test-collection',
+        '--out-dir', 'dist-library-no-evals'
+      ], workspace) as { zipAsset: string };
+
+      expect(await readFile(resolveWorkspaceAsset(libraryBuild.zipAsset))).toEqual(baselineArchive);
     });
 
     it('reports malformed eval inputs as a clear command error', async () => {

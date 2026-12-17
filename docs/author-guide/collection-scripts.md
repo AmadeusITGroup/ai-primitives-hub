@@ -60,6 +60,81 @@ npm run publish-collections
 npm run skill:create my-new-skill
 ```
 
+## Evaluation Summaries and Reports
+
+Both `build-collection-bundle` and `publish-collections` accept optional
+evaluation inputs. For a direct build, pass `--eval-inputs <file>` and, when a
+GitHub release is being prepared, `--release-tag <tag>`:
+
+```bash
+npm run build-collection-bundle -- --collection-file collections/example.collection.yml \
+  --version 1.0.0 --eval-inputs ci/eval-inputs.json --release-tag example-v1.0.0
+```
+
+For CI publishing, pass the same inputs file; `publish-collections` uses each
+collection's computed release tag:
+
+```bash
+npm run publish-collections -- --eval-inputs ci/eval-inputs.json
+```
+
+The inputs file is JSON with `schemaVersion: 1` and a `collections` object keyed
+by collection id. Each collection maps skill item ids to one of two inputs:
+
+```json
+{
+  "schemaVersion": 1,
+  "collections": {
+    "example": {
+      "demo": {
+        "summary": "summaries/demo.json",
+        "report": "reports/demo.html"
+      }
+    }
+  }
+}
+```
+
+`summary` points to a JSON file containing that item's summary object (the value
+at `items.<item-id>` in the public schema). Its contents must match the public
+schema at `packages/core/src/public/schemas/eval-summary.schema.json`, including
+the framework name and version. This lets any evaluation framework provide
+results without a Hub-specific converter.
+
+The built-in `skill-eval` workspace converter is selected with the alternate
+input form:
+
+```json
+{
+  "schemaVersion": 1,
+  "collections": {
+    "example": {
+      "demo": {
+        "format": "skill-eval",
+        "workspace": "workspaces/demo",
+        "harness": "local-runner",
+        "frameworkVersion": "1.0.0",
+        "report": "reports/demo.html"
+      }
+    }
+  }
+}
+```
+
+Paths for summaries, workspaces, and reports are relative to the inputs file and
+must stay within its directory. The `evals.path` in the collection manifest
+remains repository-root relative. A missing collection entry is optional;
+unknown item ids, invalid summaries, and unsupported formats fail the build.
+
+The summary is embedded under `evals` in `deployment-manifest.yml`. Governed
+bundles include declared cases at `metadata/evals/<item-id>/...` as non-
+installable metadata; legacy releases publish the cases as separate assets.
+Reports are also separate release assets, not ZIP contents. Reports smaller than
+1 KB or missing reports are skipped with a warning and a null `reportUrl`.
+Otherwise a GitHub release download URL is added when the repository and release
+tag are available. Without a release tag, the report asset is still emitted but
+the summary has no report URL.
+
 ## GitHub Actions Integration
 
 The scaffolded GitHub Actions automatically use the npm package:

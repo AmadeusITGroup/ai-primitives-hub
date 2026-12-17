@@ -1249,6 +1249,7 @@ describe('characterisation: per-kind directory and id rules', () => {
       packageMetadata: { license: 'MIT' }
     }, sourcesForKind(declaredKind));
     const item = (plan.manifest.items as Record<string, unknown>[])[0];
+    expect(item.evals).toBeUndefined();
     const entries = plan.entries
       .filter((entry) => entry.role === 'installable')
       .map((entry): [string, number] => [entry.path, entry.mode]);

@@ -46,6 +46,7 @@ for options, failure policies, and exit codes.
 ```bash
 ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0
 ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0 --layout apm
+ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0 --eval-inputs ci/eval-inputs.json --release-tag example-v1.0.0
 ```
 
 For a governed build, commit the collection manifest and its source files before
@@ -79,6 +80,23 @@ collections and mirror collisions fail explicitly. See
 [APM layout validation](../author-guide/validation.md#experimental-aphapm-bundle-layout)
 for metadata mapping and qualification limits. This CLI option does not change
 the legacy npm collection builder or Artifactory replication.
+
+`--eval-inputs <file>` optionally adds framework-neutral evaluation summaries
+and report assets to the release. Inputs are keyed by collection and skill item;
+summary, workspace, and report paths are relative to the inputs file and must
+remain inside its directory. A summary file contains the item's summary object
+defined by the [public eval summary schema](../author-guide/collection-scripts.md#evaluation-summaries-and-reports).
+Any framework can provide this summary directly; the built-in converter accepts
+`format: skill-eval` workspaces. Invalid inputs fail the build, while an absent
+collection entry is allowed.
+
+The summary is stored under `evals` in `deployment-manifest.yml`. Governed
+bundles carry declared cases as non-installable metadata; reports are separate
+release assets. Missing or smaller-than-1-KB reports are skipped with a warning
+and leave `reportUrl` null. Use `--release-tag <tag>` to build a GitHub release
+download URL into the summary; without a tag the report may still be emitted as
+an asset but has no URL. See the [collection scripts guide](../author-guide/collection-scripts.md#evaluation-summaries-and-reports)
+for the input formats and legacy asset behavior.
 
 ## Bundle Install (CLI)
 

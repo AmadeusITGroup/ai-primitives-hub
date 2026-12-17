@@ -80,6 +80,43 @@ The `items[].kind` field accepts any of the primitive kinds defined in `collecti
 - **Portable / cross-client:** `prompt`, `instruction`, `chat-mode`, `agent`, `skill`, `plugin`, `hook`, `mcp-server`
 - **Harness-specific:** `steering`, `spec`, `command`, `rule`, `output-style`, `tool`, `power`, `knowledge`, `playbook`
 
+## Evaluation Case Files
+
+An item may declare an optional evaluation case file with `evals`. This is
+supported only for `kind: skill`. A string path uses the built-in `skill-eval`
+framework:
+
+```yaml
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/example-cases.json
+```
+
+Use the object form to name a framework explicitly:
+
+```yaml
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: evals/example-cases.yaml
+      framework: custom-runner
+```
+
+Both `path` and `framework` are required in the object form. The path is relative
+to the repository root and must resolve to a regular file inside the repository.
+Case files are limited to 1 MB. The `skill-eval` framework requires JSON with a
+top-level `evals` array; other framework files are kept opaque.
+
+Declared cases are release metadata, not installable skill content. Governed
+bundles place them at `metadata/evals/<item-id>/<filename>` and record the
+`path`, original `sourcePath`, and `framework` on the corresponding
+`items[].evals` entry in `deployment-manifest.yml`. The legacy collection
+builder publishes each declared cases file as a separate release asset instead
+of adding it to the ZIP. A declared cases file and its sibling `files/`
+evaluation-fixture directory are excluded from the skill's installable payload.
+
 ## Plugin Items
 
 A `kind: plugin` item points to the root manifest of an
