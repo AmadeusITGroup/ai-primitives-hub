@@ -1421,7 +1421,8 @@ export class InstallRecordService {
   /**
    * After a bundle's uninstall, update the files other entries declined in its
    * favour: a deleted file is no longer declined, so that bundle installs it
-   * again; a file left in place is no longer held by the uninstalled bundle.
+   * again; a file left in place is no longer held by the uninstalled bundle,
+   * unless another of its tool entries still lists it.
    * @param location - A record file of the level.
    * @param bundleId - The uninstalled bundle's key.
    * @param paths - Root-relative files the uninstalled entry listed.
@@ -1438,19 +1439,30 @@ export class InstallRecordService {
     return serializeByRoot(location.root, async () => {
       const shippedBy: UninstallEntryResult['alsoShippedBy'] = [];
       const other = otherRepositoryLocation(location);
-      for (const file of other === undefined ? [location] : [location, other]) {
+      const files = other === undefined ? [location] : [location, other];
+      // A file another tool entry of the bundle still lists stays held by it.
+      const stillListed = new Set<string>();
+      for (const file of files) {
+        const { record } = await this.store.load(file);
+        const bundle = Object.hasOwn(record.bundles, bundleId) ? record.bundles[bundleId] : undefined;
+        for (const entry of Object.values(bundle?.tools ?? {})) {
+          entry.files.forEach((recorded) => stillListed.add(recorded.path));
+        }
+      }
+      const isReleased = (item: DeclinedFile): boolean => item.heldBy === bundleId && paths.has(item.path) && !stillListed.has(item.path);
+      for (const file of files) {
         const loaded = await this.store.load(file);
         let changed = false;
         for (const [key, bundle] of Object.entries(loaded.record.bundles)) {
           for (const [tool, entry] of Object.entries(bundle.tools)) {
-            const held = (entry.declined ?? []).filter((item) => item.heldBy === bundleId && paths.has(item.path));
+            const held = (entry.declined ?? []).filter((item) => isReleased(item));
             if (held.length === 0) {
               continue;
             }
             changed = true;
             shippedBy.push(...held.filter((item) => deleted.has(item.path)).map((item) => ({ bundleId: key, tool, path: item.path })));
             setDeclined(entry, (entry.declined ?? []).flatMap((item): DeclinedFile[] => {
-              if (item.heldBy !== bundleId || !paths.has(item.path)) {
+              if (!isReleased(item)) {
                 return [item];
               }
               if (deleted.has(item.path)) {
