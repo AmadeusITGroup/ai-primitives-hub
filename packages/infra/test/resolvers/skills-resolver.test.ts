@@ -333,7 +333,7 @@ describe('LocalSkillsBundleResolver', () => {
     expect(after.resolver).not.toBe(before.resolver);
   });
 
-  it('resolves the version the adapter lists for a skill with a top-level link to a file outside it', async () => {
+  it.skipIf(process.platform === 'win32')('resolves the version the adapter lists for a skill with a top-level link to a file outside it', async () => {
     const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skills-version-link-')));
     try {
       const skillDir = path.join(tmp, 'repo', 'skills', 'my-skill');
