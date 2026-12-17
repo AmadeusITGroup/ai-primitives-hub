@@ -466,6 +466,32 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(otherBundleFiles(), ['.copilot/prompts/hello.prompt.md']);
   });
 
+  test('a user update cancelled at the files-in-the-way question leaves the installed files serving the old version', async () => {
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+    const [installed] = await manager.listInstalledBundles('user');
+    // The update changes the prompt and adds one whose destination holds the user's own file.
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    const manifest = BUNDLE_FILES['deployment-manifest.yml'].replace('version: 1.4.2', 'version: 1.5.0');
+    zip.addFile('deployment-manifest.yml', Buffer.from(`${manifest}  - id: extra\n    file: prompts/extra.prompt.md\n    type: prompt\n`));
+    zip.addFile('prompts/hello.prompt.md', Buffer.from('# Hello Prompt v2\n'));
+    zip.addFile('prompts/extra.prompt.md', Buffer.from('# Extra\n'));
+    zip.addFile('instructions/style.instructions.md', Buffer.from(BUNDLE_FILES['instructions/style.instructions.md']));
+    fs.writeFileSync(userFile('.copilot/prompts/extra.prompt.md'), '# Mine\n');
+    ask.resetHistory();
+    ask.resolves(undefined);
+
+    await assert.rejects(
+      manager.getBundleInstaller().update(installed, { ...fixtureBundle(bundleDir), version: '1.5.0' }, zip.toBuffer(), 'local'),
+      /Installation cancelled/
+    );
+
+    assert.ok(ask.calledOnce, 'the user is asked');
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Hello Prompt\n');
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */

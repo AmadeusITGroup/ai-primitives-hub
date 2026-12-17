@@ -544,6 +544,18 @@ export class BundleInstaller {
     }
   }
 
+  /**
+   * Put back the bundle cache files an update replaced, and remove those it added.
+   * @param replaced - Each written file with its earlier bytes, `null` for a new file.
+   */
+  private async restoreCacheFiles(replaced: ReadonlyMap<string, Buffer | null>): Promise<void> {
+    for (const [file, bytes] of replaced) {
+      await (bytes === null ? unlink(file) : writeFile(file, bytes)).catch((error: unknown) => {
+        this.logger.warn(`Could not restore ${file} in the bundle cache: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  }
+
   private async recordHostInstall(
     bundle: Bundle,
     input: HostInstallToRecord,
@@ -1357,6 +1369,8 @@ export class BundleInstaller {
     let installDir = '';
     // The files the writer got: what the record describes as the installed bundle.
     let installedFiles: ExtractedFiles | undefined;
+    // A user update writes into the folder its symlinks serve: what it replaced there, null for a new file.
+    const replacedInCache = new Map<string, Buffer | null>();
 
     const writer: TargetWriter = {
       write: async (_target: Target, files: ExtractedFiles): Promise<TargetWriteResult> => {
@@ -1431,6 +1445,9 @@ export class BundleInstaller {
 
           for (const [entryPath, bytes] of files) {
             const outPath = resolveContainedPath(installDir, entryPath, 'bundle file path');
+            if (inPlace !== undefined && options.scope === 'user' && !replacedInCache.has(outPath)) {
+              replacedInCache.set(outPath, await readFile(outPath).catch(() => null));
+            }
             await ensureDirectory(path.dirname(outPath));
             await writeFile(outPath, Buffer.from(bytes));
             written.push(outPath);
@@ -1493,7 +1510,13 @@ export class BundleInstaller {
         const repositoryDestinations = repository === undefined || repoService === undefined
           ? undefined
           : await this.chooseRepositoryDestinations(bundle, repoService, installDir, repository, inPlace?.previousBundleId);
-        const userDestinations = user === undefined ? undefined : await this.chooseUserDestinations(bundle, installDir, user);
+        const userDestinations = user === undefined
+          ? undefined
+          : await this.chooseUserDestinations(bundle, installDir, user).catch(async (error: unknown) => {
+            // Cancelled: the installed symlinks serve the old version again, as the record still says.
+            await this.restoreCacheFiles(replacedInCache);
+            throw error;
+          });
         if (inPlace?.replacedMcpServersOf !== undefined) {
           await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
         }
