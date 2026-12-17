@@ -305,6 +305,12 @@ describe('extractMcpPrimitives', () => {
   };
   const ctx: ExtractContext = { ref, manifest };
 
+  it('records the manifest tags of an MCP server primitive as bundle tags, and keeps mcp its own', () => {
+    const [server] = extractMcpPrimitives({ ref, manifest: { ...manifest, mcp: { items: { srv: { command: 'run' } } } } });
+    expect(server.tags).toEqual(['bundle-tag', 'mcp']);
+    expect(server.bundleTags).toEqual(['bundle-tag']);
+  });
+
   it('extracts MCP server primitives', () => {
     const manifestWithMcp: BundleManifest = {
       ...manifest,

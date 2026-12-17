@@ -1192,9 +1192,9 @@ export class HubHarvester {
  * Version of what extraction stores in a primitive; a snapshot of another
  * version is not reused. Version 2 keeps the body text and bundle tags
  * that keyword ranking version 2 indexes; version 3 keeps inline code in
- * the body text.
+ * the body text; version 4 gives MCP server primitives their bundle tags.
  */
-const SNAPSHOT_EXTRACTION_VERSION = 3;
+const SNAPSHOT_EXTRACTION_VERSION = 4;
 
 /**
  * Snapshot of the latest Primitive[] per sourceId. Persisted next to the

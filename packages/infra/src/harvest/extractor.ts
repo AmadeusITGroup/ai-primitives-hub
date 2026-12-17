@@ -441,6 +441,16 @@ function extractAuthors(fm: Frontmatter, manifest: BundleManifest): string[] {
 }
 
 /**
+ * The bundle tags of an MCP server primitive: the manifest's tags except `mcp`.
+ * @param tags - Manifest tags.
+ * @returns The tags, or `undefined` when there are none.
+ */
+const bundleTagsOf = (tags: readonly string[] | undefined): string[] | undefined => {
+  const own = uniqueStrings((tags ?? []).filter((tag) => tag !== 'mcp'));
+  return own.length > 0 ? own : undefined;
+};
+
+/**
  * Synthesise MCP-server primitives from the manifest's `mcp.items`.
  * @param ctx - Bundle context (ref + manifest).
  * @returns Array of MCP server primitives.
@@ -471,6 +481,8 @@ export function extractMcpPrimitives(ctx: ExtractContext): Primitive[] {
       title: key,
       description,
       tags: uniqueStrings([...(ctx.manifest.tags ?? []), 'mcp']),
+      // As for files: the manifest's tags are the bundle's, `mcp` is the server's own.
+      ...(bundleTagsOf(ctx.manifest.tags) === undefined ? {} : { bundleTags: bundleTagsOf(ctx.manifest.tags) }),
       bodyPreview: preview,
       bodySummary: preview,
       contentHash: hashContent(JSON.stringify(cfg))
