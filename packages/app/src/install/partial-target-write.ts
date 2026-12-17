@@ -19,8 +19,10 @@ import type {
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
+  categoryOf,
   determineFileType,
   getInstallableBundleFiles,
+  isPrimitiveKind,
 } from '@ai-primitives-hub/core';
 import {
   rollbackAfterFailure,
@@ -147,7 +149,7 @@ export async function writeBundleForInstall(
 }
 
 // Manifest lists whose entries name a bundle file, in both manifest formats.
-const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills'] as const;
+const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills', 'hooks', 'plugins'] as const;
 
 /**
  * The manifest items naming one of `sources` whose every destination is
@@ -193,6 +195,25 @@ const itemsPlacedOnlyOn = async (
 };
 
 /**
+ * The source folder of a manifest entry the writers install whole (a
+ * skill or a plugin), as `folder/`; `null` for any other entry.
+ * @param entry - Manifest list entry.
+ * @param file - The bundle file it names.
+ * @returns The folder prefix, or `null`.
+ */
+const directoryItemPrefix = (entry: unknown, file: string): string | null => {
+  const skill = skillSourcePrefix(file);
+  if (skill !== null) {
+    return skill;
+  }
+  const { kind, type } = entry as { kind?: unknown; type?: unknown };
+  const declared = typeof kind === 'string' ? kind : type;
+  const folder = path.posix.dirname(file);
+  // As the repository writer does, a folder item installs every file under its file's folder.
+  return isPrimitiveKind(declared) && categoryOf(declared) === 'directory' && folder !== '.' ? `${folder}/` : null;
+};
+
+/**
  * The bundle file a manifest entry names, and a key for the entry.
  * @param entry - Manifest list entry.
  * @returns The file and key, or `undefined` when the entry names no file.
@@ -235,8 +256,8 @@ const withoutBundlePaths = (
     if (named === undefined || !leftOut.has(named.file)) {
       return true;
     }
-    // A skill whose other files are still written keeps its item, so they land in its folder.
-    const prefix = skillSourcePrefix(named.file);
+    // A skill or plugin whose other files are still written keeps its item, so they land in its folder.
+    const prefix = directoryItemPrefix(entry, named.file);
     return prefix !== null && [...kept.keys()].some((bundlePath) => bundlePath.startsWith(prefix));
   };
   const filterLists = (value: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(value)

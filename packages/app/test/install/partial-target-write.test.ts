@@ -32,6 +32,10 @@ import {
   FileTreeTargetWriter,
 } from '../../src/writers/file-tree-writer';
 import {
+  RepositoryScopeWriter,
+  RepositoryScopeWriterAdapter,
+} from '@ai-primitives-hub/infra';
+import {
   InMemoryFileSystem,
 } from '../helpers/in-memory-filesystem';
 
@@ -521,6 +525,34 @@ describe('writeBundleForInstall (declinedPaths)', () => {
       skipUnsupported: true,
       declinedPaths: [localPath(kiroDir, 'steering', 'gone.instructions.md')]
     })).rejects.toBeInstanceOf(TargetWriteRejectedError);
+  });
+
+  it('writes the other files of a plugin whose plugin.json is declined, at repository scope', async () => {
+    const workspaceRoot = localPath('/work', 'repo');
+    const manifestText = 'formatVersion: 1\nid: plug\nversion: 1.0.0\nname: Plug\nitems:\n  - { path: plugins/foo/plugin.json, kind: plugin, id: foo }\n';
+    const files = new Map([
+      ['deployment-manifest.yml', text(manifestText)],
+      ['plugins/foo/plugin.json', text('{}')],
+      ['plugins/foo/commands/a.md', text('# A')]
+    ]);
+    const manifest = {
+      formatVersion: 1,
+      id: 'plug',
+      version: '1.0.0',
+      name: 'Plug',
+      items: [{ path: 'plugins/foo/plugin.json', kind: 'plugin', id: 'foo' }],
+      files: [{ path: 'plugins/foo/plugin.json', role: 'installable' }, { path: 'plugins/foo/commands/a.md', role: 'installable' }]
+    } as unknown as ValidatedManifest;
+    const writer = (): TargetWriter => new RepositoryScopeWriterAdapter(new RepositoryScopeWriter({ fs: new InMemoryFileSystem(), workspaceRoot, commitMode: 'commit' }));
+    const plan = await planBundleWrite(writer(), { name: 'repo', type: 'vscode', scope: 'repository' }, files, manifest);
+    const pluginJson = (plan.destinations ?? []).find((destination) => destination.endsWith('plugin.json')) ?? '';
+
+    const outcome = await writeBundleForInstall(writer(), { name: 'repo', type: 'vscode', scope: 'repository' }, files, manifest, {
+      declinedPaths: [pluginJson]
+    });
+
+    expect(outcome.declined).toEqual([pluginJson]);
+    expect(outcome.result.written.map((written) => path.basename(written))).toEqual(['a.md']);
   });
 
   it('plans the writable bundle path of each destination', async () => {
