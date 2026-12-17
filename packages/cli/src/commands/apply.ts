@@ -39,6 +39,7 @@ import {
 import {
   buildHubMgr,
   type ProfileActivationResult,
+  renderProfileSkipped,
   runProfileActivation,
 } from './profile';
 
@@ -131,9 +132,10 @@ export class ApplyCommand extends Command {
       }
       throw err;
     }
-    const { state, written, failures } = activation;
-
-    const status = failures.length === 0 ? 'ok' : 'warning';
+    const { state, written, failures, skipped, nothingPlaced } = activation;
+    // As profile activate reports the activation.
+    const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...activation.warnings];
+    const status = failures.length === 0 && skipped.length === 0 && nothingPlaced.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx,
       command: 'apply',
@@ -145,15 +147,17 @@ export class ApplyCommand extends Command {
         synced: !this.noSync,
         state,
         written,
-        failures
+        failures,
+        ...(skipped.length > 0 ? { skipped } : {})
       },
-      warnings: failures.length > 0 ? failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`) : undefined,
+      warnings: warnings.length > 0 ? warnings : undefined,
       textRenderer: (d) => `Applied: hub "${d.hubId}" → profile "${d.profileId}"\n`
         + `  Bundles: ${[...new Set(d.state.syncedBundles)].join(', ')}\n`
         + `  Targets: ${Object.keys(d.written).join(', ')}\n`
         + (d.failures.length > 0
           ? `  Failures:\n${d.failures.map((f) => `    - ${f.bundleId} (${f.target}): ${f.reason}\n`).join('')}`
           : '')
+        + renderProfileSkipped(d.skipped)
     });
     return failures.length === 0 ? 0 : 1;
   }

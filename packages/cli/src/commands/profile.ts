@@ -471,7 +471,7 @@ const skippedWarnings = (skipped: readonly ProfileSkippedContent[]): string[] =>
  * The `Skipped:` block of the text output; empty when nothing was skipped.
  * @param skipped - Skipped items.
  */
-const renderProfileSkipped = (skipped: readonly ProfileSkippedContent[] | undefined): string =>
+export const renderProfileSkipped = (skipped: readonly ProfileSkippedContent[] | undefined): string =>
   skipped === undefined || skipped.length === 0
     ? ''
     : `  Skipped:\n${skipped.map((item) => `    - ${item.bundleId} (${item.target}): ${item.path}: ${item.reason}\n`).join('')}`;
