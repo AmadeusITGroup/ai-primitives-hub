@@ -159,6 +159,9 @@ export class SkillsBundleResolver implements BundleResolver {
             hashed.push({ path: item.path, sha: item.sha });
             foundAny = true;
           }
+        } else if (item.type === 'symlink') {
+          // A link to a folder: the adapter hashes its blob too; its target is not packed.
+          hashed.push({ path: item.path, sha: item.sha });
         }
       }
     };

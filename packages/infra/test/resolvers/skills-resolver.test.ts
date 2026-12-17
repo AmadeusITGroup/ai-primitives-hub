@@ -192,6 +192,30 @@ describe('SkillsBundleResolver', () => {
     expect(after.resolver).not.toBe(before.resolver);
   });
 
+  it('versions a skill holding a link to a folder as the source adapter does, so a pinned version resolves', async () => {
+    const raw = 'https://raw.githubusercontent.com/owner/repo/main';
+    const skillMd = '---\nname: My Skill\n---\n# My Skill';
+    // The trees API lists the link as a blob; the contents API lists a link to a folder as `symlink`.
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/git/trees/main?recursive=1', { tree: [
+        { path: 'skills/my-skill/SKILL.md', type: 'blob', sha: 'sha-skill' },
+        { path: 'skills/my-skill/shared', type: 'blob', sha: 'sha-link' }
+      ] })
+      .seedJson('/repos/owner/repo/contents/skills/my-skill', [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', sha: 'sha-skill', type: 'file', download_url: `${raw}/skills/my-skill/SKILL.md`, url: 'https://api/skill' },
+        { name: 'shared', path: 'skills/my-skill/shared', sha: 'sha-link', type: 'symlink', download_url: `${raw}/skills/my-skill/shared`, url: 'https://api/shared' }
+      ])
+      .seedText(`${raw}/skills/my-skill/SKILL.md`, skillMd)
+      .seedBytes(`${raw}/skills/my-skill/SKILL.md`, new TextEncoder().encode(skillMd));
+    const source: RegistrySource = { id: 'src', name: 'Skills', type: 'skills', url: 'https://github.com/owner/repo', enabled: true, priority: 0 };
+    const [listed] = await new SkillsAdapter(source, githubApi, new FixedClock(0)).fetchBundles();
+
+    const resolved = await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: listed.id, bundleVersion: listed.version });
+
+    expect(resolved?.ref.bundleVersion).toBe(listed.version);
+    expect([...(await bundleOf(resolved)).files.keys()].some((file) => file.endsWith('shared'))).toBe(false);
+  });
+
   it('names the bundle after the skill id when SKILL.md has no name', async () => {
     const githubApi = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
