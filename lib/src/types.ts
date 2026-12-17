@@ -84,5 +84,8 @@ export interface BundleInfo {
   manifestAsset: string;
   zipAsset: string;
   readmeAsset?: string;
+  evalsAssets?: string[];
+  evalReportAssets?: string[];
+  evalWarnings?: string[];
   bundleId: string;
 }

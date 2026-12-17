@@ -8,6 +8,7 @@ import {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as yaml from 'js-yaml';
 import {
   createLegacyReleaseManifestPlan,
   createReleaseManifestPlan,
@@ -101,6 +102,85 @@ items:
     assert.ok(manifest.files.every((file) => /^sha256:[a-f0-9]{64}$/.test(file.sha256)));
     assert.ok(manifest.files.some((file) => file.path === 'README.md' && file.role === 'metadata'));
     assert.ok(manifest.files.some((file) => file.path === 'skills/example/references/reference.md' && file.role === 'installable'));
+  });
+
+  it('builds a bundle with an eval summary, governed cases metadata, and a report asset', () => {
+    const cases = JSON.stringify({ evals: [{ id: 'quality-1', expectations: ['answer'] }] });
+    writeFile(tempDir, 'skills/example/evals/cases.json', cases);
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+readme:
+  path: README.md
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: skills/example/evals/cases.json
+      framework: promptfoo
+`);
+    const sha256 = createHash('sha256').update(cases).digest('hex');
+    writeFile(tempDir, 'ci/summaries/skill.json', JSON.stringify({
+      kind: 'skill',
+      framework: { name: 'promptfoo', version: '1.0.0' },
+      suite: { evalCount: 1, sha256 },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: [],
+        passRate: { withSkill: 1, withoutSkill: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: null
+      },
+      history: []
+    }));
+    writeFile(tempDir, 'ci/reports/skill.html', `<html>${'x'.repeat(1024)}</html>`);
+    writeFile(tempDir, 'ci/eval-inputs.json', JSON.stringify({
+      schemaVersion: 1,
+      collections: {
+        example: {
+          example: { summary: 'summaries/skill.json', report: 'reports/skill.html' }
+        }
+      }
+    }));
+    runGit(tempDir, ['add', '.']);
+    runGit(tempDir, ['commit', '-m', 'Add eval release fixture']);
+
+    const script = path.join(__dirname, '../../bin/build-collection-bundle.js');
+    const result = spawnSync(process.execPath, [
+      script,
+      '--collection-file', 'collections/example.collection.yml',
+      '--version', '1.2.3',
+      '--repo-slug', 'example/example',
+      '--out-dir', 'dist',
+      '--eval-inputs', 'ci/eval-inputs.json',
+      '--release-tag', 'example-v1.2.3'
+    ], { cwd: tempDir, encoding: 'utf8' });
+    assert.strictEqual(result.status, 0, result.stderr);
+
+    const output = JSON.parse(result.stdout) as {
+      manifestAsset: string;
+      zipAsset: string;
+      evalReportAssets?: string[];
+      evalsAssets?: string[];
+    };
+    const resolveAsset = (asset: string): string => path.isAbsolute(asset) ? asset : path.join(tempDir, asset);
+    const manifest = yaml.load(fs.readFileSync(resolveAsset(output.manifestAsset), 'utf8')) as {
+      items: { id: string; evals: { path: string } }[];
+      files: { path: string; role: string }[];
+      evals?: { schemaVersion: number; items: Record<string, { framework: { name: string }; latest: { reportUrl: string | null } }> };
+    };
+    const skillId = manifest.items[0]?.id;
+    assert.strictEqual(manifest.evals?.schemaVersion, 1);
+    assert.strictEqual(manifest.evals?.items[skillId ?? '']?.framework.name, 'promptfoo');
+    assert.ok(manifest.evals?.items[skillId ?? '']?.latest.reportUrl?.endsWith(`/example-v1.2.3/example.${skillId}.eval-report.html`));
+    assert.ok(manifest.files.some((entry) => entry.role === 'metadata' && entry.path.endsWith('/cases.json')));
+    assert.ok(fs.existsSync(resolveAsset(output.zipAsset)));
+    assert.strictEqual(output.evalReportAssets?.length, 1);
+    assert.ok(output.evalReportAssets?.every((asset) => fs.existsSync(resolveAsset(asset))));
+    assert.ok(!output.evalsAssets || output.evalsAssets.length === 0);
   });
 
   it('keeps collection tags at the root and does not clone them onto items', () => {
