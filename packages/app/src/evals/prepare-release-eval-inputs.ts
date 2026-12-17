@@ -13,6 +13,11 @@ import type {
   FileSystem,
 } from '@ai-primitives-hub/core';
 import {
+  ensurePathWithinDirectory,
+  resolveConfinedRealPath,
+  resolveRealPath,
+} from './path-confinement';
+import {
   summarizeEvalWorkspace,
 } from './summarize-eval-workspace';
 
@@ -45,10 +50,9 @@ export interface PrepareReleaseEvalInputsOptions {
   inputsFile: string;
   collectionId: string;
   items: ReleaseEvalItem[];
+  caseFiles: ReadonlyMap<string, Uint8Array>;
   repositoryUrl?: string;
   releaseTag?: string;
-  /** Repository root for resolving declared cases files; defaults to the inputs file directory. */
-  repoRoot?: string;
 }
 
 export interface PrepareReleaseEvalInputsResult {
@@ -79,12 +83,22 @@ export async function prepareReleaseEvalInputs(
     throw invalidInputs(`collection "${options.collectionId}" inputs must be an object`);
   }
 
+  const inputEntries = Object.entries(collectionInputs);
+  if (inputEntries.length === 0) {
+    return { reportAssets: [], warnings: [] };
+  }
+  const realInputsDirectory = await resolveRealPath(
+    options.fs,
+    inputsDirectory,
+    'eval inputs directory',
+    'EVALS.INVALID_INPUTS'
+  );
   const items = new Map(options.items.map((item) => [item.id, item]));
   const resultItems: Record<string, EvalItemSummary> = {};
   const reportAssets: PrepareReleaseEvalInputsResult['reportAssets'] = [];
   const warnings: string[] = [];
 
-  for (const [itemId, rawEntry] of Object.entries(collectionInputs)) {
+  for (const [itemId, rawEntry] of inputEntries) {
     const item = items.get(itemId);
     if (!item) {
       throw new RegistryError({
@@ -101,22 +115,35 @@ export async function prepareReleaseEvalInputs(
 
     const entry = parseItemInput(rawEntry, itemId);
     const bundlePath = item.evals.path;
-    const caseFilePath = path.isAbsolute(item.evals.sourcePath)
-      ? item.evals.sourcePath
-      : path.resolve(options.repoRoot ?? inputsDirectory, item.evals.sourcePath);
-    const caseBytes = await readBytesFile(options.fs, caseFilePath, `cases file for "${itemId}"`);
+    const caseBytes = options.caseFiles.get(itemId);
+    if (caseBytes === undefined) {
+      throw invalidInputs(`No planned cases file bytes are available for "${itemId}"`);
+    }
     let itemSummary: EvalItemSummary;
     if (entry.type === 'summary') {
       itemSummary = await readSummaryInput(
         options.fs,
-        resolveInputPath(inputsDirectory, entry.value.summary, 'summary'),
+        await resolveConfinedRealPath(
+          options.fs,
+          realInputsDirectory,
+          resolveInputPath(inputsDirectory, entry.value.summary, 'summary'),
+          'summary',
+          'EVALS.INVALID_INPUTS'
+        ),
         itemId
       );
     } else {
       const workspaceSummary = await summarizeEvalWorkspace({
         fs: options.fs,
-        workspaceDir: resolveInputPath(inputsDirectory, entry.value.workspace, 'workspace'),
-        evalsFile: caseFilePath,
+        workspaceDir: await resolveConfinedRealPath(
+          options.fs,
+          realInputsDirectory,
+          resolveInputPath(inputsDirectory, entry.value.workspace, 'workspace'),
+          'workspace',
+          'EVALS.INVALID_INPUTS'
+        ),
+        allowedDirectory: realInputsDirectory,
+        casesBytes: caseBytes,
         itemId,
         kind: 'skill',
         harness: entry.value.harness,
@@ -125,10 +152,12 @@ export async function prepareReleaseEvalInputs(
       itemSummary = workspaceSummary.summary.items[itemId];
     }
 
+    const suite = { ...itemSummary.suite };
+    delete suite.path;
     const normalizedItem: EvalItemSummary = {
       ...itemSummary,
       suite: {
-        ...itemSummary.suite,
+        ...suite,
         ...(bundlePath === undefined ? {} : { path: bundlePath }),
         sourcePath: item.evals.sourcePath
       },
@@ -145,13 +174,34 @@ export async function prepareReleaseEvalInputs(
     if (entry.value.report !== undefined) {
       const reportPath = resolveInputPath(inputsDirectory, entry.value.report, 'report');
       if (await options.fs.exists(reportPath)) {
-        const reportBytes = await options.fs.readFileBytes(reportPath);
-        if (reportBytes.byteLength < 1024) {
-          warnings.push(`Eval report for "${itemId}" is smaller than 1 KB; reportUrl was cleared`);
-        } else {
-          const fileName = `${options.collectionId}.${itemId}.eval-report.html`;
-          reportAssets.push({ fileName, bytes: reportBytes });
-          normalizedItem.latest.reportUrl = createReportUrl(options.repositoryUrl, options.releaseTag, fileName);
+        if (!options.fs.realpath) {
+          throw invalidInputs('Cannot securely validate reports: filesystem does not support realpath');
+        }
+        let realReportPath: string | undefined;
+        try {
+          realReportPath = await options.fs.realpath(reportPath);
+        } catch (error) {
+          warnings.push(`Eval report for "${itemId}" could not be resolved: ${errorMessage(error)}; reportUrl was cleared`);
+        }
+        if (realReportPath !== undefined) {
+          ensurePathWithinDirectory(realInputsDirectory, realReportPath, 'report', 'EVALS.INVALID_INPUTS');
+          try {
+            const reportStat = await options.fs.stat(realReportPath);
+            if (reportStat.isFile) {
+              const reportBytes = await options.fs.readFileBytes(realReportPath);
+              if (reportBytes.byteLength < 1024) {
+                warnings.push(`Eval report for "${itemId}" is smaller than 1 KB; reportUrl was cleared`);
+              } else {
+                const fileName = `${options.collectionId}.${itemId}.eval-report.html`;
+                reportAssets.push({ fileName, bytes: reportBytes });
+                normalizedItem.latest.reportUrl = createReportUrl(options.repositoryUrl, options.releaseTag, fileName);
+              }
+            } else {
+              warnings.push(`Eval report for "${itemId}" is not a regular file; reportUrl was cleared`);
+            }
+          } catch (error) {
+            warnings.push(`Eval report for "${itemId}" could not be read: ${errorMessage(error)}; reportUrl was cleared`);
+          }
         }
       } else {
         warnings.push(`Eval report for "${itemId}" is missing; reportUrl was cleared`);
@@ -221,14 +271,6 @@ const readJsonFile = async (fileSystem: FileSystem, file: string, label: string)
     return JSON.parse(contents) as unknown;
   } catch (error) {
     throw invalidInputs(`${label} at "${file}" is not valid JSON: ${errorMessage(error)}`);
-  }
-};
-
-const readBytesFile = async (fileSystem: FileSystem, file: string, label: string): Promise<Uint8Array> => {
-  try {
-    return await fileSystem.readFileBytes(file);
-  } catch (error) {
-    throw invalidInputs(`Cannot read ${label} at "${file}": ${errorMessage(error)}`);
   }
 };
 

@@ -55,6 +55,7 @@ export interface ReleaseManifestPlan {
   collectionPath: string;
   readmeSourcePath?: string;
   evalsAssets?: { path: string; bytes: Buffer }[];
+  evalCaseFiles?: { itemId: string; sourcePath: string; framework: string; bytes: Buffer }[];
 }
 
 /** Inputs resolved by a command or publisher before planning a release. */
@@ -119,6 +120,9 @@ export function createReleaseManifestPlan(
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
   const evals = planEvalCases((filePath) => readRegularGitFile(options.repoRoot, revision, filePath), items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
   const itemEntries = collectItemEntries(sourceTree, items, evals);
   const canonicalItems = items.map((item, index) => {
     const canonical = createCanonicalItem(sourceTree, item);
@@ -206,6 +210,7 @@ export function createReleaseManifestPlan(
     manifest,
     entries: sortByPath(entries),
     collectionPath,
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
     ...(readmeSourcePath === null ? {} : { readmeSourcePath })
   };
 }
@@ -237,6 +242,9 @@ export function createLegacyReleaseManifestPlan(
   const packageMetadata = (options.packageMetadata ?? readWorkingTreePackageMetadata(options.repoRoot)) as PackageMetadata;
   const items = Array.isArray(collection.items) ? collection.items : [];
   const evals = planEvalCases((filePath) => readRegularWorkingTreeFile(options.repoRoot, filePath), items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
   const prompts: Record<string, unknown>[] = [];
   const entriesByPath = new Map<string, ReleaseArchiveEntry>();
 
@@ -295,6 +303,7 @@ export function createLegacyReleaseManifestPlan(
     manifest,
     entries,
     collectionPath,
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
     ...(readmeSourcePath === null ? {} : { readmeSourcePath }),
     ...(evalsAssets.length === 0 ? {} : { evalsAssets })
   };

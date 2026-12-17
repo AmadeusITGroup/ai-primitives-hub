@@ -122,18 +122,24 @@ input form:
 ```
 
 Paths for summaries, workspaces, and reports are relative to the inputs file and
-must stay within its directory. The `evals.path` in the collection manifest
-remains repository-root relative. A missing collection entry is optional;
-unknown item ids, invalid summaries, and unsupported formats fail the build.
+must resolve within its directory, including through symbolic links. The
+`evals.path` in the collection manifest remains repository-root relative. A
+missing collection entry is optional; unknown item ids, invalid summaries, and
+unsupported formats fail the build.
 
 The summary is embedded under `evals` in `deployment-manifest.yml`. Governed
 bundles include declared cases at `metadata/evals/<item-id>/...` as non-
 installable metadata; legacy releases publish the cases as separate assets.
+Case bytes are captured by the release planner: governed builds use the release
+revision, while legacy compatibility builds use their working-tree snapshot.
+Summary hashes are checked against those exact planned bytes, not a second
+checkout read.
 Reports are also separate release assets, not ZIP contents. Reports smaller than
-1 KB or missing reports are skipped with a warning and a null `reportUrl`.
-Otherwise a GitHub release download URL is added when the repository and release
-tag are available. Without a release tag, the report asset is still emitted but
-the summary has no report URL.
+1 KB, missing reports, unreadable reports, and paths that are not regular files
+are skipped with a warning and a null `reportUrl`. Otherwise a GitHub release
+download URL is added when the repository and release tag are available.
+Without a release tag, the report asset is still emitted but the summary has no
+report URL.
 
 ## GitHub Actions Integration
 

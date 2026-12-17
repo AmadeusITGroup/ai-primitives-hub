@@ -92,10 +92,13 @@ collection entry is allowed.
 
 The summary is stored under `evals` in `deployment-manifest.yml`. Governed
 bundles carry declared cases as non-installable metadata; reports are separate
-release assets. Missing or smaller-than-1-KB reports are skipped with a warning
-and leave `reportUrl` null. Use `--release-tag <tag>` to build a GitHub release
-download URL into the summary; without a tag the report may still be emitted as
-an asset but has no URL. See the [collection scripts guide](../author-guide/collection-scripts.md#evaluation-summaries-and-reports)
+release assets. Missing, unreadable, non-file, or smaller-than-1-KB reports are
+skipped with a warning and leave `reportUrl` null. Summary hashes are checked
+against the exact case bytes captured by the release planner, not a second
+checkout read.
+Use `--release-tag <tag>` to build a GitHub release download URL into the
+summary; without a tag the report may still be emitted as an asset but has no
+URL. See the [collection scripts guide](../author-guide/collection-scripts.md#evaluation-summaries-and-reports)
 for the input formats and legacy asset behavior.
 
 ## Bundle Install (CLI)

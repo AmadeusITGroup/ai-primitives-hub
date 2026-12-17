@@ -237,7 +237,7 @@ export class BundleBuildCommand extends Command {
           fs: ctx.fs,
           inputsFile: path.resolve(cwd, this.evalInputs),
           collectionId,
-          repoRoot: cwd,
+          caseFiles: new Map((releasePlan.evalCaseFiles ?? []).map((file) => [file.itemId, file.bytes] as const)),
           items: readReleaseItems(releasePlan.manifest),
           ...(typeof releasePlan.manifest.repository === 'string'
             ? { repositoryUrl: releasePlan.manifest.repository }

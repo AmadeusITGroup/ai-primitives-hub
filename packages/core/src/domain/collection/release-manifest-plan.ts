@@ -80,6 +80,7 @@ export interface ReleaseManifestPlan {
   collectionPath: string;
   readmeSourcePath?: string;
   evalsAssets?: { path: string; bytes: Uint8Array }[];
+  evalCaseFiles?: { itemId: string; sourcePath: string; framework: string; bytes: Uint8Array }[];
 }
 
 /** Inputs resolved by a command before planning a release. */
@@ -151,6 +152,9 @@ export async function createReleaseManifestPlan(
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
   const evals = await planEvalCases(sourceTree, items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
   const itemEntries = await collectItemEntries(sourceTree, items, evals);
   const canonicalItems: Record<string, unknown>[] = [];
   for (const [index, item] of items.entries()) {
@@ -246,6 +250,7 @@ export async function createReleaseManifestPlan(
     manifest,
     entries: sortByPath(entries),
     collectionPath,
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
     ...(readmeSourcePath === null ? {} : { readmeSourcePath })
   };
 }
@@ -282,6 +287,9 @@ export async function createLegacyReleaseManifestPlan(
   const packageMetadata = (options.packageMetadata ?? await readPackageMetadata(workingTree)) as PackageMetadata;
   const items = Array.isArray(collection.items) ? collection.items : [];
   const evals = await planEvalCases(workingTree, items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
   const prompts: Record<string, unknown>[] = [];
   const entriesByPath = new Map<string, ReleaseArchiveEntry>();
 
@@ -342,6 +350,7 @@ export async function createLegacyReleaseManifestPlan(
     manifest,
     entries,
     collectionPath,
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
     ...(readmeSourcePath === null ? {} : { readmeSourcePath }),
     ...(evalsAssets.length === 0 ? {} : { evalsAssets })
   };

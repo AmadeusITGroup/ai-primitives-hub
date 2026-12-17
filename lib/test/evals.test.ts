@@ -34,8 +34,8 @@ describe('release eval inputs', () => {
 
   const baseOptions = () => ({
     inputsFile,
-    repoRoot,
     collectionId: 'example',
+    caseFiles: new Map([['skill-a', Buffer.from(cases)]]),
     items: [{
       id: 'skill-a',
       kind: 'skill',
@@ -133,13 +133,96 @@ describe('release eval inputs', () => {
         evals: { sourcePath: 'evals/cases.json', framework: 'skill-eval' }
       }]
     });
-
     assert.strictEqual(result.summary?.items['skill-a']?.suite.evalCount, 2);
     assert.deepStrictEqual(result.summary?.items['skill-a']?.framework, {
       name: 'skill-eval',
       version: '1.4.0',
       url: 'https://github.com/AmadeusITGroup/community-collections'
     });
+    assert.strictEqual(result.summary?.items['skill-a']?.suite.path, undefined);
+  });
+
+  it('summarizes using the cases bytes pinned in the release plan', async () => {
+    const pinnedCases = JSON.stringify({ evals: [{ id: 'pinned', expectations: ['answer'] }] });
+    const workingCases = JSON.stringify({
+      evals: [
+        { id: 'working-1', expectations: ['answer'] },
+        { id: 'working-2', expectations: ['answer'] }
+      ]
+    });
+    write(path.join(repoRoot, 'evals', 'cases.json'), workingCases);
+    write(path.join(repoRoot, 'ci', 'workspace', 'iteration-1', 'benchmark.json'), JSON.stringify({
+      metadata: { timestamp: '2026-12-01T00:00:00Z', evals_run: ['pinned'] },
+      runs: [{ configuration: 'current_skill' }],
+      run_summary: { current_skill: { pass_rate: { mean: 1 } }, models: ['model-a'] },
+      comparisons: {}
+    }));
+    write(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: {
+        example: {
+          'skill-a': {
+            format: 'skill-eval',
+            workspace: 'workspace',
+            harness: 'test-harness',
+            frameworkVersion: '1.4.0'
+          }
+        }
+      }
+    }));
+    const options = {
+      ...baseOptions(),
+      caseFiles: new Map([['skill-a', Buffer.from(pinnedCases)]]),
+      items: [{
+        id: 'skill-a',
+        kind: 'skill',
+        evals: { sourcePath: 'evals/cases.json', framework: 'skill-eval' }
+      }]
+    };
+
+    const result = await prepareReleaseEvalInputs(options);
+
+    assert.strictEqual(result.summary?.items['skill-a']?.suite.evalCount, 1);
+    assert.strictEqual(
+      result.summary?.items['skill-a']?.suite.sha256,
+      crypto.createHash('sha256').update(pinnedCases).digest('hex')
+    );
+    assert.deepStrictEqual(result.warnings, []);
+  });
+
+  it('removes a stale bundle path from legacy summary input', async () => {
+    const item = {
+      kind: 'skill',
+      framework: { name: 'promptfoo', version: '1.0.0' },
+      suite: { evalCount: 1, sha256: casesHash, path: 'old/metadata/evals/cases.json' },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: [],
+        passRate: { withSkill: 1, withoutSkill: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: null
+      },
+      history: []
+    };
+    write(path.join(repoRoot, 'ci', 'summary.json'), JSON.stringify(item));
+    write(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: { example: { 'skill-a': { summary: 'summary.json' } } }
+    }));
+
+    const result = await prepareReleaseEvalInputs({
+      ...baseOptions(),
+      items: [{
+        id: 'skill-a',
+        kind: 'skill',
+        evals: { sourcePath: 'evals/cases.json', framework: 'promptfoo' }
+      }]
+    });
+
     assert.strictEqual(result.summary?.items['skill-a']?.suite.path, undefined);
   });
 
@@ -239,4 +322,109 @@ describe('release eval inputs', () => {
     assert.strictEqual(small.reportAssets.length, 0);
     assert.ok(small.warnings[0]?.includes('1 KB'));
   });
+
+  it('clears the report URL and warns when the optional report path is not a file', async () => {
+    const item = {
+      kind: 'skill',
+      framework: { name: 'promptfoo', version: '1.0.0' },
+      suite: { evalCount: 1, sha256: casesHash },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: [],
+        passRate: { withSkill: 1, withoutSkill: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: 'https://stale.example/report'
+      },
+      history: []
+    };
+    write(path.join(repoRoot, 'ci', 'summary.json'), JSON.stringify(item));
+    fs.mkdirSync(path.join(repoRoot, 'ci', 'reports', 'not-a-file'), { recursive: true });
+    write(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: {
+        example: { 'skill-a': { summary: 'summary.json', report: 'reports/not-a-file' } }
+      }
+    }));
+
+    const result = await prepareReleaseEvalInputs(baseOptions());
+
+    assert.strictEqual(result.reportAssets.length, 0);
+    assert.strictEqual(result.summary?.items['skill-a']?.latest.reportUrl, null);
+    assert.ok(result.warnings[0]?.includes('report'));
+  });
+
+  if (process.platform !== 'win32') {
+    it('rejects a report symlink that resolves outside the inputs directory', async () => {
+      const item = {
+        kind: 'skill',
+        framework: { name: 'promptfoo', version: '1.0.0' },
+        suite: { evalCount: 1, sha256: casesHash },
+        latest: {
+          iteration: 1,
+          date: '2026-12-01T00:00:00Z',
+          evalsRun: 1,
+          harness: 'test',
+          models: [],
+          passRate: { withSkill: 1, withoutSkill: null, previous: null },
+          blindComparison: null,
+          usage: { totalTokens: null, durationSeconds: null },
+          reportUrl: null
+        },
+        history: []
+      };
+      const outsideReport = path.join(repoRoot, 'outside-report.html');
+      const reportPath = path.join(repoRoot, 'ci', 'reports', 'external.html');
+      write(path.join(repoRoot, 'ci', 'summary.json'), JSON.stringify(item));
+      write(outsideReport, report);
+      fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+      fs.symlinkSync(outsideReport, reportPath);
+      write(inputsFile, JSON.stringify({
+        schemaVersion: 1,
+        collections: {
+          example: { 'skill-a': { summary: 'summary.json', report: 'reports/external.html' } }
+        }
+      }));
+
+      await assert.rejects(prepareReleaseEvalInputs(baseOptions()), /outside|escapes/i);
+    });
+
+    it('rejects a workspace benchmark symlink that resolves outside the inputs directory', async () => {
+      const benchmarkPath = path.join(repoRoot, 'ci', 'workspace', 'iteration-1', 'benchmark.json');
+      const outsideBenchmark = path.join(repoRoot, 'outside-benchmark.json');
+      write(outsideBenchmark, JSON.stringify({
+        metadata: { timestamp: '2026-12-01T00:00:00Z', evals_run: ['quality-1'] },
+        runs: [{ configuration: 'current_skill' }],
+        run_summary: { current_skill: { pass_rate: { mean: 1 } }, models: ['model-a'] },
+        comparisons: {}
+      }));
+      fs.mkdirSync(path.dirname(benchmarkPath), { recursive: true });
+      fs.symlinkSync(outsideBenchmark, benchmarkPath);
+      write(inputsFile, JSON.stringify({
+        schemaVersion: 1,
+        collections: {
+          example: {
+            'skill-a': {
+              format: 'skill-eval',
+              workspace: 'workspace',
+              harness: 'test-harness',
+              frameworkVersion: '1.4.0'
+            }
+          }
+        }
+      }));
+
+      await assert.rejects(prepareReleaseEvalInputs({
+        ...baseOptions(),
+        items: [{
+          id: 'skill-a',
+          kind: 'skill',
+          evals: { sourcePath: 'evals/cases.json', framework: 'skill-eval' }
+        }]
+      }), /outside|escapes/i);
+    });
+  }
 });

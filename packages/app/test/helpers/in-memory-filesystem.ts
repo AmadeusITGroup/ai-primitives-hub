@@ -9,6 +9,7 @@
  * package's writers/stores accept.
  * @module test/helpers/in-memory-filesystem
  */
+import * as nodePath from 'node:path';
 import type {
   DirEntry,
   FileStat,
@@ -137,6 +138,14 @@ export class InMemoryFileSystem implements FileSystem {
     }
     const dirPrefix = normalizedPath.endsWith('/') ? normalizedPath : `${normalizedPath}/`;
     return [...this.files.keys()].some((existing) => existing.startsWith(dirPrefix));
+  }
+
+  public async realpath(path: string): Promise<string> {
+    const resolvedPath = nodePath.resolve(path).replaceAll('\\', '/');
+    if (!await this.exists(resolvedPath)) {
+      throw new Error(`ENOENT: no such file or directory: ${resolvedPath}`);
+    }
+    return resolvedPath;
   }
 
   public mkdir(): Promise<void> {

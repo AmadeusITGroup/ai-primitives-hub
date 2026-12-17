@@ -849,6 +849,9 @@ items:
       framework: promptfoo
 `);
       commitFixtureChanges();
+      await writeFile(path.join(workspace, 'evals', 'cases.json'), JSON.stringify({
+        evals: [{ id: 'working-copy', expectations: ['different answer'] }]
+      }));
 
       const tagged = await run([
         'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml',
@@ -856,6 +859,7 @@ items:
       ]);
 
       expect(tagged.exitCode, `${tagged.stderr}\n${tagged.stdout}`).toBe(0);
+      expect(`${tagged.stderr}\n${tagged.stdout}`).not.toContain('different cases file');
       const taggedData = parseJson<{ zipAsset: string; evalReportAssets: string[] }>(tagged.stdout).data;
       const taggedFiles = await new ZipBundleExtractor().extract(await readFile(taggedData.zipAsset));
       const taggedManifest = yaml.load(new TextDecoder().decode(taggedFiles.get('deployment-manifest.yml'))) as {
@@ -882,7 +886,9 @@ items:
       ], workspace) as {
         zipAsset: string;
         evalReportAssets: string[];
+        evalWarnings: string[];
       };
+      expect(libraryBuild.evalWarnings).toEqual([]);
       const libraryArchive = await readFile(resolveWorkspaceAsset(libraryBuild.zipAsset));
       const libraryFiles = await new ZipBundleExtractor().extract(libraryArchive);
       const libraryManifest = yaml.load(new TextDecoder().decode(libraryFiles.get('deployment-manifest.yml'))) as typeof taggedManifest;

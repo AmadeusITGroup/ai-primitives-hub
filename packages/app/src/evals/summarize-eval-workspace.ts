@@ -14,12 +14,17 @@ import type {
   PrimitiveKind,
   SkillEvalIterationInput,
 } from '@ai-primitives-hub/core';
+import {
+  resolveConfinedRealPath,
+} from './path-confinement';
 
 export interface SummarizeEvalWorkspaceOptions {
   fs: FileSystem;
   workspaceDir?: string;
   workspaceDirs?: string[];
-  evalsFile: string;
+  allowedDirectory?: string;
+  evalsFile?: string;
+  casesBytes?: Uint8Array;
   itemId: string;
   kind?: PrimitiveKind;
   harness: string;
@@ -56,7 +61,13 @@ export async function summarizeEvalWorkspace(
     });
   }
 
-  const casesBytes = await options.fs.readFileBytes(options.evalsFile);
+  const casesBytes = options.casesBytes
+    ?? (options.evalsFile === undefined
+      ? undefined
+      : await options.fs.readFileBytes(options.evalsFile));
+  if (casesBytes === undefined) {
+    throw new RegistryError({ code: 'EVALS.INVALID_WORKSPACE', message: 'No evaluation cases file or bytes provided' });
+  }
   let cases: unknown;
   try {
     cases = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(casesBytes));
@@ -78,7 +89,16 @@ export async function summarizeEvalWorkspace(
     : undefined;
 
   const summaries = await Promise.all(dirs.map(async (directory) => {
-    const entries = await options.fs.readDirEntries(directory);
+    const workspacePath = options.allowedDirectory === undefined
+      ? directory
+      : await resolveConfinedRealPath(
+        options.fs,
+        options.allowedDirectory,
+        directory,
+        'workspace',
+        'EVALS.INVALID_WORKSPACE'
+      );
+    const entries = await options.fs.readDirEntries(workspacePath);
     const discovered = entries
       .filter((entry) => entry.isDirectory)
       .map((entry) => /^iteration-(\d+)$/.exec(entry.name)?.[1])
@@ -98,22 +118,60 @@ export async function summarizeEvalWorkspace(
       : discovered.filter((iteration) => iteration <= (options.upToIteration ?? Number.POSITIVE_INFINITY));
     const iterations: SkillEvalIterationInput[] = [];
     for (const iteration of selected) {
-      const base = path.join(directory, `iteration-${iteration}`);
-      const benchmarkPath = path.join(base, 'benchmark.json');
-      if (!await options.fs.exists(benchmarkPath)) {
+      const base = path.join(workspacePath, `iteration-${iteration}`);
+      const safeBase = options.allowedDirectory === undefined
+        ? base
+        : await resolveConfinedRealPath(
+          options.fs,
+          options.allowedDirectory,
+          base,
+          `iteration-${iteration}`,
+          'EVALS.INVALID_WORKSPACE'
+        );
+      const benchmarkCandidate = path.join(safeBase, 'benchmark.json');
+      if (!await options.fs.exists(benchmarkCandidate)) {
         throw new RegistryError({
           code: 'EVALS.INVALID_WORKSPACE',
           message: `iteration-${iteration} has no benchmark.json in ${directory}`
         });
       }
+      const benchmarkPath = options.allowedDirectory === undefined
+        ? benchmarkCandidate
+        : await resolveConfinedRealPath(
+          options.fs,
+          options.allowedDirectory,
+          benchmarkCandidate,
+          `iteration-${iteration} benchmark`,
+          'EVALS.INVALID_WORKSPACE'
+        );
       const benchmark = await options.fs.readJson(benchmarkPath);
-      const configPath = path.join(base, 'iteration_config.json');
-      const usagePath = path.join(base, 'usage_summary.json');
+      const configCandidate = path.join(safeBase, 'iteration_config.json');
+      const usageCandidate = path.join(safeBase, 'usage_summary.json');
+      const hasConfig = await options.fs.exists(configCandidate);
+      const hasUsage = await options.fs.exists(usageCandidate);
+      const configPath = options.allowedDirectory === undefined || !hasConfig
+        ? configCandidate
+        : await resolveConfinedRealPath(
+          options.fs,
+          options.allowedDirectory,
+          configCandidate,
+          `iteration-${iteration} config`,
+          'EVALS.INVALID_WORKSPACE'
+        );
+      const usagePath = options.allowedDirectory === undefined || !hasUsage
+        ? usageCandidate
+        : await resolveConfinedRealPath(
+          options.fs,
+          options.allowedDirectory,
+          usageCandidate,
+          `iteration-${iteration} usage`,
+          'EVALS.INVALID_WORKSPACE'
+        );
       iterations.push({
         iteration,
         benchmark,
-        ...(await options.fs.exists(configPath) ? { config: await options.fs.readJson(configPath) } : {}),
-        ...(await options.fs.exists(usagePath) ? { usage: await options.fs.readJson(usagePath) } : {})
+        ...(hasConfig ? { config: await options.fs.readJson(configPath) } : {}),
+        ...(hasUsage ? { usage: await options.fs.readJson(usagePath) } : {})
       });
     }
     return summarizeSkillEval({

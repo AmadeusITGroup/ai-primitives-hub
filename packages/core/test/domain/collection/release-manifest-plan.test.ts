@@ -366,6 +366,11 @@ items:
     expect(plan.entries.find((entry) => entry.path === archivePath)).toMatchObject({
       role: 'metadata', bytes: encoder.encode(content)
     });
+    expect(plan.evalCaseFiles).toEqual([expect.objectContaining({
+      sourcePath,
+      framework,
+      bytes: encoder.encode(content)
+    })]);
     expect(manifest.files.find((file) => file.path === archivePath)).toEqual({
       path: archivePath,
       role: 'metadata',
@@ -392,6 +397,11 @@ items:
 
     const governed = await createReleaseManifestPlan(governedOptions, sources);
     const legacy = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    expect(legacy.evalCaseFiles).toEqual([expect.objectContaining({
+      sourcePath: 'skills/example/evals/evals.json',
+      framework: 'skill-eval',
+      bytes: encoder.encode('{"evals":[]}\n')
+    })]);
     for (const plan of [governed, legacy]) {
       expect(plan.entries.some((entry) => entry.path === 'skills/example/evals/evals.json')).toBe(false);
       expect(plan.entries.some((entry) => entry.path === 'skills/example/evals/files/input.txt')).toBe(false);

@@ -54,8 +54,8 @@ const summaryItem = (sha256 = 'a'.repeat(64), reportUrl: string | null = 'https:
 const createOptions = (fs: InMemoryFileSystem) => ({
   fs,
   inputsFile: INPUTS_FILE,
-  repoRoot: abs('/repo'),
   collectionId: 'example',
+  caseFiles: new Map([['skill-a', new TextEncoder().encode(CASES)]]),
   items: [{
     id: 'skill-a',
     kind: 'skill',
@@ -145,6 +145,78 @@ describe('prepareReleaseEvalInputs', () => {
     expect(result.summary?.items['skill-a']?.suite).not.toHaveProperty('path');
   });
 
+  it('removes a stale bundle path from legacy summary input', async () => {
+    const fs = new InMemoryFileSystem();
+    const item = summaryItem(CASES_HASH);
+    seedInput(fs, {
+      schemaVersion: 1,
+      collections: {
+        example: { 'skill-a': { summary: 'summaries/skill-a.json' } }
+      }
+    });
+    fs.seed(abs('/repo/ci/summaries/skill-a.json'), JSON.stringify({
+      ...item,
+      suite: { ...item.suite, path: 'old/metadata/evals/cases.json' }
+    }));
+
+    const result = await prepareReleaseEvalInputs({
+      ...createOptions(fs),
+      items: [{
+        id: 'skill-a',
+        kind: 'skill',
+        evals: { sourcePath: CASES_FILE, framework: 'promptfoo' }
+      }]
+    });
+
+    expect(result.summary?.items['skill-a']?.suite).not.toHaveProperty('path');
+  });
+
+  it('summarizes using the cases bytes pinned in the release plan', async () => {
+    const fs = new InMemoryFileSystem();
+    const workingCases = JSON.stringify({
+      evals: [
+        { id: 'working-1', expectations: ['answer'] },
+        { id: 'working-2', expectations: ['answer'] }
+      ]
+    });
+    seedInput(fs, {
+      schemaVersion: 1,
+      collections: {
+        example: {
+          'skill-a': {
+            format: 'skill-eval',
+            workspace: 'workspace',
+            harness: 'test-harness',
+            frameworkVersion: '1.4.0'
+          }
+        }
+      }
+    });
+    fs.seed(CASES_ABSOLUTE_FILE, workingCases);
+    fs.seed(abs('/repo/ci/workspace/iteration-1/benchmark.json'), JSON.stringify({
+      metadata: { timestamp: '2026-12-01T00:00:00Z', evals_run: ['case-1'] },
+      runs: [{ configuration: 'current_skill' }],
+      run_summary: { current_skill: { pass_rate: { mean: 1 } }, models: ['model-a'] },
+      comparisons: {}
+    }));
+
+    const result = await prepareReleaseEvalInputs({
+      ...createOptions(fs),
+      caseFiles: new Map([['skill-a', new TextEncoder().encode(CASES)]]),
+      items: [{
+        id: 'skill-a',
+        kind: 'skill',
+        evals: { sourcePath: CASES_FILE, framework: 'skill-eval' }
+      }]
+    });
+
+    expect(result.summary?.items['skill-a']?.suite).toMatchObject({
+      evalCount: 1,
+      sha256: CASES_HASH
+    });
+    expect(result.warnings).toEqual([]);
+  });
+
   it('clears a stale report URL and warns when the optional report is missing', async () => {
     const fs = new InMemoryFileSystem();
     seedInput(fs, {
@@ -163,6 +235,33 @@ describe('prepareReleaseEvalInputs', () => {
     expect(result.reportAssets).toEqual([]);
     expect(result.summary?.items['skill-a']?.latest.reportUrl).toBeNull();
     expect(result.warnings).toEqual([expect.stringContaining('report')]);
+  });
+
+  it('clears the report URL and warns when an optional report cannot be read', async () => {
+    const fs = new InMemoryFileSystem();
+    seedInput(fs, {
+      schemaVersion: 1,
+      collections: {
+        example: {
+          'skill-a': { summary: 'summaries/skill-a.json', report: 'reports/skill-a.html' }
+        }
+      }
+    });
+    fs.seed(abs('/repo/ci/summaries/skill-a.json'), JSON.stringify(summaryItem(CASES_HASH)));
+    fs.seed(abs('/repo/ci/reports/skill-a.html'), REPORT);
+    const readFileBytes = fs.readFileBytes.bind(fs);
+    fs.readFileBytes = async (file) => {
+      if (path.resolve(file) === abs('/repo/ci/reports/skill-a.html')) {
+        throw new Error('EACCES: permission denied');
+      }
+      return readFileBytes(file);
+    };
+
+    const result = await prepareReleaseEvalInputs(createOptions(fs));
+
+    expect(result.reportAssets).toEqual([]);
+    expect(result.summary?.items['skill-a']?.latest.reportUrl).toBeNull();
+    expect(result.warnings).toEqual([expect.stringContaining('EACCES')]);
   });
 
   it('uses the size threshold until the pipeline stub marker is specified', async () => {
@@ -216,6 +315,66 @@ describe('prepareReleaseEvalInputs', () => {
     fs.seed(CASES_ABSOLUTE_FILE, CASES);
 
     await expect(prepareReleaseEvalInputs(createOptions(fs))).rejects.toThrow(/outside|escape/i);
+  });
+
+  it('rejects a report symlink that resolves outside the inputs directory', async () => {
+    const fs = new InMemoryFileSystem();
+    seedInput(fs, {
+      schemaVersion: 1,
+      collections: {
+        example: {
+          'skill-a': { summary: 'summaries/skill-a.json', report: 'reports/skill-a.html' }
+        }
+      }
+    });
+    fs.seed(abs('/repo/ci/summaries/skill-a.json'), JSON.stringify(summaryItem(CASES_HASH)));
+    fs.seed(abs('/repo/ci/reports/skill-a.html'), REPORT);
+    fs.seed(abs('/outside/skill-a.html'), REPORT);
+    fs.seed(CASES_ABSOLUTE_FILE, CASES);
+    const realpath = fs.realpath.bind(fs);
+    fs.realpath = async (file) => path.resolve(file) === abs('/repo/ci/reports/skill-a.html')
+      ? abs('/outside/skill-a.html')
+      : realpath(file);
+
+    await expect(prepareReleaseEvalInputs(createOptions(fs))).rejects.toThrow(/outside|escape/i);
+  });
+
+  it('rejects a workspace benchmark symlink that resolves outside the inputs directory', async () => {
+    const fs = new InMemoryFileSystem();
+    seedInput(fs, {
+      schemaVersion: 1,
+      collections: {
+        example: {
+          'skill-a': {
+            format: 'skill-eval',
+            workspace: 'workspace',
+            harness: 'test-harness',
+            frameworkVersion: '1.4.0'
+          }
+        }
+      }
+    });
+    const benchmarkPath = abs('/repo/ci/workspace/iteration-1/benchmark.json');
+    fs.seed(CASES_ABSOLUTE_FILE, CASES);
+    fs.seed(benchmarkPath, JSON.stringify({
+      metadata: { timestamp: '2026-12-01T00:00:00Z', evals_run: ['case-1'] },
+      runs: [{ configuration: 'current_skill' }],
+      run_summary: { current_skill: { pass_rate: { mean: 1 } }, models: ['model-a'] },
+      comparisons: {}
+    }));
+    const realpath = fs.realpath.bind(fs);
+    fs.realpath = async (file) => path.resolve(file) === benchmarkPath
+      ? abs('/outside/benchmark.json')
+      : realpath(file);
+
+    await expect(prepareReleaseEvalInputs({
+      ...createOptions(fs),
+      items: [{
+        id: 'skill-a',
+        kind: 'skill',
+        evals: { sourcePath: CASES_FILE, framework: 'skill-eval' }
+      }]
+    })).rejects.toThrow(/outside|escape/i);
   });
 
   it('rejects malformed, ambiguous, unknown, and framework-mismatched inputs', async () => {

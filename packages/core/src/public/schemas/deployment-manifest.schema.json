@@ -146,6 +146,27 @@
           "items": {
             "type": "string"
           }
+        },
+        "evals": {
+          "type": "object",
+          "required": [
+            "sourcePath",
+            "framework"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/definitions/bundlePath"
+            },
+            "sourcePath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "framework": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

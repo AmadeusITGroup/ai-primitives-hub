@@ -288,6 +288,12 @@ items:
     const archivePath = 'metadata/evals/example/evals.json';
     assert.deepStrictEqual(manifest.items[0].evals, { path: archivePath, sourcePath, framework: 'skill-eval' });
     assert.strictEqual(plan.entries.find((entry) => entry.path === archivePath)?.bytes.toString(), content);
+    assert.deepStrictEqual(plan.evalCaseFiles, [{
+      itemId: 'example',
+      sourcePath,
+      framework: 'skill-eval',
+      bytes: Buffer.from(content)
+    }]);
     assert.deepStrictEqual(manifest.files.find((file) => file.path === archivePath), {
       path: archivePath, role: 'metadata', size: Buffer.byteLength(content),
       sha256: `sha256:${createHash('sha256').update(content).digest('hex')}`
@@ -302,6 +308,12 @@ items:
     const assets = (legacy as typeof legacy & { evalsAssets?: { path: string; bytes: Buffer }[] }).evalsAssets;
     assert.deepStrictEqual(legacyManifest.prompts[0].evals, { sourcePath, framework: 'skill-eval' });
     assert.deepStrictEqual(assets, [{ path: 'example.example.evals.json', bytes: Buffer.from('{"evals":[1]}\n') }]);
+    assert.deepStrictEqual(legacy.evalCaseFiles, [{
+      itemId: 'example',
+      sourcePath,
+      framework: 'skill-eval',
+      bytes: Buffer.from('{"evals":[1]}\n')
+    }]);
     assert.ok(!legacy.entries.some((entry) => entry.path.includes('evals.json')));
   });
 
