@@ -555,6 +555,8 @@ export class BundleInstaller {
     const warnings: string[] = [];
     try {
       const mcpServers = await this.recordedMcpServersOf(root, input.content?.mcp);
+      const writtenPaths = new Set(input.written.map((written) => path.resolve(written)));
+      const wasWritten = (file: string): boolean => writtenPaths.has(file);
       const change = await this.records.service.recordInstall({
         location: input.location,
         bundleId: bundle.id,
@@ -569,7 +571,8 @@ export class BundleInstaller {
         ...(input.content === undefined ? {} : { name: input.content.name, bundleFiles: input.content.files }),
         ...(mcpServers === undefined ? {} : { mcpServers }),
         ...(input.declined === undefined ? {} : { declined: input.declined }),
-        ...(input.takeOverPaths === undefined ? {} : { takeOverPaths: input.takeOverPaths })
+        // A file the sync could not write stays its owner's.
+        ...(input.takeOverPaths === undefined ? {} : { takeOverPaths: input.takeOverPaths.filter((taken) => wasWritten(path.resolve(taken))) })
       });
       changes.push(change);
       warnings.push(...change.warnings);

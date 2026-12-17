@@ -418,6 +418,41 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.ok(entry.files.some((file: { path: string }) => file.path === '.copilot/prompts/hello.prompt.md'));
   });
 
+  /** The CLI installs `other-bundle`, which ships the same prompt file, at user scope. */
+  const installOtherBundleWithCli = async (): Promise<void> => {
+    const otherDir = path.join(tempRoot, 'other-bundle');
+    fs.mkdirSync(path.join(otherDir, 'prompts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(otherDir, 'deployment-manifest.yml'),
+      'id: other-bundle\nversion: 1.0.0\nname: Other\nprompts:\n  - id: hello\n    file: prompts/hello.prompt.md\n    type: prompt\n'
+    );
+    fs.writeFileSync(path.join(otherDir, 'prompts', 'hello.prompt.md'), '# Other hello\n');
+    await runCli(['target', 'add', 'user-vscode', '--type', 'vscode', '-o', 'json']);
+    const installed = await runCli(['install', 'other-bundle', '--from', otherDir, '--target', 'user-vscode', '-o', 'json']);
+    assert.strictEqual(installed.exitCode, 0, installed.stdout);
+  };
+  const otherBundleFiles = (): string[] => (readRecordView(manager.getStorage().getPaths().userRecord).bundles['other-bundle']?.tools.vscode.files ?? [])
+    .map((file: { path: string }) => file.path);
+
+  test('a file another bundle records stays that bundle\'s when replacing it fails', async function () {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      this.skip();
+    }
+    await installOtherBundleWithCli();
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Replace All' as any);
+    const prompts = path.dirname(userFile('.copilot/prompts/hello.prompt.md'));
+    // The file cannot be removed or written: the replacement fails.
+    fs.chmodSync(prompts, 0o555);
+    try {
+      await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+    } finally {
+      fs.chmodSync(prompts, 0o755);
+    }
+
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Other hello\n');
+    assert.deepStrictEqual(otherBundleFiles(), ['.copilot/prompts/hello.prompt.md']);
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */

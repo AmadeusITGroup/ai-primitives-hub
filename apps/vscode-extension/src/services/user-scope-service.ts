@@ -473,6 +473,7 @@ export class UserScopeService implements IScopeService {
    * @returns Whether the target was written (symlink or copy).
    */
   private async createCopilotFile(file: CopilotFile, owned?: ReadonlySet<string>, destinations?: DestinationChoices): Promise<boolean> {
+    let replaced: Buffer | undefined;
     try {
       const target = path.resolve(file.targetPath);
       if (destinations?.declinedPaths.some((declined) => path.resolve(declined) === target) === true) {
@@ -486,6 +487,8 @@ export class UserScopeService implements IScopeService {
 
       if (existingEntry.exists) {
         if (forced) {
+          // Kept until the replacement is written, so a failed write puts the user's file back.
+          replaced = existingEntry.isSymbolicLink ? undefined : await readFile(file.targetPath);
           await unlink(file.targetPath);
           this.logger.debug(`Replaced ${file.targetPath}, as the user chose`);
         } else if (existingEntry.isSymbolicLink) {
@@ -541,6 +544,11 @@ export class UserScopeService implements IScopeService {
         bundleId: file.bundleId,
         fileType: file.type
       } as any);
+      if (replaced !== undefined && !(await checkPathExists(file.targetPath)).exists) {
+        await writeFile(file.targetPath, replaced).catch((restoreError: unknown) => {
+          this.logger.error(`Failed to restore ${file.targetPath} after the failed replacement`, restoreError as Error);
+        });
+      }
       return false;
     }
   }
