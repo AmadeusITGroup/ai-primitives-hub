@@ -198,6 +198,8 @@ export interface ReleasedRecordFile {
   tool: string;
   /** The file as that entry recorded it. */
   file: RecordedFile;
+  /** Other entries' declines of the file whose holder the take changed, with the holder they had. */
+  declines?: { location: RecordLocation; bundleId: string; tool: string; heldBy?: string }[];
 }
 
 /** Outcome of {@link InstallRecordService.recordInstall}. */
@@ -848,13 +850,19 @@ export class InstallRecordService {
    * @param bundleId - Key of the bundle being installed.
    * @param identity - Its identity; entries of the same identity are its own.
    * @param paths - Record-relative paths to release.
-   * @returns The files removed, and whether any entry's declined files changed.
+   * @returns The files removed, the declines whose holder changed, with the
+   *   holder they had, and whether any entry's declined files changed.
    */
-  private releasePaths(file: LoadedRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): { released: ReleasedRecordFile[]; changed: boolean } {
+  private releasePaths(file: LoadedRecord, bundleId: string, identity: string, paths: ReadonlySet<string>): {
+    released: ReleasedRecordFile[];
+    declines: (NonNullable<ReleasedRecordFile['declines']>[number] & { path: string })[];
+    changed: boolean;
+  } {
     const released: ReleasedRecordFile[] = [];
+    const declines: (NonNullable<ReleasedRecordFile['declines']>[number] & { path: string })[] = [];
     let changed = false;
     if (paths.size === 0) {
-      return { released, changed };
+      return { released, declines, changed };
     }
     for (const [key, bundle] of Object.entries(file.record.bundles)) {
       for (const [tool, entry] of Object.entries(bundle.tools)) {
@@ -864,7 +872,11 @@ export class InstallRecordService {
         const taken = entry.files.filter((recorded) => paths.has(recorded.path));
         released.push(...taken.map((recorded) => ({ location: file.location, bundleId: key, tool, file: recorded })));
         entry.files = entry.files.filter((recorded) => !paths.has(recorded.path));
-        changed ||= taken.length > 0 || (entry.declined ?? []).some((declined) => paths.has(declined.path) && declined.heldBy !== bundleId);
+        const reheld = (entry.declined ?? []).filter((declined) => paths.has(declined.path) && declined.heldBy !== bundleId);
+        declines.push(...reheld.map((declined) => ({
+          location: file.location, bundleId: key, tool, path: declined.path, ...(declined.heldBy === undefined ? {} : { heldBy: declined.heldBy })
+        })));
+        changed ||= taken.length > 0 || reheld.length > 0;
         setDeclined(entry, [
           // A file this entry gave up earlier stays declined, now held by the bundle that takes it.
           ...(entry.declined ?? []).map((declined) => paths.has(declined.path) ? { path: declined.path, heldBy: bundleId } : declined),
@@ -872,7 +884,7 @@ export class InstallRecordService {
         ]);
       }
     }
-    return { released, changed };
+    return { released, declines, changed };
   }
 
   // Also removes the bundle when no tool is left.
@@ -1130,10 +1142,17 @@ export class InstallRecordService {
 
     const identity = recordIdentityOf(bundleId, input.version);
     const takenOver = new Set(await Promise.all((input.takeOverPaths ?? []).map((taken) => this.toRelative(location.root, taken))));
-    const { released } = this.releasePaths(target, bundleId, identity, takenOver);
-    const { released: releasedOther, changed: releaseChangedOther } = other === undefined
-      ? { released: [], changed: false }
+    const { released: releasedHere, declines } = this.releasePaths(target, bundleId, identity, takenOver);
+    const { released: releasedThere, declines: declinesOther, changed: releaseChangedOther } = other === undefined
+      ? { released: [], declines: [], changed: false }
       : this.releasePaths(other, bundleId, identity, takenOver);
+    // Each taken file carries the declines of it that the take moved to this bundle, for a rollback to give back too.
+    const withDeclines = (item: ReleasedRecordFile): ReleasedRecordFile => {
+      const of = [...declines, ...declinesOther].filter((change) => change.path === item.file.path).map(({ path: _path, ...change }) => change);
+      return of.length === 0 ? item : { ...item, declines: of };
+    };
+    const released = releasedHere.map((item) => withDeclines(item));
+    const releasedOther = releasedThere.map((item) => withDeclines(item));
     // Keys of this bundle's earlier entries for the tool, such as a versioned id before an update.
     const replacedKeys = new Set([target, ...(other === undefined ? [] : [other])].flatMap((file) => Object.entries(file.record.bundles)
       .filter(([key, bundle]) => key !== bundleId && Object.hasOwn(bundle.tools, tool) && recordIdentityOf(key, bundle.tools[tool].version) === identity)
@@ -1294,6 +1313,44 @@ export class InstallRecordService {
         }
         if (changed) {
           await this.save(location, record);
+        }
+      });
+    }
+    await this.restoreDeclineHolders(released);
+  }
+
+  /**
+   * Hold the declines a take moved to another bundle by their earlier holder again.
+   * A decline that is gone is left gone.
+   * @param released - The files given back, with the declines their take moved.
+   */
+  // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to restoreReleased, its only caller
+  private async restoreDeclineHolders(released: readonly ReleasedRecordFile[]): Promise<void> {
+    const byFile = new Map<string, { location: RecordLocation; path: string; bundleId: string; tool: string; heldBy?: string }[]>();
+    for (const item of released) {
+      for (const declined of item.declines ?? []) {
+        byFile.set(declined.location.path, [...(byFile.get(declined.location.path) ?? []), { ...declined, path: item.file.path }]);
+      }
+    }
+    for (const items of byFile.values()) {
+      const { location } = items[0];
+      await serializeByRoot(location.root, async () => {
+        const loaded = await this.store.load(location);
+        let changed = false;
+        for (const item of items) {
+          const bundle = Object.hasOwn(loaded.record.bundles, item.bundleId) ? loaded.record.bundles[item.bundleId] : undefined;
+          const entry = bundle !== undefined && Object.hasOwn(bundle.tools, item.tool) ? bundle.tools[item.tool] : undefined;
+          const current = entry?.declined?.find((declined) => declined.path === item.path);
+          if (entry === undefined || current === undefined || current.heldBy === item.heldBy) {
+            continue;
+          }
+          setDeclined(entry, (entry.declined ?? []).map((declined) => declined.path === item.path
+            ? { path: declined.path, ...(item.heldBy === undefined ? {} : { heldBy: item.heldBy }) }
+            : declined));
+          changed = true;
+        }
+        if (changed && loaded.exists) {
+          await this.save(location, loaded.record);
         }
       });
     }

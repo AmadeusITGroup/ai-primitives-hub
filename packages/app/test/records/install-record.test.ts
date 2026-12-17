@@ -451,6 +451,20 @@ describe('repository install record', () => {
       expect(declinedOf(committed, 'team-b')).toEqual([{ path: shared, heldBy: 'team-c' }]);
     });
 
+    it('restoreReleased gives an earlier owner\'s decline back to the holder a third bundle took the file from', async () => {
+      const shared = '.github/agents/shared.agent.md';
+      await install('vscode', [shared], { bundleId: 'team-a' });
+      await install('vscode', [shared], { bundleId: 'team-b', takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')] });
+      const change = await install('vscode', [shared], { bundleId: 'team-c', takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')] });
+
+      await service.uninstallEntry({ location: committed, bundleId: 'team-c', tool: 'vscode', keep: new Set([shared]) });
+      await service.restoreReleased(change.released ?? []);
+
+      expect(declinedOf(committed, 'team-a')).toEqual([{ path: shared, heldBy: 'team-b' }]);
+      expect(declinedOf(committed, 'team-b')).toBeUndefined();
+      expect(filesIn(committed, 'team-b', 'vscode')).toEqual([shared]);
+    });
+
     it('moves a decline held by a versioned bundle key to the key of its next version', async () => {
       const shared = '.github/agents/shared.agent.md';
       await install('vscode', [shared], { bundleId: 'team-a' });
