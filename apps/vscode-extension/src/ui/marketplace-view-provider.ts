@@ -157,6 +157,8 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
   private loadBundlesPending = false;
   private primitiveSearchGeneration = 0;
   private disposables: vscode.Disposable[] = [];
+  /** The free-text query the webview last searched, run again when the index finishes building. */
+  private lastPrimitiveSearchQuery = '';
   private markDownIt: InstanceType<typeof MarkdownIt> | undefined;
   private readonly sanitizeOptions: sanitizeHtml.IOptions = {
     allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img']),
@@ -238,6 +240,14 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
     );
     if (this.hubManager) {
       this.disposables.push(this.hubManager.onActiveHubChanged(() => void this.loadBundles()));
+    }
+    if (this.primitiveIndexService) {
+      // When the index is ready, or its build failed, search again so the notice about it is current.
+      this.disposables.push(this.primitiveIndexService.onDidChangeIndexBuilding((building) => {
+        if (!building && this.lastPrimitiveSearchQuery.trim() !== '') {
+          void this.handlePrimitiveSearch(this.lastPrimitiveSearchQuery);
+        }
+      }));
     }
   }
 
@@ -805,6 +815,7 @@ export class MarketplaceViewProvider implements vscode.WebviewViewProvider {
    */
   private async handlePrimitiveSearch(query: string): Promise<void> {
     const searchGeneration = ++this.primitiveSearchGeneration;
+    this.lastPrimitiveSearchQuery = query;
     if (!this.primitiveIndexService || !this._view) {
       this.logger.warn(
         `Marketplace semantic search skipped service=${String(this.primitiveIndexService !== undefined)} `

@@ -604,3 +604,62 @@ suite('MarketplaceViewProvider - Throttle on source sync burst', () => {
     );
   });
 });
+
+suite('MarketplaceViewProvider - search notice after the index is built', () => {
+  let sandbox: sinon.SinonSandbox;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+  });
+
+  teardown(() => {
+    sandbox.restore();
+  });
+
+  test('searches the current query again when the index finishes building, so the notice is current', async () => {
+    const postedMessages: any[] = [];
+    let buildingChanged: ((building: boolean) => void) | undefined;
+    let building = true;
+    const search = sandbox.stub().resolves({ hits: [], total: 0, indexSnapshot: 'current' });
+    const primitiveIndexService: any = {
+      onDidChangeIndexBuilding: (listener: (value: boolean) => void) => {
+        buildingChanged = listener;
+        return { dispose: () => {} };
+      },
+      isIndexBuilding: () => building,
+      getProfile: () => 'bm25-v1',
+      search
+    };
+    const mockRegistryManager: any = {
+      searchBundles: sandbox.stub().resolves([]),
+      listInstalledBundles: sandbox.stub().resolves([]),
+      listSources: sandbox.stub().resolves([]),
+      autoUpdateService: null
+    };
+    setupRegistryManagerEventMocks(mockRegistryManager, sandbox);
+    const mockContext: any = { subscriptions: [], extensionUri: vscode.Uri.file(PROJECT_ROOT), extensionPath: PROJECT_ROOT };
+    const provider = new MarketplaceViewProvider(mockContext, mockRegistryManager, {} as any, primitiveIndexService);
+    (provider as any)._view = {
+      webview: {
+        postMessage: (message: any) => {
+          postedMessages.push(message);
+          return Promise.resolve(true);
+        }
+      }
+    };
+    search.onFirstCall().rejects(new Error('no index yet'));
+    await (provider as any).handleMessage({ type: 'search', query: 'review' });
+    assert.match(postedMessages.at(-1).notice, /^The search index is being built\./);
+
+    building = false;
+    buildingChanged?.(false);
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+
+    const last = postedMessages.at(-1);
+    assert.strictEqual(last.type, 'primitiveSearchResults');
+    assert.strictEqual(last.query, 'review');
+    assert.strictEqual(last.notice, undefined);
+  });
+});

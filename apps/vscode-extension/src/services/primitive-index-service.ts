@@ -111,6 +111,10 @@ export class PrimitiveIndexService {
   private lastBuiltIndexPath?: string;
   /** Calls to rebuild() not finished yet, queued or running. */
   private activeBuilds = 0;
+  private readonly indexBuildingChanged = new vscode.EventEmitter<boolean>();
+  /** Fires with {@link isIndexBuilding} when preparing the index starts or ends, failure included. */
+  public readonly onDidChangeIndexBuilding = this.indexBuildingChanged.event;
+  private lastIndexBuilding = false;
   /** True until the initial source sync settles, when there is one to wait for. */
   private initializing = false;
 
@@ -127,8 +131,10 @@ export class PrimitiveIndexService {
     this.initializationReady = options.initializationReady;
     if (this.initializationReady) {
       this.initializing = true;
+      this.lastIndexBuilding = true;
       const settle = (): void => {
         this.initializing = false;
+        this.notifyIndexBuilding();
       };
       this.initializationReady.then(settle, settle);
     }
@@ -185,6 +191,15 @@ export class PrimitiveIndexService {
       return persistedProfile === this.profile;
     } catch {
       return false;
+    }
+  }
+
+  /** Fire {@link onDidChangeIndexBuilding} when {@link isIndexBuilding} changed since the last time. */
+  private notifyIndexBuilding(): void {
+    const building = this.isIndexBuilding();
+    if (building !== this.lastIndexBuilding) {
+      this.lastIndexBuilding = building;
+      this.indexBuildingChanged.fire(building);
     }
   }
 
@@ -325,6 +340,7 @@ export class PrimitiveIndexService {
     }
 
     this.rebuildRunning = true;
+    this.notifyIndexBuilding();
     this.rebuildQueue = this.rebuildQueue.then(async () => {
       let currentReason: string | undefined = reason;
       try {
@@ -343,6 +359,7 @@ export class PrimitiveIndexService {
         }
       } finally {
         this.rebuildRunning = false;
+        this.notifyIndexBuilding();
       }
     });
   }
@@ -374,6 +391,7 @@ export class PrimitiveIndexService {
   public async rebuild(options?: { force?: boolean }): Promise<BuildIndexResult> {
     this.logger.info(`Primitive index rebuild started (profile=${this.profile})`);
     this.activeBuilds += 1;
+    this.notifyIndexBuilding();
     let result!: BuildIndexResult;
     const operation = this.rebuildQueue.then(async () => {
       result = await this.performRebuild({ force: options?.force ?? true });
@@ -391,6 +409,7 @@ export class PrimitiveIndexService {
       throw error;
     } finally {
       this.activeBuilds -= 1;
+      this.notifyIndexBuilding();
     }
   }
 
@@ -532,6 +551,7 @@ export class PrimitiveIndexService {
   /** Cancel pending rebuild work when the extension is deactivated. */
   public dispose(): void {
     this.disposed = true;
+    this.indexBuildingChanged.dispose();
     if (this.rebuildTimer) {
       clearTimeout(this.rebuildTimer);
       this.rebuildTimer = undefined;
