@@ -231,6 +231,36 @@ describe('hub-harvester', () => {
     ]);
   });
 
+  it('harvests an unchanged source again when its snapshot comes from an older extraction', async () => {
+    const promptBytes = Buffer.from('---\ntitle: Hello\n---\n# Hello\n\nBody text.\n', 'utf8');
+    const promptSha = computeGitBlobSha(promptBytes);
+    const fake = new FakeGitHubApi();
+    seedRepo(fake, 'o', 'r', 'fixed-sha', [{ path: 'prompts/a.prompt.md', sha: promptSha, size: promptBytes.length }], new Map([[promptSha, promptBytes]]));
+    const mkHarv = (): HubHarvester => new HubHarvester({
+      sources: [spec('src-1', 'o', 'r')],
+      client: fake,
+      cache: new BlobCache(path.join(tmp, 'blobs')),
+      progressFile: path.join(tmp, 'progress.jsonl'),
+      concurrency: 1
+    });
+    expect((await mkHarv().run()).done).toBe(1);
+    // A snapshot written before primitives kept their body text.
+    const snapshotFile = path.join(tmp, 'primitives-snapshot.json');
+    const old = JSON.parse(fs.readFileSync(snapshotFile, 'utf8')) as { primitivesBySource: Record<string, Record<string, unknown>[]> };
+    for (const primitives of Object.values(old.primitivesBySource)) {
+      for (const primitive of primitives) {
+        delete primitive.bodyText;
+      }
+    }
+    fs.writeFileSync(snapshotFile, JSON.stringify({ primitivesBySource: old.primitivesBySource }));
+
+    const second = await mkHarv().run();
+
+    expect(second.done).toBe(1);
+    expect(second.skip).toBe(0);
+    expect(second.index.stats().primitives).toBe(1);
+  });
+
   it('retains the last successful source snapshot when a warm run fails', async () => {
     const promptBytes = Buffer.from('---\ntitle: Hello\n---\n# Hello\n', 'utf8');
     const promptSha = computeGitBlobSha(promptBytes);

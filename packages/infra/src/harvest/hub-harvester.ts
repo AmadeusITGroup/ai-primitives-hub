@@ -1017,7 +1017,8 @@ export class HubHarvester {
     snapshot: Map<string, Primitive[]>,
     out: Primitive[]
   ): Promise<string | undefined> {
-    if (!this.opts.force && !log.shouldResume(spec.id, bundleId, commitSha)) {
+    // A source the snapshot does not hold, as after an older extraction, is harvested again.
+    if (!this.opts.force && !log.shouldResume(spec.id, bundleId, commitSha) && snapshot.has(spec.id)) {
       await log.recordSkip({
         sourceId: spec.id, bundleId, commitSha,
         reason: 'already-harvested'
@@ -1188,6 +1189,13 @@ export class HubHarvester {
 }
 
 /**
+ * Version of what extraction stores in a primitive; a snapshot of another
+ * version is not reused. Version 2 keeps the body text and bundle tags
+ * that keyword ranking version 2 indexes.
+ */
+const SNAPSHOT_EXTRACTION_VERSION = 2;
+
+/**
  * Snapshot of the latest Primitive[] per sourceId. Persisted next to the
  * progress log so warm runs can serve an up-to-date index even when every
  * source is skipped. Written atomically via tmp + rename.
@@ -1196,8 +1204,8 @@ export class HubHarvester {
 async function loadSnapshot(file: string): Promise<Map<string, Primitive[]>> {
   try {
     const raw = await (await import('node:fs/promises')).readFile(file, 'utf8');
-    const obj = JSON.parse(raw) as { primitivesBySource: Record<string, Primitive[]> };
-    return new Map(Object.entries(obj.primitivesBySource ?? {}));
+    const obj = JSON.parse(raw) as { extractionVersion?: number; primitivesBySource: Record<string, Primitive[]> };
+    return obj.extractionVersion === SNAPSHOT_EXTRACTION_VERSION ? new Map(Object.entries(obj.primitivesBySource ?? {})) : new Map();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return new Map();
@@ -1211,7 +1219,7 @@ async function loadSnapshot(file: string): Promise<Map<string, Primitive[]>> {
 async function saveSnapshot(file: string, snapshot: Map<string, Primitive[]>): Promise<void> {
   const fsPromises = await import('node:fs/promises');
   await fsPromises.mkdir(path.dirname(file), { recursive: true });
-  const obj = { primitivesBySource: Object.fromEntries(snapshot) };
+  const obj = { extractionVersion: SNAPSHOT_EXTRACTION_VERSION, primitivesBySource: Object.fromEntries(snapshot) };
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fsPromises.writeFile(tmp, JSON.stringify(obj), 'utf8');
   await fsPromises.rename(tmp, file);
