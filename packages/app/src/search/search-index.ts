@@ -117,8 +117,10 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     ? getSearchProfile(options.profile)
     : (persistedProfile && (!requestedRanking || persistedProfile.ranking === requestedRanking) ? persistedProfile : undefined);
   const ranking = profile?.ranking ?? options.ranking ?? query.ranking ?? 'bm25';
+  // Without a profile the search uses the index's keyword terms, so it reports the profile at the index's version.
+  const fallbackVersion = `v${indexMetadata.rankingVersion ?? 1}`;
   const searchProfileId = profile?.id
-    ?? (ranking === 'multi' ? 'ternlight-dual-v1' : (ranking === 'hybrid' ? 'ternlight-single-v1' : 'bm25-v1'));
+    ?? `${ranking === 'multi' ? 'ternlight-dual' : (ranking === 'hybrid' ? 'ternlight-single' : 'bm25')}-${fallbackVersion}`;
 
   // Keyword terms depend on the ranking version the index was built with.
   const requestedRankingVersion = profile?.rankingVersion ?? 1;
@@ -144,7 +146,7 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
       );
     }
     const expectedProfileId = profile?.id
-      ?? (ranking === 'multi' ? 'ternlight-dual-v1' : 'ternlight-single-v1');
+      ?? `${ranking === 'multi' ? 'ternlight-dual' : 'ternlight-single'}-${fallbackVersion}`;
     if (persistedProfileId !== expectedProfileId) {
       throw new SearchIndexError(
         'PROFILE_MISMATCH',

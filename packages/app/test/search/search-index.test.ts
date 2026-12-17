@@ -243,6 +243,20 @@ describe('searchIndex', () => {
     expect(result.embeddingUsed).toBe(true);
   });
 
+  it('reports the version 2 keyword profile for a keyword search of a version 2 index', async () => {
+    const v2Index = path.join(tempDir, 'single-v2-keyword.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'ternlight-single-v2'
+    });
+
+    const result = await searchIndex({ indexPath: v2Index, ranking: 'bm25', query: { q: 'diagnostic prompt' } });
+
+    expect(result.searchProfileId).toBe('bm25-v2');
+    expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
+  });
+
   it('rejects a profile whose keyword ranking version differs from the index', async () => {
     await expect(searchIndex({
       indexPath: plainIndex,
