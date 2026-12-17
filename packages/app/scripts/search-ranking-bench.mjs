@@ -54,15 +54,19 @@ const log = (message) => {
  */
 function fetchCorpus() {
   const dir = path.join(args.cache, `corpus-${gold.corpus.commit}`);
-  if (fs.existsSync(path.join(dir, '.git'))) {
+  // Written only after the checkout, so a fetch that failed is not taken for a corpus.
+  const ready = path.join(dir, '.corpus-ready');
+  if (fs.existsSync(ready)) {
     return dir;
   }
   log(`fetching ${gold.corpus.repository} at ${gold.corpus.commit}`);
+  fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const git = (...gitArgs) => execFileSync('git', gitArgs, { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
   git('init', '--quiet');
   git('fetch', '--quiet', '--depth', '1', gold.corpus.repository, gold.corpus.commit);
   git('checkout', '--quiet', 'FETCH_HEAD');
+  fs.writeFileSync(ready, '');
   return dir;
 }
 
