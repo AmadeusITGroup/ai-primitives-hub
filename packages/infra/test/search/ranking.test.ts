@@ -44,6 +44,11 @@ describe('keyword ranking versions', () => {
     expect(loaded.search({ q: 'code review' }).hits.map((h) => h.primitive.id)).toEqual(['a']);
   });
 
+  it('names the version 2 keyword profile when a version 2 build gives no profile', () => {
+    expect(PrimitiveIndex.fromPrimitives([mkP('a', 'x')], { rankingVersion: 2 }).getMetadata().searchProfileId).toBe('bm25-v2');
+    expect(PrimitiveIndex.fromPrimitives([mkP('a', 'x')]).getMetadata().searchProfileId).toBe('bm25-v1');
+  });
+
   it('refuses to load an index built with an unknown ranking version', () => {
     const raw = { ...(PrimitiveIndex.fromPrimitives([mkP('a', 'x')]).toJSON() as object), rankingVersion: 9 };
     expect(() => PrimitiveIndex.fromJSON(raw)).toThrow(/Unsupported keyword ranking version: 9/);

@@ -215,6 +215,22 @@ describe('searchIndex', () => {
     expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Hello Prompt']);
   });
 
+  it('searches a version 2 index that names no profile with the version 2 profile', async () => {
+    const v2Index = path.join(tempDir, 'unnamed-v2.json');
+    await buildIndex({
+      provider: new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' }),
+      outFile: v2Index,
+      profile: 'bm25-v2'
+    });
+    const raw = JSON.parse(fs.readFileSync(v2Index, 'utf8')) as Record<string, unknown>;
+    delete raw.searchProfileId;
+    fs.writeFileSync(v2Index, JSON.stringify(raw));
+
+    const result = await searchIndex({ indexPath: v2Index, query: { q: 'diagnostic prompt' } });
+
+    expect(result.searchProfileId).toBe('bm25-v2');
+  });
+
   it('searches a version 2 index with its own profile when only the ranking is given', async () => {
     const v2Index = path.join(tempDir, 'single-v2.json');
     await buildIndex({

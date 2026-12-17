@@ -282,7 +282,8 @@ export class PrimitiveIndex {
     }
     const requestedProvider = opts.embeddings.name ?? 'custom';
     const requestedStrategy = opts.embeddingStrategy ?? 'single';
-    const requestedProfile = opts.searchProfileId ?? inferSearchProfileId(opts);
+    // Embeddings do not depend on the keyword ranking version: compare at the previous index's version.
+    const requestedProfile = opts.searchProfileId ?? inferSearchProfileId(opts, prev.meta.rankingVersion ?? 1);
     if (
       requestedProfile !== undefined
       && prev.meta.searchProfileId !== undefined
@@ -594,7 +595,7 @@ export class PrimitiveIndex {
       hubId: opts.hubId ?? this.meta.hubId,
       sourceRevision: opts.sourceRevision ?? this.meta.sourceRevision,
       sourceRevisions: opts.sourceRevisions ? { ...opts.sourceRevisions } : this.meta.sourceRevisions,
-      searchProfileId: opts.searchProfileId ?? (opts.embeddings ? inferSearchProfileId(opts) : 'bm25-v1'),
+      searchProfileId: opts.searchProfileId ?? (opts.embeddings ? inferSearchProfileId(opts, ranking.version) : `bm25-v${ranking.version}`),
       rankingVersion: ranking.version === 1 ? undefined : ranking.version,
       embeddingsMeta: opts.embeddings ? this.meta.embeddingsMeta : undefined
     };
@@ -1297,13 +1298,12 @@ export class PrimitiveIndex {
   }
 }
 
-function inferSearchProfileId(opts: BuildOptions): string | undefined {
+function inferSearchProfileId(opts: BuildOptions, rankingVersion: number): string | undefined {
   if (opts.embeddings?.name !== 'ternlight-mini') {
     return undefined;
   }
-  return opts.embeddingStrategy === 'dual'
-    ? 'ternlight-dual-v1'
-    : 'ternlight-single-v1';
+  // Profile ids carry the keyword ranking version they search with.
+  return `${opts.embeddingStrategy === 'dual' ? 'ternlight-dual' : 'ternlight-single'}-v${rankingVersion}`;
 }
 
 function shouldReplacePrimitive(existing: Primitive, candidate: Primitive): boolean {

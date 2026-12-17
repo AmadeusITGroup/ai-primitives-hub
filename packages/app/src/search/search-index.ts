@@ -102,10 +102,11 @@ export async function searchIndex(options: SearchIndexOptions): Promise<SearchRe
     sourceRevision: indexMetadata.sourceRevision ?? undefined
   });
   const query: SearchQuery = { ...options.query };
+  // An index that names no profile was built for the profile of its strategy at its keyword ranking version.
   const persistedProfileId = indexMetadata.searchProfileId
-    ?? (indexMetadata.embeddingsMeta
-      ? (indexMetadata.embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
-      : 'bm25-v1');
+    ?? `${indexMetadata.embeddingsMeta
+      ? (indexMetadata.embeddingsMeta.embeddingStrategy === 'dual' ? 'ternlight-dual' : 'ternlight-single')
+      : 'bm25'}-v${indexMetadata.rankingVersion ?? 1}`;
   const persistedProfile = Object.prototype.hasOwnProperty.call(SEARCH_PROFILES, persistedProfileId)
     ? getSearchProfile(persistedProfileId)
     : undefined;
