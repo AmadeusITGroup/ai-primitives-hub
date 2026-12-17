@@ -335,8 +335,11 @@ export async function buildIndex(options: BuildIndexOptions): Promise<BuildIndex
     : options.sourceRevisions;
 
   const previousRevisions = previousIndex?.getSourceRevisions();
+  // Carried primitives keep the terms of the previous index: only reuse them at the same keyword ranking version.
+  const sameRankingVersion = (previousIndex?.getMetadata().rankingVersion ?? 1) === (profile?.rankingVersion ?? 1);
   if (
     previousIndex
+    && sameRankingVersion
     && effectiveSourceRevisions
     && previousRevisions
     && isSourceCoverageProvider(options.provider)
