@@ -224,6 +224,17 @@ profiles:
     expect(await kiroFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
   });
 
+  it('leaves the recorded items out again when run a second time without the flag, and keeps them recorded (#772)', async () => {
+    expect((await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '--skip-unsupported', '-o', 'json'])).exitCode).toBe(0);
+
+    const again = await run(['profile', command, 'mixed-profile', '--target', 'kiro-ws', '-o', 'json']);
+
+    expect(again.exitCode, again.stdout).toBe(0);
+    const record = await readRecord<{ bundles: Record<string, { tools: Record<string, { skipped?: unknown }> }> }>(repoRoot);
+    expect(record.bundles['sample-mixed'].tools.kiro.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }]);
+    expect(await kiroFiles()).toEqual(['.kiro/steering/hello.prompt.md']);
+  });
+
   it('saves a longer skip list from a same-version run, so a replay leaves those items out too (#772)', async () => {
     await rm(path.join(workspace, 'bundle'), { recursive: true });
     await useHub({

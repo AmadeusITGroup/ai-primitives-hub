@@ -116,8 +116,8 @@ import {
   recordRepositoryInstall,
   recordRepositoryUninstall,
   RegistryError,
-  rememberDeclines,
-  type RememberedDeclines,
+  rememberChoices,
+  type RememberedChoices,
   renderMigration,
   renderRecordLine,
   requireActiveHubOrFail,
@@ -529,7 +529,7 @@ interface ProfileBundleFailure {
  * @param sourceAwareDependencyCache
  * @param record - The target's prepared install record; its MCP servers are checked before any file is written.
  * @param options - How to write the bundle.
- * @param remembered - Files the target's entries declined before a profile's bundles were removed.
+ * @param remembered - Files the target's entries declined, and items they skipped, before a profile's bundles were removed.
  * @returns The written files and lockfile entries on success, or a failure reason.
  */
 async function activateBundleForTarget(
@@ -543,7 +543,7 @@ async function activateBundleForTarget(
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache,
   record?: PreparedRepositoryRecord,
   options: ProfileWriteOptions = {},
-  remembered?: RememberedDeclines
+  remembered?: RememberedChoices
 ): Promise<ActivateBundleOutcome> {
   const force = options.force === true;
   const src = sources[bundleRef.source];
@@ -599,10 +599,13 @@ async function activateBundleForTarget(
       ? []
       : [
         ...await declinedDestinations(record, bundleRef.id, manifest.version, target.type),
-        ...await stillDeclined(ctx, remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
+        ...await stillDeclined(ctx, remembered?.declined(bundleRef.id, manifest.version, target.type) ?? [])
       ].filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index);
     // Items the user skipped before are left out again, without the flag (#772).
-    const skippedBefore = await recordedSkips(record, bundleRef.id, manifest.version, target.type);
+    const skippedBefore = [...new Set([
+      ...await recordedSkips(record, bundleRef.id, manifest.version, target.type),
+      ...(remembered?.skipped(bundleRef.id, manifest.version, target.type) ?? [])
+    ])];
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
@@ -807,10 +810,10 @@ export async function runProfileActivation(
   // and drops that flag). Deactivate every tracked profile first, including
   // this one when it is re-activated (`apply`), so bundles it no longer
   // lists are removed. Their migration reports and warnings join this output.
-  // Read first: the deactivation removes the entries that keep the files the user declined.
-  const remembered = new Map<string, RememberedDeclines>();
+  // Read first: the deactivation removes the entries that keep the files the user declined and the items skipped.
+  const remembered = new Map<string, RememberedChoices>();
   for (const target of effectiveTargets) {
-    remembered.set(target.name, await rememberDeclines(ctx, target));
+    remembered.set(target.name, await rememberChoices(ctx, target));
   }
   const prior: ProfileDeactivationReport[] = [];
   for (const prev of await built.activations.listAll()) {
@@ -1102,8 +1105,8 @@ interface TargetProfileSyncOptions {
   targets: Target[];
   options: ProfileWriteOptions;
   sources: Record<string, RegistrySource>;
-  /** Per target name, the files its entries declined before the activation removed the prior profile's bundles. */
-  remembered?: ReadonlyMap<string, RememberedDeclines>;
+  /** Per target name, the files its entries declined and the items they skipped before the activation removed the prior profile's bundles. */
+  remembered?: ReadonlyMap<string, RememberedChoices>;
 }
 
 /**
