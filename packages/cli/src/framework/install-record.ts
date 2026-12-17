@@ -343,22 +343,28 @@ export const declinedDestinations = async (
   ? []
   : declinedDestinationsOf(await prepared.service.listToolEntries(prepared.locations), bundleId, version, tool));
 
-/** The files a level's entries declined when they were read, looked up as {@link declinedDestinations} does. */
-export type RememberedDeclines = (bundleId: string, version: string, tool: string) => DeclinedDestination[];
+/** The choices a level's entries recorded when they were read, looked up as {@link declinedDestinations} and {@link recordedSkips} do. */
+export interface RememberedChoices {
+  declined: (bundleId: string, version: string, tool: string) => DeclinedDestination[];
+  skipped: (bundleId: string, version: string, tool: string) => string[];
+}
 
 /**
- * Read the files a target's record entries declined now, for an install
- * after those entries are removed, as when a profile is activated again.
- * Reads without writing; a record that cannot be read remembers nothing,
- * and the uninstall that follows reports it.
+ * Read the files a target's record entries declined and the items they
+ * skipped now, for an install after those entries are removed, as when a
+ * profile is activated again. Reads without writing; a record that cannot
+ * be read remembers nothing, and the uninstall that follows reports it.
  * @param ctx - CLI context.
  * @param target - Effective target.
- * @returns The lookup.
+ * @returns The lookups.
  */
-export const rememberDeclines = async (ctx: Context, target: Target): Promise<RememberedDeclines> => {
+export const rememberChoices = async (ctx: Context, target: Target): Promise<RememberedChoices> => {
   const prepared = await prepareUninstallForTarget(ctx, target, { dryRun: true }).catch(() => undefined);
   const entries = prepared === undefined ? [] : await prepared.service.listToolEntries(prepared.locations).catch(() => []);
-  return (bundleId, version, tool) => declinedDestinationsOf(entries, bundleId, version, tool);
+  return {
+    declined: (bundleId, version, tool) => declinedDestinationsOf(entries, bundleId, version, tool),
+    skipped: (bundleId, version, tool) => skippedItemsOf(entries, bundleId, version, tool)
+  };
 };
 
 /**

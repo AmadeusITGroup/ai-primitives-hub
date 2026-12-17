@@ -110,7 +110,7 @@ export type {
   BundleMcpServers,
   InstalledBundleContent,
   RepositoryInstallToRecord,
-  RememberedDeclines,
+  RememberedChoices,
 } from './install-record';
 export {
   CLI_RECORD_GENERATED_BY,
@@ -158,7 +158,7 @@ export {
   recordRepositoryInstall,
   recordRepositoryUninstall,
   recordUnknownUninstall,
-  rememberDeclines,
+  rememberChoices,
   stillDeclined,
   renderMigration,
   renderRecordLine,
