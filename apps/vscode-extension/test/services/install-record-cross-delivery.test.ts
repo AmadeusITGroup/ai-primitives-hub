@@ -434,6 +434,19 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
   const otherBundleFiles = (): string[] => (readRecordView(manager.getStorage().getPaths().userRecord).bundles['other-bundle']?.tools.vscode.files ?? [])
     .map((file: { path: string }) => file.path);
 
+  test('a file another bundle records at user scope is asked about even when it is missing', async () => {
+    await installOtherBundleWithCli();
+    fs.rmSync(userFile('.copilot/prompts/hello.prompt.md'));
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    ask.resetHistory();
+    ask.resolves('Replace All' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.ok(ask.calledOnce, 'the user is asked about the file the other bundle records');
+    assert.deepStrictEqual(otherBundleFiles(), []);
+  });
+
   test('a file another bundle records stays that bundle\'s when replacing it fails', async function () {
     if (process.platform === 'win32' || process.getuid?.() === 0) {
       this.skip();

@@ -770,7 +770,8 @@ export class UserScopeService implements IScopeService {
       }
       const existing = await checkPathExists(target);
       const owner = owners.find((candidate) => path.resolve(candidate.path) === target);
-      if (owner !== undefined && existing.exists) {
+      // As the shared write policy does: a file another bundle records is asked about, even when it is missing.
+      if (owner !== undefined) {
         conflicts.set(target, { path: target, reason: 'owned-by-another-bundle', ownerBundleId: owner.bundleId });
       } else if (existing.exists && !existing.isSymbolicLink) {
         conflicts.set(target, { path: target, reason: 'unrecorded-file' });
