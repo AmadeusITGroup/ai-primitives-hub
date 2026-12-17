@@ -612,6 +612,8 @@
     updateSearchClearButton();
     indexedBundleKeys = null;
     indexedSearchQuery = null;
+    // The notice described the results of the previous query; a response for this one sets it again.
+    searchNotice = '';
     clearTimeout(searchRequestTimer);
 
     // Entering a search (empty → typing) switches ordering to relevance so the

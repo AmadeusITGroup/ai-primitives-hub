@@ -314,6 +314,10 @@ suite('Marketplace webview behavior', () => {
       harness.dom.window.dispatchEvent(new harness.dom.window.MessageEvent('message', {
         data: { type: 'primitiveSearchResults', query: 'bundle', bundleKeys: null, notice: 'Results come from an earlier search index.' }
       }));
+      searchBox.value = 'name:bundle';
+      searchBox.dispatchEvent(new harness.dom.window.Event('input', { bubbles: true }));
+      assert.strictEqual(notice.hidden, true, 'the notice of an earlier query goes when the query changes');
+
       searchBox.value = '';
       searchBox.dispatchEvent(new harness.dom.window.Event('input', { bubbles: true }));
       assert.strictEqual(notice.hidden, true, 'no notice without a search');
