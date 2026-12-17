@@ -650,6 +650,18 @@ describe('two manifest items on one file (#779)', () => {
     expect(fs.list(kiroDir)).toEqual([]);
   });
 
+  it('still refuses a new collision as an invalid manifest when unrelated items were skipped earlier', async () => {
+    const fs = new ListingFileSystem();
+
+    const failure = writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files(), manifest(), {
+      recordedSkips: ['hooks/pre-commit.hook.json']
+    });
+
+    await expect(failure).rejects.toThrow(collision);
+    await expect(failure).rejects.toMatchObject({ code: 'BUNDLE.MANIFEST_INVALID' });
+    expect(fs.list(kiroDir)).toEqual([]);
+  });
+
   it('lists the collision in the write plan', async () => {
     const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files(), manifest());
 

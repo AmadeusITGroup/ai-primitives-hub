@@ -40,6 +40,7 @@ import {
   isInstallableItem,
   manifestPlacementItems,
   mergedOverwritten,
+  TargetWriteCollisionError,
   TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
@@ -160,6 +161,11 @@ export async function writeBundleForInstall(
   if (options.skipUnsupported !== true && (options.recordedSkips?.length ?? 0) > 0) {
     const recorded = new Set(options.recordedSkips);
     const skipPlan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
+    // Two items on one file are refused as the install without recorded skips refuses them, unless the record skipped the later one.
+    const newCollisions = skipPlan.collisions.filter((collision) => !recorded.has(collision.file));
+    if (newCollisions.length > 0) {
+      throw new TargetWriteCollisionError(newCollisions);
+    }
     const unexpected = skipPlan.skipped.filter((bundlePath) => !recorded.has(bundlePath));
     if (unexpected.length > 0) {
       throw new TargetWriteRejectedError(unexpected);
