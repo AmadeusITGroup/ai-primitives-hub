@@ -10,6 +10,9 @@ import * as path from 'node:path';
 import {
   assertUserFolderInsideHome,
   createInstallRecordServices,
+  type DeclinedDestination,
+  declinedDestinationsOf,
+  destinationOwnersOf,
   findLockfile,
   type InstallRecordService,
   type InstallRecordServices,
@@ -228,17 +231,7 @@ export const takingOverOwnedFiles = (policy: InstallDestinationWritePolicy): Ins
 export const installDestinationOwners = async (
   service: PreparedRepositoryRecord['service'],
   locations: readonly RecordLocation[]
-): Promise<InstallDestinationOwner[]> => {
-  const entries = await service.listToolEntries(locations);
-  return entries.flatMap(({ location, bundleId: ownerBundleId, entry }) =>
-    entry.files.map((file) => ({
-      path: path.resolve(location.root, ...file.path.split('/')),
-      bundleId: ownerBundleId,
-      identity: recordIdentityOf(ownerBundleId, entry.version),
-      checksum: file.checksum
-    }))
-  );
-};
+): Promise<InstallDestinationOwner[]> => destinationOwnersOf(await service.listToolEntries(locations));
 
 /**
  * Policy for a write with no prepared install record; existing paths are unrecorded.
@@ -296,9 +289,70 @@ export interface RepositoryInstallToRecord {
   mcp?: BundleMcpServers;
   /** Conflicting files the writer replaced (`--force`); paths another bundle recorded move to this bundle. */
   overwritten?: readonly InstallDestinationConflict[];
+  /** Files the bundle ships that it left in place by the user's choice, absolute; absent keeps the recorded ones it did not write. */
+  declined?: readonly DeclinedDestination[];
   /** Files the replaced entry lists that this install left in place unwritten; they stay recorded as they were. */
   keepFiles?: readonly string[];
 }
+
+/**
+ * The destinations the bundle's entries for the tool declined at this level,
+ * under its key or another key of the same identity, as absolute paths.
+ * @param prepared - The level's record files; none without a record.
+ * @param bundleId - Bundle being installed.
+ * @param version - Its version.
+ * @param tool - The target's type.
+ */
+export const declinedDestinations = async (
+  prepared: Pick<PreparedRepositoryRecord, 'service' | 'locations'> | undefined,
+  bundleId: string,
+  version: string,
+  tool: string
+): Promise<DeclinedDestination[]> => (prepared === undefined
+  ? []
+  : declinedDestinationsOf(await prepared.service.listToolEntries(prepared.locations), bundleId, version, tool));
+
+/** The files a level's entries declined when they were read, looked up as {@link declinedDestinations} does. */
+export type RememberedDeclines = (bundleId: string, version: string, tool: string) => DeclinedDestination[];
+
+/**
+ * Read the files a target's record entries declined now, for an install
+ * after those entries are removed, as when a profile is activated again.
+ * Reads without writing; a record that cannot be read remembers nothing,
+ * and the uninstall that follows reports it.
+ * @param ctx - CLI context.
+ * @param target - Effective target.
+ * @returns The lookup.
+ */
+export const rememberDeclines = async (ctx: Context, target: Target): Promise<RememberedDeclines> => {
+  const prepared = await prepareUninstallForTarget(ctx, target, { dryRun: true }).catch(() => undefined);
+  const entries = prepared === undefined ? [] : await prepared.service.listToolEntries(prepared.locations).catch(() => []);
+  return (bundleId, version, tool) => declinedDestinationsOf(entries, bundleId, version, tool);
+};
+
+/**
+ * The remembered declines that still hold after the removal: a file declined
+ * in favour of another bundle that is gone now was released by that bundle's uninstall.
+ * @param ctx - CLI context.
+ * @param declined - Declines read before the removal.
+ * @returns Those still to honour.
+ */
+export const stillDeclined = async (ctx: Context, declined: readonly DeclinedDestination[]): Promise<DeclinedDestination[]> => {
+  const kept: DeclinedDestination[] = [];
+  for (const item of declined) {
+    if (item.heldBy === undefined || await ctx.fs.exists(item.path)) {
+      kept.push(item);
+    }
+  }
+  return kept;
+};
+
+/**
+ * One warning per destination an install left in place because the user declined it.
+ * @param declined - Absolute destinations.
+ */
+export const declinedWarnings = (declined: readonly string[]): string[] =>
+  declined.map((destination) => `kept ${destination} in place, as chosen earlier; --force replaces it`);
 
 /**
  * Paths another bundle recorded that an install replaced, so the record moves them to the installed bundle.
@@ -755,6 +809,7 @@ export const recordRepositoryInstall = async (
       ...(install.bundle === undefined ? {} : { name: install.bundle.name, bundleFiles: install.bundle.files }),
       ...(mcp === undefined ? {} : { mcpServers: mcp.mcpServers }),
       takeOverPaths: takenOverPaths(install.overwritten),
+      ...(install.declined === undefined ? {} : { declined: install.declined }),
       ...(install.keepFiles === undefined ? {} : { keepFiles: install.keepFiles })
     });
   } catch (error) {
@@ -1068,7 +1123,13 @@ export const recordRepositoryUninstall = async (
     throw isRecordError(error) ? toCommandRecordError('uninstall', error) : error;
   }
   const { change, deleted } = result;
-  const warnings = [...result.warnings, ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`)];
+  const warnings = [
+    ...result.warnings,
+    ...result.modified.map((file) => `Did not remove ${file}: it was changed after install.`),
+    // A file this bundle took with --force from another installed bundle (#767).
+    ...result.alsoShippedBy.map((shipped) => `Removed ${shipped.path}, which ${shipped.bundleId} (${shipped.tool}) also ships: `
+      + `install ${shipped.bundleId} again to restore it.`)
+  ];
   if (change.location.commitMode === 'local-only' && deleted.length > 0 && prepared.exclusion !== undefined) {
     // Drop the removed files' `info/exclude` entries, as the old uninstall did.
     try {

@@ -567,6 +567,8 @@ suite('E2E: Lockfile as Single Source of Truth Tests', () => {
       const { sourceId: sourceId2, bundle: bundle2 } = await setupSourceWithCustomConfig(
         deps, testId, 'partial-source-2', config2, 'bundle2'
       );
+      // Both fixture bundles ship prompts/test.prompt.md: the second install asks, and replaces it.
+      sandbox.stub(vscode.window, 'showWarningMessage').resolves('Replace All' as any);
       await installBundleOrSkip(this, bundle2.id, { scope: 'repository', commitMode: 'commit', version: '1.0.0' });
 
       // Verify the install record has two bundles

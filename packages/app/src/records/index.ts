@@ -7,6 +7,7 @@
  */
 export * from './atomic-write';
 export * from './confine-path';
+export * from './destination-owners';
 export * from './git-root';
 export * from './install-record-service';
 export * from './install-record-services';

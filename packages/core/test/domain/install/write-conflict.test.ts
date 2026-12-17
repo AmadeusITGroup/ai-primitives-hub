@@ -91,6 +91,24 @@ describe('classifyInstallDestination', () => {
   });
 });
 
+describe('forcePaths (the user chose to replace one file)', () => {
+  it('replaces a listed path for every reason, and only that path', () => {
+    const owned = { path: destination, bundleId: 'current', exists: true, owners: [{ path: destination, bundleId: 'other', checksum: 'abc' }] };
+    const policy = { forcePaths: [destination] };
+
+    expect(classifyInstallDestination({ ...owned, ...policy })).toBeUndefined();
+    expect(classifyInstallDestination({ path: destination, bundleId: 'current', exists: true, owners: [], ...policy })).toBeUndefined();
+    expect(classifyInstallDestination({ ...owned, path: '/target/prompts/other.md', owners: [{ ...owned.owners[0], path: '/target/prompts/other.md' }], ...policy }))
+      .toMatchObject({ reason: 'owned-by-another-bundle' });
+  });
+
+  it('reports a listed path as overwritten', () => {
+    const conflicts = [{ path: destination, reason: 'owned-by-another-bundle' as const, ownerBundleId: 'other' }];
+
+    expect(assessInstallDestinations(conflicts, { forcePaths: [destination] })).toEqual({ conflicts: [], overwritten: conflicts });
+  });
+});
+
 describe('assessInstallDestinations', () => {
   const conflicts = [
     { path: '/target/a.md', reason: 'unrecorded-file' as const },

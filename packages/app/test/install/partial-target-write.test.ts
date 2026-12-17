@@ -15,6 +15,10 @@ import type {
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
+  RepositoryScopeWriter,
+  RepositoryScopeWriterAdapter,
+} from '@ai-primitives-hub/infra';
+import {
   describe,
   expect,
   it,
@@ -148,7 +152,7 @@ describe('writeBundleForInstall (default, all-or-nothing)', () => {
       itemManifest()
     );
 
-    expect(outcome).toEqual({ ...reference, skipped: [] });
+    expect(outcome).toEqual({ ...reference, skipped: [], declined: [] });
   });
 });
 
@@ -417,5 +421,183 @@ describe('planBundleWrite stop order', () => {
     expect(plan.firstStop).toBe(firstStop);
     await expect(writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), target(), files(), manifest(), { conflictPolicy: policy }))
       .rejects.toMatchObject({ code });
+  });
+});
+
+describe('writeBundleForInstall (declinedPaths)', () => {
+  const rules = localPath(kiroDir, 'steering', 'rules.instructions.md');
+
+  it('leaves out a declined destination, writes the rest and ignores the file in the way there', async () => {
+    const fs = new ListingFileSystem();
+    await fs.writeFile(rules, '# Mine');
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      conflictPolicy: { bundleId: 'sample-items', owners: [] },
+      declinedPaths: [rules]
+    });
+
+    expect(outcome.declined).toEqual([rules]);
+    expect(outcome.result.written).not.toContain(rules);
+    expect(outcome.result.writtenBundlePaths).not.toContain('instructions/rules.instructions.md');
+    expect(fs.list(kiroDir)).toEqual(['skills/foo/SKILL.md', 'skills/foo/references/notes.md', 'steering/rules.instructions.md']);
+    expect(await fs.readFile(rules)).toBe('# Mine');
+  });
+
+  it('writes nothing, and does not fail, when every destination is declined', async () => {
+    const fs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest());
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), itemBundle(), itemManifest(), {
+      declinedPaths: plan.destinations ?? []
+    });
+
+    expect(outcome.result.written).toEqual([]);
+    expect(outcome.declined.toSorted()).toEqual((plan.destinations ?? []).toSorted());
+    expect(fs.list(kiroDir)).toEqual([]);
+  });
+
+  it('places the other files of a skill whose SKILL.md is declined in the skill\'s folder', async () => {
+    const fs = new ListingFileSystem();
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: renamed-skill\n')],
+      ['skills/source/SKILL.md', text('# Skill')],
+      ['skills/source/references/notes.md', text('# Notes')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'renamed-skill', version: '1.0.0', name: 'Renamed', prompts: [{ id: 'renamed', name: 'Renamed', file: 'skills/source/SKILL.md', type: 'skill' }]
+    };
+
+    await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      declinedPaths: [localPath(kiroDir, 'skills', 'renamed', 'SKILL.md')]
+    });
+
+    expect(fs.list(kiroDir)).toEqual(['skills/renamed/references/notes.md']);
+  });
+
+  it('still checks the content the target cannot hold when every destination is declined', async () => {
+    const declinedPaths = [localPath(kiroDir, 'steering', 'a.prompt.md')];
+    const write = (options: { skipUnsupported?: boolean }): ReturnType<typeof writeBundleForInstall> => writeBundleForInstall(
+      new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), pathRoutedBundle(), pathRoutedManifest(), { ...options, declinedPaths }
+    );
+
+    await expect(write({})).rejects.toBeInstanceOf(TargetWriteRejectedError);
+    const skipping = await write({ skipUnsupported: true });
+
+    expect(skipping.declined).toEqual(declinedPaths);
+    expect(skipping.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: kiroReason }]);
+  });
+
+  it('writes the other item of a file two items share when one item\'s destination is declined', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: shared-file\n')],
+      ['instructions/shared.instructions.md', text('# Shared')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'shared-file',
+      version: '1.0.0',
+      name: 'Shared File',
+      prompts: [
+        { id: 'a', name: 'A', file: 'instructions/shared.instructions.md', type: 'instructions' },
+        { id: 'b', name: 'B', file: 'instructions/shared.instructions.md', type: 'instructions' }
+      ]
+    };
+    const fs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest);
+    const [declinedPath, otherPath] = plan.destinations ?? [];
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      declinedPaths: [declinedPath ?? '']
+    });
+
+    expect(plan.destinations).toHaveLength(2);
+    expect(outcome.declined).toEqual([declinedPath]);
+    expect(outcome.result.written).toEqual([otherPath]);
+  });
+
+  it('rejects a bundle the target can hold none of, with --skip-unsupported, though a decline is recorded', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: hooks-only\n')],
+      ['hooks/pre-commit.hook.json', text('{"hooks":{}}')]
+    ]);
+    const manifest: ValidatedManifest = { id: 'hooks-only', version: '1.0.0', name: 'Hooks Only' };
+
+    await expect(writeBundleForInstall(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), files, manifest, {
+      skipUnsupported: true,
+      declinedPaths: [localPath(kiroDir, 'steering', 'gone.instructions.md')]
+    })).rejects.toBeInstanceOf(TargetWriteRejectedError);
+  });
+
+  it('never writes a declined destination that an item the first plan skipped would take', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: colliding\n')],
+      ['instructions/alpha.instructions.md', text('# Alpha')],
+      ['instructions/other.instructions.md', text('# Other')],
+      ['instructions/rules.instructions.md', text('# Rules')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'colliding',
+      version: '1.0.0',
+      name: 'Colliding',
+      prompts: [
+        { id: 'alpha', name: 'Alpha', file: 'instructions/alpha.instructions.md', type: 'instructions' },
+        { id: 'alpha.instructions', name: 'Alpha 2', file: 'instructions/other.instructions.md', type: 'instructions' },
+        { id: 'rules', name: 'Rules', file: 'instructions/rules.instructions.md', type: 'instructions' }
+      ]
+    };
+    const fs = new ListingFileSystem();
+    const alpha = localPath(kiroDir, 'steering', 'alpha.instructions.md');
+    await fs.writeFile(alpha, '# Mine');
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      skipUnsupported: true,
+      declinedPaths: [alpha]
+    });
+
+    expect(outcome.declined).toEqual([alpha]);
+    expect(outcome.result.written).toEqual([rules]);
+    expect(await fs.readFile(alpha)).toBe('# Mine');
+  });
+
+  it('refuses declined files, writing nothing, when the writer cannot tell where each file goes', async () => {
+    const write = vi.fn(() => Promise.resolve({ written: [], skipped: [] } as TargetWriteResult));
+    const writer: TargetWriter = { write, remove: () => Promise.resolve() };
+
+    await expect(writeBundleForInstall(writer, kiroTarget(), itemBundle(), itemManifest(), { declinedPaths: [rules] }))
+      .rejects.toMatchObject({ code: 'INTERNAL.DESTINATIONS_UNKNOWN' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('writes the other files of a plugin whose plugin.json is declined, at repository scope', async () => {
+    const workspaceRoot = localPath('/work', 'repo');
+    const manifestText = 'formatVersion: 1\nid: plug\nversion: 1.0.0\nname: Plug\nitems:\n  - { path: plugins/foo/plugin.json, kind: plugin, id: foo }\n';
+    const files = new Map([
+      ['deployment-manifest.yml', text(manifestText)],
+      ['plugins/foo/plugin.json', text('{}')],
+      ['plugins/foo/commands/a.md', text('# A')]
+    ]);
+    const manifest = {
+      formatVersion: 1,
+      id: 'plug',
+      version: '1.0.0',
+      name: 'Plug',
+      items: [{ path: 'plugins/foo/plugin.json', kind: 'plugin', id: 'foo' }],
+      files: [{ path: 'plugins/foo/plugin.json', role: 'installable' }, { path: 'plugins/foo/commands/a.md', role: 'installable' }]
+    } as unknown as ValidatedManifest;
+    const writer = (): TargetWriter => new RepositoryScopeWriterAdapter(new RepositoryScopeWriter({ fs: new InMemoryFileSystem(), workspaceRoot, commitMode: 'commit' }));
+    const plan = await planBundleWrite(writer(), { name: 'repo', type: 'vscode', scope: 'repository' }, files, manifest);
+    const pluginJson = (plan.destinations ?? []).find((destination) => destination.endsWith('plugin.json')) ?? '';
+
+    const outcome = await writeBundleForInstall(writer(), { name: 'repo', type: 'vscode', scope: 'repository' }, files, manifest, {
+      declinedPaths: [pluginJson]
+    });
+
+    expect(outcome.declined).toEqual([pluginJson]);
+    expect(outcome.result.written.map((written) => path.basename(written))).toEqual(['a.md']);
+  });
+
+  it('plans the writable bundle path of each destination', async () => {
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs: new ListingFileSystem(), env }), kiroTarget(), itemBundle(), itemManifest());
+
+    expect(plan.writable[plan.destinations?.indexOf(rules) ?? -1]).toBe('instructions/rules.instructions.md');
   });
 });

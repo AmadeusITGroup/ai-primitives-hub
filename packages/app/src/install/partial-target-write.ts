@@ -7,6 +7,7 @@
  * rest is reported, so the caller can record only what was installed.
  * @module install/partial-target-write
  */
+import * as path from 'node:path';
 import type {
   ExtractedFiles,
   InstallDestinationConflict,
@@ -18,12 +19,16 @@ import type {
   ValidatedManifest,
 } from '@ai-primitives-hub/core';
 import {
+  categoryOf,
   determineFileType,
   getInstallableBundleFiles,
+  isPrimitiveKind,
+  RegistryError,
 } from '@ai-primitives-hub/core';
 import {
   rollbackAfterFailure,
 } from '@ai-primitives-hub/infra';
+import * as yaml from 'js-yaml';
 import {
   FileTreeTargetWriter,
   type ManifestPlacementItem,
@@ -57,6 +62,8 @@ export interface SkippedBundleContent {
 export interface BundleInstallWrite extends BundleTargetWrite {
   /** Content left out of the install, sorted by path; empty unless `skipUnsupported` is set. */
   skipped: SkippedBundleContent[];
+  /** Destinations left out because they are in `declinedPaths`, sorted. */
+  declined: string[];
 }
 
 /**
@@ -70,6 +77,12 @@ export interface WriteBundleForInstallOptions {
   skipUnsupported?: boolean;
   /** Existing-file ownership policy, when the caller has install records. */
   conflictPolicy?: InstallDestinationWritePolicy;
+  /**
+   * Absolute destinations the user chose to keep as they are: the bundle
+   * files that would land there are not written, and a file in the way
+   * there is not a conflict.
+   */
+  declinedPaths?: readonly string[];
 }
 
 /** A writer result plus every bundle path skipped by preflight or write. */
@@ -107,6 +120,226 @@ export async function writeBundleForInstall(
   manifest: ValidatedManifest,
   options: WriteBundleForInstallOptions = {}
 ): Promise<BundleInstallWrite> {
+  if ((options.declinedPaths?.length ?? 0) === 0) {
+    return { ...(await writeKept(writer, target, files, manifest, options)), declined: [] };
+  }
+  const declinedSet = new Set(options.declinedPaths?.map((declinedPath) => path.resolve(declinedPath)));
+  const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
+  if (plan.destinations === undefined) {
+    throw new RegistryError({
+      code: 'INTERNAL.DESTINATIONS_UNKNOWN',
+      message: `the writer for target "${target.name}" does not report where each file goes, so the files the user kept in place cannot be left out`
+    });
+  }
+  const isDeclined = (destination: string | undefined): boolean => declinedSet.has(path.resolve(destination ?? ''));
+  const declined = plan.destinations.filter((destination) => isDeclined(destination)).toSorted();
+  let kept = files;
+  let keptManifest = manifest;
+  let current = plan;
+  // Leaving files out can free a destination for an item the plan skipped, such as the later of
+  // two items on one destination: plan again until no declined destination is written.
+  for (let round = 0; round <= files.size && declinedPlacements(current, isDeclined); round += 1) {
+    ({ files: kept, manifest: keptManifest } = await withoutDeclined(writer, target, kept, keptManifest, current, isDeclined));
+    current = await planBundleWrite(writer, target, kept, keptManifest, { skipUnsupported: true });
+  }
+  if (declinedPlacements(current, isDeclined)) {
+    throw new RegistryError({
+      code: 'INTERNAL.DECLINED_NOT_LEFT_OUT',
+      message: `the files the user kept in place could not be left out of the write to target "${target.name}"`
+    });
+  }
+  if (plan.writable.length > 0 && current.writable.length === 0) {
+    // Nothing left to write, but content the target cannot hold is still refused, or skipped with the flag.
+    if (plan.skipped.length > 0 && options.skipUnsupported !== true) {
+      throw new TargetWriteRejectedError(plan.skipped);
+    }
+    return {
+      installableFiles: getInstallableBundleFiles(kept, manifest),
+      result: { written: [], skipped: plan.skipped, writtenBundlePaths: [], installedPaths: {}, rollbackSnapshots: [] },
+      skipped: unsupportedContent(target, plan.skipped),
+      declined
+    };
+  }
+  return { ...(await writeKept(writer, target, kept, keptManifest, options)), declined };
+}
+
+// Manifest lists whose entries name a bundle file, in both manifest formats.
+const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills', 'hooks', 'plugins'] as const;
+
+/**
+ * Whether a plan writes a declined destination.
+ * @param plan - Write plan with destinations.
+ * @param isDeclined - Whether a destination is declined.
+ * @returns `true` when one of its destinations is declined.
+ */
+const declinedPlacements = (plan: BundleWritePlan, isDeclined: (destination: string) => boolean): boolean =>
+  (plan.destinations ?? []).some((destination) => isDeclined(destination));
+
+/**
+ * The bundle without the files whose every destination in the plan is
+ * declined, and without the items placed only on declined destinations.
+ * @param writer - Target writer.
+ * @param target - Target configuration.
+ * @param files - Bundle files.
+ * @param manifest - Validated manifest.
+ * @param plan - Their write plan, with destinations.
+ * @param isDeclined - Whether a destination is declined.
+ * @returns The files and manifest to write.
+ */
+const withoutDeclined = async (
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  plan: BundleWritePlan,
+  isDeclined: (destination: string) => boolean
+): Promise<{ files: ExtractedFiles; manifest: ValidatedManifest }> => {
+  const destinations = plan.destinations ?? [];
+  const declinedSources = new Set(plan.writable.filter((_bundlePath, index) => isDeclined(destinations[index] ?? '')));
+  // A file two items share stays while one of its destinations is kept; only the declined items go.
+  const sharedSources = new Set(plan.writable.filter((bundlePath, index) => declinedSources.has(bundlePath) && !isDeclined(destinations[index] ?? '')));
+  const leftOut = new Set([...declinedSources].filter((bundlePath) => !sharedSources.has(bundlePath)));
+  const declinedItems = await itemsPlacedOnlyOn(writer, target, files, manifest, sharedSources, isDeclined);
+  return withoutBundlePaths(files, manifest, leftOut, declinedItems);
+};
+
+/**
+ * The manifest items naming one of `sources` whose every destination is
+ * declined, so a file two items share is left out for the declined item only.
+ * @param writer Target writer.
+ * @param target Target configuration.
+ * @param files Bundle files.
+ * @param manifest Validated manifest.
+ * @param sources Bundle paths with a declined and a kept destination.
+ * @param isDeclined Whether a destination is declined.
+ * @returns The items to leave out.
+ */
+const itemsPlacedOnlyOn = async (
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  sources: ReadonlySet<string>,
+  isDeclined: (destination: string) => boolean
+): Promise<Set<string>> => {
+  const items = new Set<string>();
+  const lists = manifest as unknown as Record<string, unknown>;
+  for (const key of ITEM_LISTS) {
+    const list = lists[key];
+    for (const entry of Array.isArray(list) ? list as unknown[] : []) {
+      const named = entryKey(entry);
+      if (named === undefined || !sources.has(named.file)) {
+        continue;
+      }
+      // The manifest with this entry as its only item.
+      const alone = Object.fromEntries(Object.entries(lists).map(([name, value]) => [
+        name,
+        (ITEM_LISTS as readonly string[]).includes(name) && Array.isArray(value) ? (name === key ? [entry] : []) : value
+      ]));
+      const plan = await planBundleWrite(writer, target, files, alone as unknown as ValidatedManifest, { skipUnsupported: true });
+      const placed = (plan.destinations ?? []).filter((_destination, index) => plan.writable[index] === named.file);
+      if (placed.length > 0 && placed.every((destination) => isDeclined(destination))) {
+        items.add(named.key);
+      }
+    }
+  }
+  return items;
+};
+
+/**
+ * The source folder of a manifest entry the writers install whole (a
+ * skill or a plugin), as `folder/`; `null` for any other entry.
+ * @param entry - Manifest list entry.
+ * @param file - The bundle file it names.
+ * @returns The folder prefix, or `null`.
+ */
+const directoryItemPrefix = (entry: unknown, file: string): string | null => {
+  const skill = skillSourcePrefix(file);
+  if (skill !== null) {
+    return skill;
+  }
+  const { kind, type } = entry as { kind?: unknown; type?: unknown };
+  const declared = typeof kind === 'string' ? kind : type;
+  const folder = path.posix.dirname(file);
+  // As the repository writer does, a folder item installs every file under its file's folder.
+  return isPrimitiveKind(declared) && categoryOf(declared) === 'directory' && folder !== '.' ? `${folder}/` : null;
+};
+
+/**
+ * The bundle file a manifest entry names, and a key for the entry.
+ * @param entry - Manifest list entry.
+ * @returns The file and key, or `undefined` when the entry names no file.
+ */
+const entryKey = (entry: unknown): { file: string; key: string } | undefined => {
+  if (entry === null || typeof entry !== 'object') {
+    return undefined;
+  }
+  const { file, path: itemPath, id } = entry as { file?: unknown; path?: unknown; id?: unknown };
+  const named = typeof file === 'string' ? file : itemPath;
+  return typeof named === 'string' ? { file: named, key: `${String(id)}\u0000${named}` } : undefined;
+};
+
+/**
+ * The bundle without some of its files, and without the manifest items those
+ * files are: a writer that reads the manifest, from the validated object or
+ * from `deployment-manifest.yml`, would otherwise report a listed item with
+ * no file as content it cannot place.
+ * @param files - Bundle files.
+ * @param manifest - Validated manifest.
+ * @param leftOut - Bundle paths to leave out.
+ * @param leftOutItems - Items to leave out though their file stays, by {@link entryKey}.
+ * @returns The files and manifest without them.
+ */
+const withoutBundlePaths = (
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  leftOut: ReadonlySet<string>,
+  leftOutItems: ReadonlySet<string> = new Set()
+): { files: ExtractedFiles; manifest: ValidatedManifest } => {
+  if (leftOut.size === 0 && leftOutItems.size === 0) {
+    return { files, manifest };
+  }
+  const kept = new Map([...files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
+  const keepEntry = (entry: unknown): boolean => {
+    const named = entryKey(entry);
+    if (named !== undefined && leftOutItems.has(named.key)) {
+      return false;
+    }
+    if (named === undefined || !leftOut.has(named.file)) {
+      return true;
+    }
+    // A skill or plugin whose other files are still written keeps its item, so they land in its folder.
+    const prefix = directoryItemPrefix(entry, named.file);
+    return prefix !== null && [...kept.keys()].some((bundlePath) => bundlePath.startsWith(prefix));
+  };
+  const filterLists = (value: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(value)
+    .map(([key, list]) => [key, (ITEM_LISTS as readonly string[]).includes(key) && Array.isArray(list) ? list.filter((entry) => keepEntry(entry)) : list]));
+  const raw = files.get('deployment-manifest.yml');
+  if (raw !== undefined) {
+    const parsed = yaml.load(new TextDecoder().decode(raw));
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      kept.set('deployment-manifest.yml', new TextEncoder().encode(yaml.dump(filterLists(parsed as Record<string, unknown>))));
+    }
+  }
+  return { files: kept, manifest: filterLists(manifest as unknown as Record<string, unknown>) as unknown as ValidatedManifest };
+};
+
+/**
+ * {@link writeBundleForInstall} once the declined files are left out.
+ * @param writer Target writer.
+ * @param target Target configuration.
+ * @param files Bundle files to write.
+ * @param manifest Validated manifest.
+ * @param options Install options.
+ * @returns The write, without `declined`.
+ */
+async function writeKept(
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  options: WriteBundleForInstallOptions
+): Promise<Omit<BundleInstallWrite, 'declined'>> {
   if (options.skipUnsupported !== true) {
     return {
       ...(await writeBundleSafely(writer, target, files, manifest, options.conflictPolicy)),
@@ -152,6 +385,8 @@ export const unsupportedContent = (target: Target, paths: readonly string[]): Sk
  * what the target cannot hold, and the existing files in the way.
  */
 export interface BundleWritePlan {
+  /** Bundle paths the write would place, in the order of `destinations`. */
+  writable: string[];
   /** Absolute paths the write would create or replace; absent when the writer does not report them. */
   destinations?: string[];
   /**
@@ -212,6 +447,7 @@ export async function planBundleWrite(
     .map((plan) => ((plan.conflicts?.length ?? 0) > 0 ? 'conflict' as const : (plan.skipped.length > 0 ? 'unsupported' as const : undefined)))
     .find((stop) => stop !== undefined);
   return {
+    writable: plans.flatMap((plan) => plan.writable),
     ...(destinations === undefined || plans.length === 0 ? {} : { destinations }),
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),

@@ -387,6 +387,111 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(after.entries, []);
   });
 
+  test('a file in the way at user scope is shown to the user; a kept file stays as it is and is recorded as declined (#764, #765)', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    // The manager setup stubs warnings already: answer through that stub.
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    ask.resetHistory();
+    ask.resolves('Keep Existing' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.ok(ask.calledOnce, 'the user is asked once');
+    assert.strictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    assert.ok(fs.existsSync(userFile('.copilot/instructions/style.instructions.md')), 'the other file is installed');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
+  });
+
+  test('a file in the way at user scope is replaced when the user replaces it', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Replace All' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.notStrictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.ok(entry.files.some((file: { path: string }) => file.path === '.copilot/prompts/hello.prompt.md'));
+  });
+
+  /** The CLI installs `other-bundle`, which ships the same prompt file, at user scope. */
+  const installOtherBundleWithCli = async (): Promise<void> => {
+    const otherDir = path.join(tempRoot, 'other-bundle');
+    fs.mkdirSync(path.join(otherDir, 'prompts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(otherDir, 'deployment-manifest.yml'),
+      'id: other-bundle\nversion: 1.0.0\nname: Other\nprompts:\n  - id: hello\n    file: prompts/hello.prompt.md\n    type: prompt\n'
+    );
+    fs.writeFileSync(path.join(otherDir, 'prompts', 'hello.prompt.md'), '# Other hello\n');
+    await runCli(['target', 'add', 'user-vscode', '--type', 'vscode', '-o', 'json']);
+    const installed = await runCli(['install', 'other-bundle', '--from', otherDir, '--target', 'user-vscode', '-o', 'json']);
+    assert.strictEqual(installed.exitCode, 0, installed.stdout);
+  };
+  const otherBundleFiles = (): string[] => (readRecordView(manager.getStorage().getPaths().userRecord).bundles['other-bundle']?.tools.vscode.files ?? [])
+    .map((file: { path: string }) => file.path);
+
+  test('a file another bundle records at user scope is asked about even when it is missing', async () => {
+    await installOtherBundleWithCli();
+    fs.rmSync(userFile('.copilot/prompts/hello.prompt.md'));
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    ask.resetHistory();
+    ask.resolves('Replace All' as any);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.ok(ask.calledOnce, 'the user is asked about the file the other bundle records');
+    assert.deepStrictEqual(otherBundleFiles(), []);
+  });
+
+  test('a file another bundle records stays that bundle\'s when replacing it fails', async function () {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      this.skip();
+    }
+    await installOtherBundleWithCli();
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Replace All' as any);
+    const prompts = path.dirname(userFile('.copilot/prompts/hello.prompt.md'));
+    // The file cannot be removed or written: the replacement fails.
+    fs.chmodSync(prompts, 0o555);
+    try {
+      await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+    } finally {
+      fs.chmodSync(prompts, 0o755);
+    }
+
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Other hello\n');
+    assert.deepStrictEqual(otherBundleFiles(), ['.copilot/prompts/hello.prompt.md']);
+  });
+
+  test('a user update cancelled at the files-in-the-way question leaves the installed files serving the old version', async () => {
+    const ask = vscode.window.showWarningMessage as unknown as sinon.SinonStub;
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+    const [installed] = await manager.listInstalledBundles('user');
+    // The update changes the prompt and adds one whose destination holds the user's own file.
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    const manifest = BUNDLE_FILES['deployment-manifest.yml'].replace('version: 1.4.2', 'version: 1.5.0');
+    zip.addFile('deployment-manifest.yml', Buffer.from(`${manifest}  - id: extra\n    file: prompts/extra.prompt.md\n    type: prompt\n`));
+    zip.addFile('prompts/hello.prompt.md', Buffer.from('# Hello Prompt v2\n'));
+    zip.addFile('prompts/extra.prompt.md', Buffer.from('# Extra\n'));
+    zip.addFile('instructions/style.instructions.md', Buffer.from(BUNDLE_FILES['instructions/style.instructions.md']));
+    fs.writeFileSync(userFile('.copilot/prompts/extra.prompt.md'), '# Mine\n');
+    ask.resetHistory();
+    ask.resolves(undefined);
+
+    await assert.rejects(
+      manager.getBundleInstaller().update(installed, { ...fixtureBundle(bundleDir), version: '1.5.0' }, zip.toBuffer(), 'local'),
+      /Installation cancelled/
+    );
+
+    assert.ok(ask.calledOnce, 'the user is asked');
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Hello Prompt\n');
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
@@ -405,6 +510,33 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     userFile: userFile(PROFILE_FILE),
     // A copy matching the bundle's content (the symlink fallback), so the file is inside home.
     copy: true
+  });
+
+  test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {
+    await installForProfile();
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Keep Existing' as any);
+    const files = {
+      'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n  - id: profile-hello\n    file: prompts/profile-hello.prompt.md\n    type: prompt\n`,
+      'prompts/profile-hello.prompt.md': '# Profile hello\n'
+    };
+    const bundle = testBundle({
+      id: PROFILE_ID, name: 'Profile', version: '1.0.0', sourceId: `local-${path.basename(bundleDir)}`,
+      manifestUrl: pathToFileURL(path.join(bundleDir, 'deployment-manifest.yml')).href, downloadUrl: pathToFileURL(bundleDir).href
+    });
+
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    for (const [relative, content] of Object.entries(files)) {
+      zip.addFile(relative, Buffer.from(content));
+    }
+
+    await manager.getBundleInstaller().installFromBuffer(bundle, zip.toBuffer(), { scope: 'user' }, 'local');
+
+    const asked = (vscode.window.showWarningMessage as unknown as sinon.SinonStub).getCalls().some((call) => String(call.args[0]).includes('already in place'));
+    assert.ok(asked, 'the user is asked about the profile\'s copy');
+    assert.ok(isOnDisk(userFile(PROFILE_FILE)), `${PROFILE_FILE} kept`);
+    assert.deepStrictEqual(readUserRecord().bundles[PROFILE_ID].tools.vscode.declined, [{ path: PROFILE_FILE }]);
   });
 
   test('CLI first: the CLI imports the old user lockfile; the extension lists its entries, replaces the unknown entry with this profile\'s entry and uninstalls it', async () => {
