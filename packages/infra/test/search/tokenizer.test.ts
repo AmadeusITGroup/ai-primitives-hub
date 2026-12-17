@@ -66,6 +66,15 @@ describe('tokenizer', () => {
       expect(v2('tests testers')).toEqual(['test', 'test']);
     });
 
+    it('matches plurals in ches, shes and xes with their singular, and keeps cache and caches together', () => {
+      expect(v2('branches')).toEqual(v2('branch'));
+      expect(v2('patches')).toEqual(v2('patch'));
+      expect(v2('flashes')).toEqual(v2('flash'));
+      expect(v2('boxes')).toEqual(v2('box'));
+      expect(v2('caches')).toEqual(v2('cache'));
+      expect(v2('niches')).toEqual(v2('niche'));
+    });
+
     it('keeps words ending in ss, us and is, and shortens sses to ss', () => {
       expect(['class', 'status', 'analysis', 'addresses'].map((w) => stemV2(w))).toEqual(['class', 'status', 'analysis', 'address']);
     });

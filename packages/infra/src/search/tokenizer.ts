@@ -56,6 +56,9 @@ export function stem(token: string): string {
  * (`sses` to `ss`, keep `ss`, otherwise drop the final `s`) before the other
  * suffixes, so a plural matches its singular: `databases` and `database`
  * both give `database`, where {@link stem} gives `databas` and `database`.
+ * A plural in `ches`, `shes` or `xes` loses `es`, and a singular in `che`,
+ * `she` or `xe` its `e`, so `branches` and `branch`, and `caches` and
+ * `cache`, give one term each.
  * @param token Lowercased token.
  * @returns The stemmed token.
  */
@@ -70,7 +73,13 @@ export function stemV2(token: string): string {
   if (word.endsWith('sses')) {
     return word.slice(0, -2);
   }
-  if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is')) {
+  if (/(?:ch|sh|x)es$/.test(word)) {
+    word = word.slice(0, -2);
+  } else if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is')) {
+    word = word.slice(0, -1);
+  }
+  // `branches` gives `branch`; so `cache` gives `cach`, as `caches` does.
+  if (/(?:ch|sh|x)e$/.test(word)) {
     word = word.slice(0, -1);
   }
   for (const suf of ['ingly', 'edly', 'ing', 'ier', 'ed', 'er', 'ly']) {
