@@ -591,10 +591,12 @@ prompts:
       assert.deepStrictEqual(recordedEntry().declined, [{ path: '.github/prompts/hello.prompt.md' }]);
       const diff = execute.getCalls().find((call) => call.args[0] === 'vscode.diff');
       assert.ok(diff, 'a diff is opened');
-      const [, left, right, title] = diff.args as [string, vscode.Uri, vscode.Uri, string];
+      const [, left, right, title, editorOptions] = diff.args as [string, vscode.Uri, vscode.Uri, string, vscode.TextDocumentShowOptions];
       assert.strictEqual(fs.readFileSync(left.fsPath, 'utf8'), '# From bundle\n', 'the bundle\'s version on the left');
       assert.strictEqual(path.resolve(right.fsPath), path.resolve(prompt()), 'the user\'s file on the right');
       assert.ok(title.includes('hello.prompt.md'));
+      // Not a preview tab, so the comparison of a second merged file does not replace it.
+      assert.deepStrictEqual(editorOptions, { preview: false });
     });
 
     test('writes nothing when the user cancels', async () => {
