@@ -224,7 +224,7 @@ export class LocalSkillsBundleResolver implements BundleResolver {
       if (files.some((file) => file.path === 'SKILL.md')) {
         skillId = candidate;
         entries = files;
-        contentHash = await localSkillHashOf(this.opts.fs, skillRoot);
+        contentHash = await localSkillHashOf(this.opts.fs, skillRoot, files);
         break;
       }
     }
@@ -463,17 +463,24 @@ const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> 
  * every top-level entry that is not a folder, links included, as text. An
  * entry that cannot be read as a file, such as a link to a folder, is left
  * out; the adapter does not list such a skill at all.
+ * A file already packed is hashed from the bytes packed, so the version
+ * describes them even if the file changes; a link to a file outside the
+ * skill, which is not packed, is read here.
  * @param fs Filesystem port.
  * @param skillRoot Absolute skill folder.
+ * @param packed Files packed from the skill folder.
  */
-const localSkillHashOf = async (fs: FileSystem, skillRoot: string): Promise<string> => {
+const localSkillHashOf = async (fs: FileSystem, skillRoot: string, packed: readonly ZipEntry[]): Promise<string> => {
+  // Decoded as the adapter's text read decodes them, a byte order mark kept.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   const files: { name: string; content: string }[] = [];
   for (const entry of await fs.readDirEntries(skillRoot)) {
     if (entry.isDirectory) {
       continue;
     }
+    const bytes = packed.find((file) => file.path === entry.name)?.bytes;
     try {
-      files.push({ name: entry.name, content: await fs.readFile(path.join(skillRoot, entry.name)) });
+      files.push({ name: entry.name, content: bytes === undefined ? await fs.readFile(path.join(skillRoot, entry.name)) : decoder.decode(bytes) });
     } catch {
       // Not readable as a file.
     }

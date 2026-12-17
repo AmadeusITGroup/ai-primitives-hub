@@ -314,6 +314,19 @@ describe('LocalSkillsBundleResolver', () => {
     expect(result?.ref.bundleVersion).toBe('2.0.0');
   });
 
+  it('versions a local skill by the content it packs, read once', async () => {
+    const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: '/repo', enabled: true, priority: 0 };
+    const [listed] = await new LocalSkillsAdapter(source, makeFs(), new FixedClock(0)).fetchBundles();
+    // SKILL.md changes after the resolver packed it: a second read would see the new text.
+    const changing = makeFs();
+    const readFile = changing.readFile.bind(changing);
+    changing.readFile = async (file: string): Promise<string> => file.endsWith('SKILL.md') ? '# Changed' : readFile(file);
+
+    const resolved = await new LocalSkillsBundleResolver({ rootPath: '/repo', fs: changing }).resolve({ bundleId: listed.id });
+
+    expect(resolved?.ref.bundleVersion).toBe(listed.version);
+  });
+
   it('versions a skill by its content as the local source adapter does (#771)', async () => {
     const fs = makeFs();
     const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: '/repo', enabled: true, priority: 0 };
