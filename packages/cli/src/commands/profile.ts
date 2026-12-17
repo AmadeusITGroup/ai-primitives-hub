@@ -31,6 +31,7 @@ import {
   checksumFiles,
   cleanupOrphanedSource,
   deactivateProfile,
+  type DeclinedDestination,
   emptyLockfile,
   githubRepoSlugForSource,
   type HubConfigStore,
@@ -112,6 +113,8 @@ import {
   recordRepositoryInstall,
   recordRepositoryUninstall,
   RegistryError,
+  rememberDeclines,
+  type RememberedDeclines,
   renderMigration,
   renderRecordLine,
   requireActiveHubOrFail,
@@ -487,6 +490,8 @@ type ActivateBundleOutcome =
     overwritten?: InstallDestinationConflict[];
     /** Destinations left in place because the user declined them. */
     declined: string[];
+    /** Those destinations as the record keeps them. */
+    declinedFiles: DeclinedDestination[];
     /** Items the target cannot hold, left out (`--skip-unsupported`). */
     skipped: SkippedBundleContent[];
   }
@@ -520,6 +525,7 @@ interface ProfileBundleFailure {
  * @param sourceAwareDependencyCache
  * @param record - The target's prepared install record; its MCP servers are checked before any file is written.
  * @param options - How to write the bundle.
+ * @param remembered - Files the target's entries declined before a profile's bundles were removed.
  * @returns The written files and lockfile entries on success, or a failure reason.
  */
 async function activateBundleForTarget(
@@ -532,7 +538,8 @@ async function activateBundleForTarget(
   ctx: Context,
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache,
   record?: PreparedRepositoryRecord,
-  options: ProfileWriteOptions = {}
+  options: ProfileWriteOptions = {},
+  remembered?: RememberedDeclines
 ): Promise<ActivateBundleOutcome> {
   const force = options.force === true;
   const src = sources[bundleRef.source];
@@ -584,7 +591,12 @@ async function activateBundleForTarget(
         record.service, record.locations, bundleRef.id, manifest.version, force
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
-    const declinedFiles = force ? [] : await declinedDestinations(record, bundleRef.id, manifest.version, target.type);
+    const declinedFiles = force
+      ? []
+      : [
+        ...await declinedDestinations(record, bundleRef.id, manifest.version, target.type),
+        ...(remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
+      ].filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index);
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
@@ -614,6 +626,7 @@ async function activateBundleForTarget(
       mcp,
       ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }),
       declined,
+      declinedFiles: declinedFiles.filter((file) => declined.includes(file.path)),
       skipped
     };
   } catch (err) {
@@ -784,6 +797,11 @@ export async function runProfileActivation(
   // and drops that flag). Deactivate every tracked profile first, including
   // this one when it is re-activated (`apply`), so bundles it no longer
   // lists are removed. Their migration reports and warnings join this output.
+  // Read first: the deactivation removes the entries that keep the files the user declined.
+  const remembered = new Map<string, RememberedDeclines>();
+  for (const target of effectiveTargets) {
+    remembered.set(target.name, await rememberDeclines(ctx, target));
+  }
   const prior: ProfileDeactivationReport[] = [];
   for (const prev of await built.activations.listAll()) {
     prior.push(await deactivateTrackedProfile(ctx, lifecycle, prev, effectiveTargets));
@@ -796,7 +814,8 @@ export async function runProfileActivation(
     profile,
     targets: effectiveTargets,
     options,
-    sources: Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s]))
+    sources: Object.fromEntries((await built.mgr.listSources(hubId)).map((s) => [s.id, s])),
+    remembered
   });
   const result = await activateProfile({ ...lifecycle, profileSync: sync }, hubId, profile.id, { installBundles: true });
   // app's lifecycle logs and swallows install errors; the CLI surfaces them.
@@ -1070,6 +1089,8 @@ interface TargetProfileSyncOptions {
   targets: Target[];
   options: ProfileWriteOptions;
   sources: Record<string, RegistrySource>;
+  /** Per target name, the files its entries declined before the activation removed the prior profile's bundles. */
+  remembered?: ReadonlyMap<string, RememberedDeclines>;
 }
 
 /**
@@ -1217,7 +1238,8 @@ async function installProfileBundles(
         ctx,
         sourceAwareDependencyCache,
         record,
-        opts.options
+        opts.options,
+        opts.remembered?.get(target.name)
       );
       if (!outcome.ok) {
         report.failures.push(failureOf(bundleRef.id, target.name, outcome));
@@ -1245,7 +1267,8 @@ async function installProfileBundles(
           writtenPaths: outcome.written,
           bundle: outcome.bundle,
           mcp: outcome.mcp,
-          overwritten: outcome.overwritten
+          overwritten: outcome.overwritten,
+          declined: outcome.declinedFiles
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });

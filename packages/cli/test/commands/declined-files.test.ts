@@ -29,6 +29,7 @@ import {
   InstallCommand,
 } from '../../src/commands/install';
 import {
+  ProfileActivateCommand,
   ProfileInstallCommand,
 } from '../../src/commands/profile';
 import {
@@ -130,7 +131,7 @@ describe('declined files', () => {
 describe('declined files in profile install', () => {
   let workspace = '';
   let bundleDir = '';
-  const run = makeRun(() => workspace, [HubAddCommand, InstallCommand, ProfileInstallCommand, TargetAddCommand]);
+  const run = makeRun(() => workspace, [HubAddCommand, InstallCommand, ProfileActivateCommand, ProfileInstallCommand, TargetAddCommand]);
   const prompt = (): string => path.join(workspace, PROMPT);
 
   beforeEach(async () => {
@@ -186,6 +187,25 @@ profiles:
     expect(result.exitCode, result.stdout).toBe(0);
     expect((JSON.parse(result.stdout) as Envelope).warnings).toContain(`kept ${prompt()} in place, as chosen earlier; --force replaces it`);
     expect(await readFile(prompt(), 'utf8')).toBe('# Mine\n');
+  });
+
+  it('leaves a declined file in place when the profile is activated again, and keeps the choice', async () => {
+    expect((await run(['profile', 'activate', 'foo-profile', '--target', 'repo-vscode', '-o', 'json'])).exitCode).toBe(0);
+    const file = recordPathIn(workspace);
+    const record = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: Entry } }> };
+    for (const bundle of Object.values(record.bundles)) {
+      bundle.tools.vscode.files = bundle.tools.vscode.files.filter((recorded) => recorded.path !== PROMPT);
+      bundle.tools.vscode.declined = [{ path: PROMPT }];
+    }
+    await writeFile(file, JSON.stringify(record, null, 2));
+    await writeFile(prompt(), '# Mine\n');
+
+    const result = await run(['profile', 'activate', 'foo-profile', '--target', 'repo-vscode', '-o', 'json']);
+
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(await readFile(prompt(), 'utf8')).toBe('# Mine\n');
+    const after = JSON.parse(await readFile(file, 'utf8')) as { bundles: Record<string, { tools: { vscode: Entry } }> };
+    expect(Object.values(after.bundles).map((bundle) => bundle.tools.vscode.declined)).toEqual([[{ path: PROMPT }]]);
   });
 });
 
