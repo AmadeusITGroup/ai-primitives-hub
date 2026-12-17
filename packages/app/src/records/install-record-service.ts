@@ -1451,17 +1451,17 @@ export class InstallRecordService {
     });
     const keptOwn = change.deletedFiles.filter((recordedPath) => isKept(recordedPath));
     const modified: string[] = [];
+    const missing: string[] = [];
     for (const recordedPath of keptOwn.filter((candidate) => changedOrMissing.has(candidate))) {
       const stat = await this.fs.lstat(path.join(change.location.root, ...recordedPath.split('/'))).catch(() => undefined);
-      if (stat !== undefined) {
-        modified.push(recordedPath);
-      }
+      (stat === undefined ? missing : modified).push(recordedPath);
     }
     const alsoShippedBy = await this.releaseDeclinedHeldBy(
       change.location,
       bundleId,
       new Set(recorded.map((file) => file.path)),
-      new Set(removal.deleted)
+      new Set(removal.deleted),
+      new Set(missing)
     );
     return {
       change,
@@ -1477,13 +1477,14 @@ export class InstallRecordService {
 
   /**
    * After a bundle's uninstall, update the files other entries declined in its
-   * favour: a deleted file is no longer declined, so that bundle installs it
-   * again; a file left in place is no longer held by the uninstalled bundle,
+   * favour: a deleted or already missing file is no longer declined, so that
+   * bundle installs it again; a file left in place is no longer held by the uninstalled bundle,
    * unless another of its tool entries still lists it.
    * @param location - A record file of the level.
    * @param bundleId - The uninstalled bundle's key.
    * @param paths - Root-relative files the uninstalled entry listed.
    * @param deleted - Those of them that were deleted.
+   * @param missing - Those of them that were already gone.
    * @returns The deleted files another entry had declined, with that entry.
    */
   // eslint-disable-next-line @typescript-eslint/member-ordering -- kept next to uninstallEntry, its only caller
@@ -1491,7 +1492,8 @@ export class InstallRecordService {
     location: RecordLocation,
     bundleId: string,
     paths: ReadonlySet<string>,
-    deleted: ReadonlySet<string>
+    deleted: ReadonlySet<string>,
+    missing: ReadonlySet<string> = new Set()
   ): Promise<UninstallEntryResult['alsoShippedBy']> {
     return serializeByRoot(location.root, async () => {
       const shippedBy: UninstallEntryResult['alsoShippedBy'] = [];
@@ -1522,7 +1524,7 @@ export class InstallRecordService {
               if (!isReleased(item)) {
                 return [item];
               }
-              if (deleted.has(item.path)) {
+              if (deleted.has(item.path) || missing.has(item.path)) {
                 return [];
               }
               const { heldBy: _heldBy, ...kept } = item;

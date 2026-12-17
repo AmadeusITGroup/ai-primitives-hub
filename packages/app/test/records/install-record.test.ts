@@ -533,6 +533,21 @@ describe('repository install record', () => {
       expect(declinedOf(committed, 'team-a')).toBeUndefined();
     });
 
+    it('clears the earlier owner\'s declined file when the file is already gone at uninstall', async () => {
+      await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a' });
+      await install('vscode', ['.github/agents/shared.agent.md'], {
+        bundleId: 'team-b',
+        takeOverPaths: [path.join(root, '.github', 'agents', 'shared.agent.md')]
+      });
+      fs.rmSync(path.join(root, '.github', 'agents', 'shared.agent.md'));
+
+      const result = await service.uninstallEntry({ location: committed, bundleId: 'team-b', tool: 'vscode' });
+
+      expect(result.deleted).toEqual([]);
+      expect(result.alsoShippedBy).toEqual([]);
+      expect(declinedOf(committed, 'team-a')).toBeUndefined();
+    });
+
     it('keeps the declined file, without heldBy, when uninstall keeps the file because it was edited', async () => {
       await install('vscode', ['.github/agents/shared.agent.md'], { bundleId: 'team-a' });
       await install('vscode', ['.github/agents/shared.agent.md'], {
