@@ -123,10 +123,15 @@ export async function writeBundleForInstall(
   const declinedSet = new Set(options.declinedPaths?.map((declinedPath) => path.resolve(declinedPath)));
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
   const destinations = plan.destinations ?? [];
-  const leftOut = new Set(plan.writable.filter((_bundlePath, index) => declinedSet.has(path.resolve(destinations[index] ?? ''))));
-  const declined = destinations.filter((destination) => declinedSet.has(path.resolve(destination))).toSorted();
-  const { files: kept, manifest: keptManifest } = withoutBundlePaths(files, manifest, leftOut);
-  if (plan.writable.length > 0 && plan.writable.every((bundlePath) => leftOut.has(bundlePath))) {
+  const isDeclined = (destination: string | undefined): boolean => declinedSet.has(path.resolve(destination ?? ''));
+  const declinedSources = new Set(plan.writable.filter((_bundlePath, index) => isDeclined(destinations[index])));
+  // A file two items share stays while one of its destinations is kept; only the declined items go.
+  const sharedSources = new Set(plan.writable.filter((bundlePath, index) => declinedSources.has(bundlePath) && !isDeclined(destinations[index])));
+  const leftOut = new Set([...declinedSources].filter((bundlePath) => !sharedSources.has(bundlePath)));
+  const declinedItems = await itemsPlacedOnlyOn(writer, target, files, manifest, sharedSources, isDeclined);
+  const declined = destinations.filter((destination) => isDeclined(destination)).toSorted();
+  const { files: kept, manifest: keptManifest } = withoutBundlePaths(files, manifest, leftOut, declinedItems);
+  if (plan.writable.length > 0 && plan.writable.every((bundlePath, index) => leftOut.has(bundlePath) || isDeclined(destinations[index]))) {
     // Nothing left to write, but content the target cannot hold is still refused, or skipped with the flag.
     if (plan.skipped.length > 0 && options.skipUnsupported !== true) {
       throw new TargetWriteRejectedError(plan.skipped);
@@ -145,6 +150,63 @@ export async function writeBundleForInstall(
 const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', 'skills'] as const;
 
 /**
+ * The manifest items naming one of `sources` whose every destination is
+ * declined, so a file two items share is left out for the declined item only.
+ * @param writer Target writer.
+ * @param target Target configuration.
+ * @param files Bundle files.
+ * @param manifest Validated manifest.
+ * @param sources Bundle paths with a declined and a kept destination.
+ * @param isDeclined Whether a destination is declined.
+ * @returns The items to leave out.
+ */
+const itemsPlacedOnlyOn = async (
+  writer: TargetWriter,
+  target: Target,
+  files: ExtractedFiles,
+  manifest: ValidatedManifest,
+  sources: ReadonlySet<string>,
+  isDeclined: (destination: string) => boolean
+): Promise<Set<string>> => {
+  const items = new Set<string>();
+  const lists = manifest as unknown as Record<string, unknown>;
+  for (const key of ITEM_LISTS) {
+    const list = lists[key];
+    for (const entry of Array.isArray(list) ? list as unknown[] : []) {
+      const named = entryKey(entry);
+      if (named === undefined || !sources.has(named.file)) {
+        continue;
+      }
+      // The manifest with this entry as its only item.
+      const alone = Object.fromEntries(Object.entries(lists).map(([name, value]) => [
+        name,
+        (ITEM_LISTS as readonly string[]).includes(name) && Array.isArray(value) ? (name === key ? [entry] : []) : value
+      ]));
+      const plan = await planBundleWrite(writer, target, files, alone as unknown as ValidatedManifest, { skipUnsupported: true });
+      const placed = (plan.destinations ?? []).filter((_destination, index) => plan.writable[index] === named.file);
+      if (placed.length > 0 && placed.every((destination) => isDeclined(destination))) {
+        items.add(named.key);
+      }
+    }
+  }
+  return items;
+};
+
+/**
+ * The bundle file a manifest entry names, and a key for the entry.
+ * @param entry - Manifest list entry.
+ * @returns The file and key, or `undefined` when the entry names no file.
+ */
+const entryKey = (entry: unknown): { file: string; key: string } | undefined => {
+  if (entry === null || typeof entry !== 'object') {
+    return undefined;
+  }
+  const { file, path: itemPath, id } = entry as { file?: unknown; path?: unknown; id?: unknown };
+  const named = typeof file === 'string' ? file : itemPath;
+  return typeof named === 'string' ? { file: named, key: `${String(id)}\u0000${named}` } : undefined;
+};
+
+/**
  * The bundle without some of its files, and without the manifest items those
  * files are: a writer that reads the manifest, from the validated object or
  * from `deployment-manifest.yml`, would otherwise report a listed item with
@@ -152,28 +214,29 @@ const ITEM_LISTS = ['prompts', 'items', 'agents', 'instructions', 'chatmodes', '
  * @param files - Bundle files.
  * @param manifest - Validated manifest.
  * @param leftOut - Bundle paths to leave out.
+ * @param leftOutItems - Items to leave out though their file stays, by {@link entryKey}.
  * @returns The files and manifest without them.
  */
 const withoutBundlePaths = (
   files: ExtractedFiles,
   manifest: ValidatedManifest,
-  leftOut: ReadonlySet<string>
+  leftOut: ReadonlySet<string>,
+  leftOutItems: ReadonlySet<string> = new Set()
 ): { files: ExtractedFiles; manifest: ValidatedManifest } => {
-  if (leftOut.size === 0) {
+  if (leftOut.size === 0 && leftOutItems.size === 0) {
     return { files, manifest };
   }
   const kept = new Map([...files].filter(([bundlePath]) => !leftOut.has(bundlePath)));
   const keepEntry = (entry: unknown): boolean => {
-    if (entry === null || typeof entry !== 'object') {
-      return true;
+    const named = entryKey(entry);
+    if (named !== undefined && leftOutItems.has(named.key)) {
+      return false;
     }
-    const { file, path: itemPath } = entry as { file?: unknown; path?: unknown };
-    const named = typeof file === 'string' ? file : itemPath;
-    if (typeof named !== 'string' || !leftOut.has(named)) {
+    if (named === undefined || !leftOut.has(named.file)) {
       return true;
     }
     // A skill whose other files are still written keeps its item, so they land in its folder.
-    const prefix = skillSourcePrefix(named);
+    const prefix = skillSourcePrefix(named.file);
     return prefix !== null && [...kept.keys()].some((bundlePath) => bundlePath.startsWith(prefix));
   };
   const filterLists = (value: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(value)

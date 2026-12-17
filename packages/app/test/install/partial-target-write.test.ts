@@ -483,6 +483,33 @@ describe('writeBundleForInstall (declinedPaths)', () => {
     expect(skipping.skipped).toEqual([{ path: 'hooks/pre-commit.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT', reason: kiroReason }]);
   });
 
+  it('writes the other item of a file two items share when one item\'s destination is declined', async () => {
+    const files = new Map([
+      ['deployment-manifest.yml', text('id: shared-file\n')],
+      ['instructions/shared.instructions.md', text('# Shared')]
+    ]);
+    const manifest: ValidatedManifest = {
+      id: 'shared-file',
+      version: '1.0.0',
+      name: 'Shared File',
+      prompts: [
+        { id: 'a', name: 'A', file: 'instructions/shared.instructions.md', type: 'instructions' },
+        { id: 'b', name: 'B', file: 'instructions/shared.instructions.md', type: 'instructions' }
+      ]
+    };
+    const fs = new ListingFileSystem();
+    const plan = await planBundleWrite(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest);
+    const [declinedPath, otherPath] = plan.destinations ?? [];
+
+    const outcome = await writeBundleForInstall(new FileTreeTargetWriter({ fs, env }), kiroTarget(), files, manifest, {
+      declinedPaths: [declinedPath ?? '']
+    });
+
+    expect(plan.destinations).toHaveLength(2);
+    expect(outcome.declined).toEqual([declinedPath]);
+    expect(outcome.result.written).toEqual([otherPath]);
+  });
+
   it('rejects a bundle the target can hold none of, with --skip-unsupported, though a decline is recorded', async () => {
     const files = new Map([
       ['deployment-manifest.yml', text('id: hooks-only\n')],
