@@ -820,10 +820,11 @@ export class UserScopeService implements IScopeService {
         continue;
       }
       const earlier = claimed.get(target);
-      if (earlier !== undefined && earlier !== promptDef.file) {
-        collisions.push({ file: promptDef.file, withFile: earlier, destination: target });
-      } else {
+      // Any two items on one destination, of one source file or two, as the shared writer refuses them.
+      if (earlier === undefined) {
         claimed.set(target, promptDef.file);
+      } else {
+        collisions.push({ file: promptDef.file, withFile: earlier, destination: target });
       }
     }
     if (collisions.length > 0) {
