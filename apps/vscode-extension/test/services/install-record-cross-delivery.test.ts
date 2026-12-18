@@ -576,25 +576,6 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
   });
 
-  test('an update the user record does not hold, as on WSL, refuses two items on one file before it removes the installed version', async () => {
-    const files = {
-      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.5.0\nname: Cross Delivery Bundle\nprompts:\n`
-        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
-        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
-      'prompts/shared.md': '# Shared\n'
-    };
-    const installer = manager.getBundleInstaller();
-    const uninstall = sandbox.spy(installer, 'uninstall');
-    // Installed without a user record entry, so the update removes it and installs the new version.
-    const installed = { bundleId: 'legacy-user-bundle', version: '1.4.2', scope: 'user', installedAt: '', installPath: '', manifest: {} } as any;
-
-    await assert.rejects(
-      installer.update(installed, { ...fixtureBundle(bundleDir), version: '1.5.0' }, bundleZip(files), 'local'),
-      (error: Error) => error.message.includes('would both be installed as')
-    );
-    assert.strictEqual(uninstall.called, false, 'the installed version is kept');
-  });
-
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
@@ -613,6 +594,45 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     userFile: userFile(PROFILE_FILE),
     // A copy matching the bundle's content (the symlink fallback), so the file is inside home.
     copy: true
+  });
+
+  /**
+   * An archive of {@link PROFILE_ID} at 1.0.0 with the given files.
+   * @param files
+   */
+  const profileZip = (files: Record<string, string>): Buffer => {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    for (const [relative, content] of Object.entries(files)) {
+      zip.addFile(relative, Buffer.from(content));
+    }
+    return zip.toBuffer();
+  };
+  const profileBundle = (id = PROFILE_ID): ReturnType<typeof testBundle> => testBundle({
+    id, name: 'Profile', version: '1.0.0', sourceId: `local-${path.basename(bundleDir)}`,
+    manifestUrl: pathToFileURL(path.join(bundleDir, 'deployment-manifest.yml')).href, downloadUrl: pathToFileURL(bundleDir).href
+  });
+
+  test('an update the user record does not hold refuses two items on one file and leaves the installed version as it was', async () => {
+    // Installed before the shared user record: the update removes it and installs the new version, as on WSL.
+    await installForProfile();
+    const installed = (await manager.getStorage().getInstalledBundles('user')).find((entry) => entry.bundleId === PROFILE_ID);
+    const files = {
+      'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n`
+        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
+      'prompts/shared.md': '# Shared\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().update(installed, profileBundle(), profileZip(files), 'local'),
+      (error: Error) => error.message.includes('would both be installed as')
+    );
+
+    assert.strictEqual(fs.readFileSync(userFile(PROFILE_FILE), 'utf8'), '# Profile hello\n');
+    const stored = (await manager.getStorage().getInstalledBundles('user')).find((entry) => entry.bundleId === PROFILE_ID);
+    assert.strictEqual(stored?.version, '0.9.0');
   });
 
   test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {
