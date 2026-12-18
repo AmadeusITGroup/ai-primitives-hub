@@ -576,6 +576,25 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
   });
 
+  test('an update the user record does not hold, as on WSL, refuses two items on one file before it removes the installed version', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.5.0\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
+      'prompts/shared.md': '# Shared\n'
+    };
+    const installer = manager.getBundleInstaller();
+    const uninstall = sandbox.spy(installer, 'uninstall');
+    // Installed without a user record entry, so the update removes it and installs the new version.
+    const installed = { bundleId: 'legacy-user-bundle', version: '1.4.2', scope: 'user', installedAt: '', installPath: '', manifest: {} } as any;
+
+    await assert.rejects(
+      installer.update(installed, { ...fixtureBundle(bundleDir), version: '1.5.0' }, bundleZip(files), 'local'),
+      (error: Error) => error.message.includes('would both be installed as')
+    );
+    assert.strictEqual(uninstall.called, false, 'the installed version is kept');
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
