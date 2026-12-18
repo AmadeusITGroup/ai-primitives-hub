@@ -14,6 +14,7 @@ import {
   createHash,
 } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   promisify,
@@ -568,6 +569,32 @@ export class BundleInstaller {
         return undefined;
       }
       throw error;
+    }
+  }
+
+  /**
+   * Refuse a user-scope bundle whose items would be one file, from its archive,
+   * before anything is removed or written.
+   * @param bundle - Bundle to install.
+   * @param bundleBuffer - Its archive.
+   * @throws {TargetWriteCollisionError} Naming both items and the destination.
+   */
+  private async assertNoUserCollisions(bundle: Bundle, bundleBuffer: Buffer): Promise<void> {
+    const files = await new ZipBundleExtractor().extract(bundleBuffer);
+    const manifest = files.get('deployment-manifest.yml');
+    if (manifest === undefined) {
+      return;
+    }
+    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aph-update-check-'));
+    try {
+      for (const [entryPath, bytes] of files) {
+        const outPath = resolveContainedPath(folder, entryPath, 'bundle file path');
+        await ensureDirectory(path.dirname(outPath));
+        await writeFile(outPath, Buffer.from(bytes));
+      }
+      await this.copilotSync.assertNoCollisions(bundle.id, folder);
+    } finally {
+      await fs.promises.rm(folder, { recursive: true, force: true });
     }
   }
 
@@ -1729,6 +1756,10 @@ export class BundleInstaller {
         );
       }
 
+      if (installed.scope === 'user' && resolvedSourceType !== 'skills' && resolvedSourceType !== 'local-skills') {
+        // Refused here rather than after the uninstall, so the installed version stays.
+        await this.assertNoUserCollisions(bundle, bundleBuffer);
+      }
       // Uninstall old version
       await this.uninstall(installed);
 
