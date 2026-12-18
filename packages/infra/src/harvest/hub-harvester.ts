@@ -55,6 +55,9 @@ import {
   PrimitiveIndex,
 } from '../search/primitive-index';
 import type {
+  RankingVersion,
+} from '../search/ranking';
+import type {
   BundleProvider,
   EmbeddingProvider,
   IndexStats,
@@ -104,7 +107,9 @@ import type {
   GitHubSourcePreflightReport,
 } from './github-source-preflight';
 import {
+  formatHarvestLimitWarning,
   harvestBundle,
+  type HarvestOptions,
 } from './harvester';
 import {
   parseHubConfig,
@@ -240,6 +245,8 @@ export interface HubHarvestPipelineOptions {
   embeddingStrategy?: 'single' | 'dual';
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
+  /** Keyword ranking version of that profile. Default: 1. */
+  rankingVersion?: RankingVersion;
   /** Stable hub identity used by the shared namespaced index store. */
   hubId?: string;
   /** Optional shared namespaced index location resolver. */
@@ -701,6 +708,7 @@ async function runHarvester(
     embeddings: opts.embeddings,
     embeddingStrategy: opts.embeddingStrategy,
     searchProfileId: opts.searchProfileId,
+    rankingVersion: opts.rankingVersion,
     hubId,
     sourcePreflightRevisions,
     previousIndex
@@ -790,6 +798,8 @@ export interface HubHarvesterOptions {
   embeddingStrategy?: 'single' | 'dual';
   /** Stable app-level search profile that produced the persisted index. */
   searchProfileId?: string;
+  /** Keyword ranking version of that profile. Default: 1. */
+  rankingVersion?: RankingVersion;
   /** Stable hub identity stored in index metadata. */
   hubId?: string;
   /** Optional prior index instance used to reuse embeddings on warm runs. */
@@ -889,6 +899,7 @@ export class HubHarvester {
       embeddings: this.opts.embeddings,
       embeddingStrategy: this.opts.embeddingStrategy,
       searchProfileId: this.opts.searchProfileId,
+      rankingVersion: this.opts.rankingVersion,
       onLog: this.opts.onLog
     });
     const summary = log.summary();
@@ -1006,7 +1017,8 @@ export class HubHarvester {
     snapshot: Map<string, Primitive[]>,
     out: Primitive[]
   ): Promise<string | undefined> {
-    if (!this.opts.force && !log.shouldResume(spec.id, bundleId, commitSha)) {
+    // A source the snapshot does not hold, as after an older extraction, is harvested again.
+    if (!this.opts.force && !log.shouldResume(spec.id, bundleId, commitSha) && snapshot.has(spec.id)) {
       await log.recordSkip({
         sourceId: spec.id, bundleId, commitSha,
         reason: 'already-harvested'
@@ -1085,6 +1097,15 @@ export class HubHarvester {
       spec, client, cache: this.opts.cache
     });
     const refs = await this.collectRefs(provider);
+    if (refs.length === 0) {
+      // github/awesome-copilot removed collections/ in February 2026; without this
+      // the source reports "done: 0 primitives" and looks healthy.
+      this.opts.onLog?.(
+        `warning: source ${spec.id} (awesome-copilot) has no ${spec.collectionsPath ?? 'collections'}/*.collection.yml `
+        + `at ${commitSha}, so nothing was indexed from it. For a repository laid out in agents/, instructions/ `
+        + 'or skills/ (such as github/awesome-copilot today), use a github or skills source instead.'
+      );
+    }
     const collectionConcurrency = Math.max(1, this.opts.concurrency ?? 4);
     const primsTotal = await this.harvestBatches(provider, refs, spec.id, commitSha, log, out, collectionConcurrency);
     await log.recordDone({
@@ -1109,13 +1130,21 @@ export class HubHarvester {
     });
     const refs = await this.collectRefs(provider);
     const ref = refs[0];
-    const prims = await harvestBundle(provider, ref);
+    const prims = await harvestBundle(provider, ref, this.harvestOptions());
     out.push(...prims);
     await log.recordDone({
       sourceId: spec.id, bundleId, commitSha,
       primitives: prims.length, ms: Date.now() - startedRepo
     });
     return prims.length;
+  }
+
+  private harvestOptions(): HarvestOptions {
+    return {
+      onLimit: (ref, kept, listed): void => {
+        this.opts.onLog?.(formatHarvestLimitWarning(ref, kept, listed));
+      }
+    };
   }
 
   private async collectRefs(provider: BundleProvider): Promise<Parameters<typeof harvestBundle>[1][]> {
@@ -1141,7 +1170,7 @@ export class HubHarvester {
       await log.recordStart({
         sourceId, bundleId: ref.bundleId, commitSha
       });
-      const prims = await harvestBundle(provider, ref);
+      const prims = await harvestBundle(provider, ref, this.harvestOptions());
       const ms = Date.now() - perStart;
       out.push(...prims);
       await log.recordDone({
@@ -1160,6 +1189,14 @@ export class HubHarvester {
 }
 
 /**
+ * Version of what extraction stores in a primitive; a snapshot of another
+ * version is not reused. Version 2 keeps the body text and bundle tags
+ * that keyword ranking version 2 indexes; version 3 keeps inline code in
+ * the body text; version 4 gives MCP server primitives their bundle tags.
+ */
+const SNAPSHOT_EXTRACTION_VERSION = 4;
+
+/**
  * Snapshot of the latest Primitive[] per sourceId. Persisted next to the
  * progress log so warm runs can serve an up-to-date index even when every
  * source is skipped. Written atomically via tmp + rename.
@@ -1168,8 +1205,8 @@ export class HubHarvester {
 async function loadSnapshot(file: string): Promise<Map<string, Primitive[]>> {
   try {
     const raw = await (await import('node:fs/promises')).readFile(file, 'utf8');
-    const obj = JSON.parse(raw) as { primitivesBySource: Record<string, Primitive[]> };
-    return new Map(Object.entries(obj.primitivesBySource ?? {}));
+    const obj = JSON.parse(raw) as { extractionVersion?: number; primitivesBySource: Record<string, Primitive[]> };
+    return obj.extractionVersion === SNAPSHOT_EXTRACTION_VERSION ? new Map(Object.entries(obj.primitivesBySource ?? {})) : new Map();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return new Map();
@@ -1183,7 +1220,7 @@ async function loadSnapshot(file: string): Promise<Map<string, Primitive[]>> {
 async function saveSnapshot(file: string, snapshot: Map<string, Primitive[]>): Promise<void> {
   const fsPromises = await import('node:fs/promises');
   await fsPromises.mkdir(path.dirname(file), { recursive: true });
-  const obj = { primitivesBySource: Object.fromEntries(snapshot) };
+  const obj = { extractionVersion: SNAPSHOT_EXTRACTION_VERSION, primitivesBySource: Object.fromEntries(snapshot) };
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fsPromises.writeFile(tmp, JSON.stringify(obj), 'utf8');
   await fsPromises.rename(tmp, file);

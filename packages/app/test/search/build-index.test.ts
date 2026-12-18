@@ -20,6 +20,9 @@ import {
 import {
   buildIndex,
 } from '../../src/search/build-index';
+import {
+  searchIndex,
+} from '../../src/search/search-index';
 
 describe('buildIndex', () => {
   let tempDir: string;
@@ -161,6 +164,27 @@ describe('buildIndex', () => {
     expect(second.primitives).toBe(1);
     expect(second.bundles).toBe(1);
     expect(second.report.shortCircuited).toBe(true);
+  });
+
+  it('harvests unchanged sources again when the keyword ranking version changes', async () => {
+    const sourceDir = path.join(tempDir, 'source-version');
+    await fs.promises.mkdir(path.join(sourceDir, 'bundle-v', 'prompts'), { recursive: true });
+    await fs.promises.writeFile(
+      path.join(sourceDir, 'bundle-v', 'deployment-manifest.yml'),
+      'id: bundle-v\nversion: 1.0.0\nname: Bundle V\nitems:\n  - path: prompts/v.prompt.md\n    kind: prompt\n'
+    );
+    // A term past the body preview: only a version 2 index counts it.
+    await fs.promises.writeFile(path.join(sourceDir, 'bundle-v', 'prompts', 'v.prompt.md'), `# Version Prompt\n\n${'filler words here. '.repeat(80)}flamegraphs\n`);
+    const versionIndex = path.join(tempDir, 'version-change.json');
+    const provider = (): CompositeBundleProvider => new CompositeBundleProvider([
+      { sourceId: 'src-v', provider: new LocalFolderBundleProvider({ root: sourceDir, sourceId: 'src-v' }) }
+    ]);
+    await buildIndex({ provider: provider(), outFile: versionIndex, sourceRevisions: { 'src-v': 'sha-v' } });
+
+    await buildIndex({ provider: provider(), outFile: versionIndex, profile: 'bm25-v2', sourceRevisions: { 'src-v': 'sha-v' } });
+
+    const result = await searchIndex({ indexPath: versionIndex, query: { q: 'flamegraphs' } });
+    expect(result.hits.map((hit) => hit.primitive.title)).toEqual(['Version Prompt']);
   });
 
   it('incrementally harvests only changed/added sources and prunes removed sources via sourceRevisions', async () => {

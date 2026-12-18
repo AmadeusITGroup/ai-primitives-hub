@@ -279,6 +279,16 @@ describe('PrimitiveIndex', () => {
     }
   });
 
+  it('re-tokenizes every record when a refresh changes the ranking version', async () => {
+    const provider = (): FakeBundleProvider => new FakeBundleProvider(createFixtureBundles());
+    const refreshed = await PrimitiveIndex.buildFrom(provider());
+    await refreshed.refresh(provider(), { rankingVersion: 2 });
+    const fresh = await PrimitiveIndex.buildFrom(provider(), { rankingVersion: 2 });
+
+    const terms = (idx: PrimitiveIndex): unknown => (idx.toJSON() as { primitives: unknown[] }).primitives;
+    expect(terms(refreshed)).toEqual(terms(fresh));
+  });
+
   it('refresh reports adds/updates/removes and prunes shortlists', async () => {
     const bundles = createFixtureBundles();
     const provider = new FakeBundleProvider(bundles);

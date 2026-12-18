@@ -39,6 +39,9 @@
   // While pending we show a "Searching…" state instead of flashing literal
   // keyword matches, so the final view is always the index's hybrid ranking.
   let semanticSearchPending = false;
+  // Shown under the search box when results do not come from the current
+  // search index (an earlier snapshot, or none while it is built).
+  let searchNotice = '';
   let searchRequestTimer;
   let selectedTab = 'for-you';
   let openVersionDropdownId = null;
@@ -66,6 +69,7 @@
         semanticSearchPending = false;
         indexedBundleKeys = message.bundleKeys;
         indexedSearchQuery = message.bundleKeys === null ? null : currentQuery;
+        searchNotice = currentQuery.trim() ? (message.notice || '') : '';
         updateMarketplaceSummary();
         renderBundles();
       }
@@ -478,6 +482,13 @@
       });
     }
 
+    var noticeElement = document.querySelector('#searchNotice');
+    if (noticeElement) {
+      var showNotice = Boolean(searchValue) && searchNotice !== '';
+      noticeElement.textContent = showNotice ? searchNotice : '';
+      noticeElement.hidden = !showNotice;
+    }
+
     var filteredBundles = getFilteredBundles();
     var updatesCount = document.querySelector('#updatesCount');
     if (updatesCount) {
@@ -601,6 +612,8 @@
     updateSearchClearButton();
     indexedBundleKeys = null;
     indexedSearchQuery = null;
+    // The notice described the results of the previous query; a response for this one sets it again.
+    searchNotice = '';
     clearTimeout(searchRequestTimer);
 
     // Entering a search (empty → typing) switches ordering to relevance so the

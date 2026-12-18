@@ -101,7 +101,9 @@ export class AwesomeCopilotBundleProvider implements BundleProvider {
       version: enumeration.commitSha,
       name: collection.name || collection.id,
       description: collection.description ?? `Harvested from ${this.opts.spec.url}@${this.opts.spec.branch}`,
-      tags: [this.opts.spec.type],
+      // No source-type tag: harvest copies bundle tags to every primitive, where
+      // they are searched. The source type stays on the bundle ref (sourceType).
+      tags: [],
       items: collection.items?.map((item) => ({
         path: item.path,
         kind: item.kind || pathKindHint(item.path)

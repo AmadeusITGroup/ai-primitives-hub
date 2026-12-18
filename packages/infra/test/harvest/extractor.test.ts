@@ -239,6 +239,33 @@ describe('extractFromFile', () => {
     }
   });
 
+  it('records the tags that come only from the bundle manifest', () => {
+    const tagged: ExtractContext = { ref, manifest: { ...manifest, tags: ['org-wide', 'terraform'] } };
+    const own = extractFromFile(tagged, { path: 'tf.prompt.md', content: '---\ntitle: TF\ntags: [terraform]\n---\nBody' });
+    expect(own?.tags).toEqual(['org-wide', 'terraform']);
+    expect(own?.bundleTags).toEqual(['org-wide']);
+    const untagged = extractFromFile(ctx, { path: 'tf.prompt.md', content: '---\ntitle: TF\ntags: [terraform]\n---\nBody' });
+    expect(untagged?.bundleTags).toBeUndefined();
+  });
+
+  it('keeps the whole body as plain text, past the preview', () => {
+    const body = `# Guide\n\n${'Intro text. '.repeat(60)}\n\nUse \`flamegraph\` tooling and **profile** often.`;
+    const result = extractFromFile(ctx, { path: 'guide.prompt.md', content: `---\ntitle: Guide\n---\n${body}` });
+    expect(result?.bodyPreview.length).toBeLessThanOrEqual(400);
+    expect(result?.bodyText).toContain('profile');
+    expect(result?.bodyText).not.toContain('**');
+    expect(result?.bodyText?.length).toBeGreaterThan(600);
+  });
+
+  it('keeps inline code in the body text, and leaves fenced code blocks out', () => {
+    const body = 'Run `flamegraph` on the build.\n\n```sh\nperf record --call-graph dwarf\n```\n';
+    const result = extractFromFile(ctx, { path: 'guide.prompt.md', content: `---\ntitle: Guide\n---\n${body}` });
+    expect(result?.bodyText).toContain('flamegraph');
+    expect(result?.bodyText).not.toContain('`');
+    expect(result?.bodyText).not.toContain('dwarf');
+    expect(result?.bodyPreview).not.toContain('flamegraph');
+  });
+
   it('extracts primitive from file without frontmatter', () => {
     const file: HarvestedFile = {
       path: 'test.prompt.md',
@@ -277,6 +304,12 @@ describe('extractMcpPrimitives', () => {
     tags: ['bundle-tag']
   };
   const ctx: ExtractContext = { ref, manifest };
+
+  it('records the manifest tags of an MCP server primitive as bundle tags, and keeps mcp its own', () => {
+    const [server] = extractMcpPrimitives({ ref, manifest: { ...manifest, mcp: { items: { srv: { command: 'run' } } } } });
+    expect(server.tags).toEqual(['bundle-tag', 'mcp']);
+    expect(server.bundleTags).toEqual(['bundle-tag']);
+  });
 
   it('extracts MCP server primitives', () => {
     const manifestWithMcp: BundleManifest = {

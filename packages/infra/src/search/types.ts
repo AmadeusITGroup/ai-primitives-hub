@@ -85,7 +85,7 @@ export interface SearchQuery {
  * Explanation for a single match in a search hit.
  */
 export interface MatchExplanation {
-  field: 'title' | 'description' | 'tags' | 'bodyPreview';
+  field: 'title' | 'description' | 'tags' | 'bodyPreview' | 'body' | 'bundleTags';
   term: string;
   weight: number;
   contribution: number;
@@ -145,6 +145,22 @@ export interface IndexStats {
 }
 
 /**
+ * Metadata of a persisted index, with the same values `toJSON` writes but
+ * without the primitives and their embeddings.
+ */
+export interface PrimitiveIndexMetadata {
+  schemaVersion: number;
+  builtAt: string;
+  hubId?: string;
+  sourceRevision: string | null;
+  sourceRevisions?: Readonly<Record<string, string>>;
+  searchProfileId: string | null;
+  /** Keyword ranking version, present when it is not 1. */
+  rankingVersion?: import('./ranking').RankingVersion;
+  embeddingsMeta: { provider: string; dim: number; strategy?: string; embeddingStrategy?: string } | null;
+}
+
+/**
  * Refresh report after updating the index.
  */
 export interface RefreshReport {
@@ -176,10 +192,12 @@ export interface BuildOptions {
   changedSourceIds?: ReadonlySet<string>;
   /** Stable app-level search profile that produced this index. */
   searchProfileId?: string;
+  /** Keyword ranking version to build with (see `ranking.ts`). Default: 1. */
+  rankingVersion?: import('./ranking').RankingVersion;
   embeddings?: EmbeddingProvider;
   /** Embedding strategy: `single` keeps one combined vector per primitive; `dual` stores separate metadata and body vectors. Default: `single`. */
   embeddingStrategy?: 'single' | 'dual';
-  /** Cap per-bundle file count to bound runaway sources. Default: 500. */
+  /** Cap per-bundle file count to bound runaway sources. Default: `DEFAULT_MAX_FILES_PER_BUNDLE` (5000). */
   maxFilesPerBundle?: number;
   /** Optional progress/diagnostic log sink. */
   onLog?: (msg: string) => void;

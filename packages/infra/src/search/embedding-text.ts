@@ -32,7 +32,25 @@ function firstWords(text: string, maxWords: number): string {
   return words.slice(0, maxWords).join(' ');
 }
 
-function metadataText(p: Primitive): string {
+/** Options of the keyword ranking version an index is built with. */
+export interface EmbeddingTextOptions {
+  /**
+   * Leave bundle-level tags out and put the description before the tags, so
+   * inherited tags cannot push the description out of the word budget.
+   */
+  separateBundleTags?: boolean;
+}
+
+function ownTags(p: Primitive): string[] {
+  const bundleTags = new Set(p.bundleTags);
+  return p.tags.filter((t) => !bundleTags.has(t));
+}
+
+function metadataText(p: Primitive, opts: EmbeddingTextOptions): string {
+  if (opts.separateBundleTags) {
+    const ordered = [p.title, p.description, ownTags(p).join(' ')].filter((s) => s && s.trim().length > 0);
+    return firstWords(ordered.join('\n'), EMBEDDING_BUDGETS.metadata);
+  }
   const parts = [p.title];
   if (p.tags && p.tags.length > 0) {
     parts.push(p.tags.join(' '));
@@ -56,13 +74,14 @@ function bodyText(p: Primitive): string {
  * exceed the ternlight token window and can benefit from longer full-body
  * summaries when available.
  * @param p - Primitive to embed.
+ * @param opts
  * @returns Text to pass to the embedding provider.
  */
-export function buildEmbeddingText(p: Primitive): string {
+export function buildEmbeddingText(p: Primitive, opts: EmbeddingTextOptions = {}): string {
   const parts = [
     p.title,
     p.description,
-    p.tags.join(' '),
+    (opts.separateBundleTags ? ownTags(p) : p.tags).join(' '),
     p.bodySummary ?? p.bodyPreview
   ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
   return firstWords(parts.join('\n'), EMBEDDING_BUDGETS.total);
@@ -73,14 +92,19 @@ export function buildEmbeddingText(p: Primitive): string {
  * @param p - Primitive to embed.
  * @param strategy - `single` returns one combined text; `dual` returns separate
  *   `metadata` and `body` texts.
+ * @param opts
  * @returns A map from stream name to embedding input text.
  */
-export function buildEmbeddingTexts(p: Primitive, strategy: 'single' | 'dual' = 'single'): Record<string, string> {
+export function buildEmbeddingTexts(
+  p: Primitive,
+  strategy: 'single' | 'dual' = 'single',
+  opts: EmbeddingTextOptions = {}
+): Record<string, string> {
   if (strategy === 'dual') {
     return {
-      metadata: metadataText(p),
+      metadata: metadataText(p, opts),
       body: bodyText(p)
     };
   }
-  return { combined: buildEmbeddingText(p) };
+  return { combined: buildEmbeddingText(p, opts) };
 }

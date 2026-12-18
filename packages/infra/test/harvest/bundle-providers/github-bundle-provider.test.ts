@@ -17,6 +17,9 @@ import {
   GitHubSingleBundleProvider,
 } from '../../../src/harvest/bundle-providers/github-bundle-provider';
 import {
+  harvestBundle,
+} from '../../../src/harvest/harvester';
+import {
   FakeGitHubApi,
 } from '../../helpers/fake-github-api';
 import {
@@ -116,6 +119,11 @@ describe('GitHubSingleBundleProvider', () => {
     expect(manifest.version).toBe('sha1');
     expect(manifest.items?.length).toBe(1);
     expect(manifest.items?.[0].path).toBe('prompts/p.prompt.md');
+    expect(manifest.tags, 'the source type is not a search tag').toEqual([]);
+
+    const [primitive] = await harvestBundle(provider, refs[0]);
+    expect(primitive.tags).not.toContain('github');
+    expect(primitive.bundle.sourceType).toBe('github');
 
     const content = await provider.readFile(refs[0], 'prompts/p.prompt.md');
     expect(content).toMatch(/title: P/);

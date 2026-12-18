@@ -624,9 +624,9 @@ flowchart LR
 ### Index Commands
 | Command | Purpose | Key Options |
 |---------|---------|------------|
-| `index build` | Build index | `--root <path>`, `--out <file>`, `--source-id <id>`, `--embed` |
-| `index harvest` | Harvest from hub | `--hub-repo <repo>`, `--hub-config-file <file>`, `--dry-run`, `--embed` |
-| `index search` | Search primitives | `--query <text>`, `--index <file>`, `--kinds <kinds>`, `--sources <ids>`, `--bundles <ids>`, `--tags <tags>`, `--limit <n>`, `--offset <n>`, `--installed-only`, `--install`, `--ranking <bm25\|hybrid>` |
+| `index build` | Build index | `--root <path>`, `--out <file>`, `--source-id <id>`, `--embed`, `--profile <id>` |
+| `index harvest` | Harvest from hub | `--hub-repo <repo>`, `--hub-config-file <file>`, `--dry-run`, `--embed`, `--profile <id>` |
+| `index search` | Search primitives | `--query <text>`, `--index <file>`, `--kinds <kinds>`, `--sources <ids>`, `--bundles <ids>`, `--tags <tags>`, `--limit <n>`, `--offset <n>`, `--installed-only`, `--install`, `--ranking <bm25\|hybrid\|multi>`, `--profile <id>` |
 | `search` | Search alias | Same as `index search` |
 | `index shortlist new` | Create shortlist | `--name <name>`, `--index <file>` |
 | `index shortlist add` | Add to shortlist | `--id <shortlist-id>`, `--primitive <primitive-id>`, `--index <file>` |
@@ -635,8 +635,8 @@ flowchart LR
 | `index export` | Export profile | `--shortlist <id>`, `--profile-id <id>`, `--out-dir <dir>`, `--index <file>` |
 | `index stats` | Show statistics | `--index <file>` |
 | `index report` | Generate report | `--index <file>`, `--out <file>` |
-| `index eval` | Evaluate search | `--queries <file>`, `--index <file>` |
-| `index bench` | Benchmark | `--index <file>`, `--queries <file>` |
+| `index eval` | Evaluate search with the index's search profile | `--gold <file>`, `--index <file>`, `--profile <id>` |
+| `index bench` | Time searches with the index's search profile | `--gold <file>`, `--index <file>`, `--profile <id>`, `--iterations <n>` |
 
 ### Install/Uninstall Commands
 | Command | Purpose | Key Options |

@@ -133,7 +133,7 @@ items:
     expect(manifest.version).toBe('sha1');
     expect(manifest.name).toBe('Test Collection');
     expect(manifest.description).toBe('A test collection');
-    expect(manifest.tags).toEqual(['awesome-copilot']);
+    expect(manifest.tags, 'the source type is not a search tag').toEqual([]);
     expect(manifest.items?.length).toBe(1);
     expect(manifest.items?.[0].path).toBe('prompts/hello.prompt.md');
   });
