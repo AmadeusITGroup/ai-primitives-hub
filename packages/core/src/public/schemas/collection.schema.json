@@ -110,8 +110,39 @@
             "items": {
               "type": "string"
             }
+          },
+          "evals": {
+            "description": "Optional evaluation case file for a skill, shipped with the release as metadata",
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "description": "Path to a skill-eval case file, relative to the repository root"
+              },
+              {
+                "type": "object",
+                "description": "Case file for an evaluation framework named explicitly",
+                "required": ["path", "framework"],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Path to the case file, relative to the repository root"
+                  },
+                  "framework": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "description": "Evaluation framework that reads the case file",
+                    "examples": ["skill-eval"]
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
           }
         },
+        "if": { "required": ["evals"] },
+        "then": { "properties": { "kind": { "const": "skill" } } },
         "additionalProperties": false
       }
     },

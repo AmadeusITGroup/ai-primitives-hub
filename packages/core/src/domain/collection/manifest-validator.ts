@@ -29,12 +29,18 @@ import {
   isSourceAwareManifestIdMatch,
 } from '../bundle/id';
 import {
+  validateEvalSummary,
+} from '../evals/validate-eval-summary';
+import {
   categoryOf,
 } from '../install/category';
 import {
   isPrimitiveKind,
   normalizePrimitiveKind,
 } from '../primitive/types';
+import {
+  RegistryError,
+} from '../registry-error';
 import {
   RELEASE_DEPLOYMENT_MANIFEST_FORMAT_VERSION,
   type ReleaseDeploymentManifest,
@@ -145,6 +151,16 @@ export const validateManifest = (
         `${MANIFEST_FILENAME} missing or empty "${k}" field`,
         'BUNDLE.MANIFEST_INVALID'
       );
+    }
+  }
+  if (m.evals !== undefined) {
+    try {
+      validateEvalSummary(m.evals);
+    } catch (error) {
+      if (!(error instanceof RegistryError)) {
+        throw error;
+      }
+      delete m.evals;
     }
   }
   const id = m.id as string;
@@ -464,6 +480,27 @@ const validateReleaseItems = (
     validateOptionalString(rawItem.name, `${prefix}.name`);
     validateOptionalString(rawItem.description, `${prefix}.description`);
     validateOptionalStringArray(rawItem.tags, `${prefix}.tags`);
+    if (rawItem.evals !== undefined) {
+      try {
+        if (rawItem.kind !== 'skill' || !isRecord(rawItem.evals)) {
+          throw invalidManifest(`${prefix}.evals must be an object on a skill`);
+        }
+        const evalPath = readCanonicalBundlePath(rawItem.evals.path, `${prefix}.evals.path`);
+        assertMetadataInventoryPath(evalPath, `${prefix}.evals.path`, inventory);
+        const sourcePath = readCanonicalBundlePath(rawItem.evals.sourcePath, `${prefix}.evals.sourcePath`);
+        if (/^[a-z]:/i.test(sourcePath) || sourcePath.includes('\0')) {
+          throw invalidManifest(`${prefix}.evals.sourcePath must be a safe repo-relative path`);
+        }
+        if (!isNonEmptyString(rawItem.evals.framework) || !rawItem.evals.framework.trim()) {
+          throw invalidManifest(`${prefix}.evals.framework must be a non-empty string`);
+        }
+      } catch (error) {
+        if (!(error instanceof ManifestValidationError)) {
+          throw error;
+        }
+        delete rawItem.evals;
+      }
+    }
   }
 };
 

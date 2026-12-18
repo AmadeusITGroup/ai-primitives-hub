@@ -18,6 +18,13 @@ export interface ReleaseSourceTree {
    */
   readFile(repositoryPath: string): Promise<Uint8Array>;
   /**
+   * Read a regular file confined to the source repository. Revisioned trees
+   * reject Git symlinks; working trees reject leaf symlinks and require
+   * resolved parent directories to remain inside the root.
+   * @param repositoryPath Repo-relative path of the file.
+   */
+  readRegularFile(repositoryPath: string): Promise<Uint8Array>;
+  /**
    * List files under a repo-relative directory.
    * @param repositoryDirectory Repo-relative directory (`'.'` for the root).
    * @param options Listing options; recursive by default.

@@ -6,11 +6,8 @@
  * immutable Git revision, and the pre-`formatVersion` legacy compatibility
  * release read from the working tree.
  *
- * This is the packages-side reference implementation, ported from the
- * legacy `lib/` package module `lib/src/release-manifest.ts` (and
- * `lib/src/bundle-id.ts`, superseded by `domain/bundle/id.ts`). `lib/` is legacy and intentionally left
- * unchanged, so the two copies may coexist; behavior here (error messages,
- * manifest key order, YAML format) is kept byte-identical to that source.
+ * The separately published `lib/src/release-manifest.ts` mirrors release-format
+ * behavior; keep the two implementations in lockstep until lib is retired.
  *
  * Each archive entry carries the permission bits to write: installable files
  * the source tree reports as executable get {@link RELEASE_EXECUTABLE_FILE_MODE},
@@ -36,13 +33,19 @@ import {
   isPrimitiveKind,
   normalizePrimitiveKind,
 } from '../primitive/types';
+import {
+  RegistryError,
+} from '../registry-error';
 import type {
   Collection,
   CollectionItem,
   ReleaseManifestFileRole,
 } from './types';
 import {
+  evalCasesOverlap,
+  normalizeEvalFileReference,
   normalizeRepoRelativePath,
+  validateEvalFileBytes,
 } from './validate';
 
 /** Error message used when governed release evidence is incomplete. */
@@ -77,6 +80,8 @@ export interface ReleaseManifestPlan {
   entries: ReleaseArchiveEntry[];
   collectionPath: string;
   readmeSourcePath?: string;
+  evalsAssets?: { path: string; bytes: Uint8Array }[];
+  evalCaseFiles?: { itemId: string; sourcePath: string; framework: string; bytes: Uint8Array }[];
 }
 
 /** Inputs resolved by a command before planning a release. */
@@ -147,10 +152,20 @@ export async function createReleaseManifestPlan(
   const revision = sourceTree.revision;
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
-  const itemEntries = await collectItemEntries(sourceTree, items);
+  assertUniqueEvalItemIds(items, false);
+  const evals = await planEvalCases(sourceTree, items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
+  const itemEntries = await collectItemEntries(sourceTree, items, evals);
   const canonicalItems: Record<string, unknown>[] = [];
-  for (const item of items) {
-    canonicalItems.push(await createCanonicalItem(sourceTree, item));
+  for (const [index, item] of items.entries()) {
+    const canonical = await createCanonicalItem(sourceTree, item);
+    const cases = evals[index];
+    if (cases) {
+      canonical.evals = { path: cases.archivePath, sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    canonicalItems.push(canonical);
   }
   const legacyItems = canonicalItems.map((item) => createLegacyItem(item));
 
@@ -164,6 +179,12 @@ export async function createReleaseManifestPlan(
       mode: RELEASE_FILE_MODE
     }
   ];
+
+  for (const cases of evals) {
+    if (cases) {
+      entries.push({ path: cases.archivePath, role: 'metadata', bytes: cases.bytes, mode: RELEASE_FILE_MODE });
+    }
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   let readmePath: string | undefined;
@@ -231,6 +252,7 @@ export async function createReleaseManifestPlan(
     manifest,
     entries: sortByPath(entries),
     collectionPath,
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
     ...(readmeSourcePath === null ? {} : { readmeSourcePath })
   };
 }
@@ -266,17 +288,27 @@ export async function createLegacyReleaseManifestPlan(
 
   const packageMetadata = (options.packageMetadata ?? await readPackageMetadata(workingTree)) as PackageMetadata;
   const items = Array.isArray(collection.items) ? collection.items : [];
+  assertUniqueEvalItemIds(items, true);
+  const evals = await planEvalCases(workingTree, items);
+  const evalCaseFiles = evals.flatMap((cases) => cases
+    ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
+    : []);
   const prompts: Record<string, unknown>[] = [];
   const entriesByPath = new Map<string, ReleaseArchiveEntry>();
 
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const itemPath = normalizeRepoRelativePath(item.path);
     const itemBytes = await workingTree.readFile(itemPath);
-    prompts.push(createLegacyManifestItem(item, itemPath, decodeUtf8(itemBytes)));
+    const prompt = createLegacyManifestItem(item, itemPath, decodeUtf8(itemBytes));
+    const cases = evals[index];
+    if (cases) {
+      prompt.evals = { sourcePath: cases.sourcePath, framework: cases.framework };
+    }
+    prompts.push(prompt);
     const kind = normalizePrimitiveKind(item.kind.trim()) ?? item.kind.trim().toLowerCase();
 
     for (const entryPath of await resolveLegacyItemPaths(workingTree, itemPath, kind)) {
-      if (!entriesByPath.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entriesByPath.has(entryPath)) {
         entriesByPath.set(entryPath, {
           path: entryPath,
           role: 'installable',
@@ -289,6 +321,12 @@ export async function createLegacyReleaseManifestPlan(
 
   const entries = sortByPath([...entriesByPath.values()]);
   assertUniqueArchivePaths(entries);
+  const evalsAssets = evals.flatMap((cases) => cases
+    ? [{ path: `${collection.id}.${cases.itemId}.${path.posix.basename(cases.sourcePath)}`, bytes: cases.bytes }]
+    : []);
+  if (new Set(evalsAssets.map((asset) => asset.path)).size !== evalsAssets.length) {
+    throw new Error('Release contains duplicate eval asset names');
+  }
 
   const readmeSourcePath = resolveCollectionReadmePath(collection);
   const mcpServers = collection.mcpServers ?? collection.mcp?.items;
@@ -315,7 +353,9 @@ export async function createLegacyReleaseManifestPlan(
     manifest,
     entries,
     collectionPath,
-    ...(readmeSourcePath === null ? {} : { readmeSourcePath })
+    ...(evalCaseFiles.length === 0 ? {} : { evalCaseFiles }),
+    ...(readmeSourcePath === null ? {} : { readmeSourcePath }),
+    ...(evalsAssets.length === 0 ? {} : { evalsAssets })
   };
 }
 
@@ -363,6 +403,59 @@ export function assertImmutableRevision(revision: string): string {
 const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const decodeUtf8 = (bytes: Uint8Array): string => utf8Decoder.decode(bytes);
 
+interface PlannedEvalCases {
+  itemId: string;
+  itemDirectory: string;
+  sourcePath: string;
+  archivePath: string;
+  framework: string;
+  bytes: Uint8Array;
+}
+
+const planEvalCases = async (tree: ReleaseSourceTree, items: CollectionItem[]): Promise<(PlannedEvalCases | undefined)[]> => {
+  const planned: (PlannedEvalCases | undefined)[] = [];
+  for (const item of items) {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      planned.push(undefined);
+      continue;
+    }
+    const itemDirectory = path.posix.dirname(normalizeRepoRelativePath(item.path));
+    const conflict = evalCasesOverlap(item, reference, items);
+    if (conflict) {
+      throw new RegistryError({ code: 'BUNDLE.INVALID_EVAL_CASES', message: conflict });
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await tree.readRegularFile(reference.path);
+    } catch (error) {
+      throw new RegistryError({
+        code: 'BUNDLE.INVALID_EVAL_CASES',
+        message: `Cannot read evaluation cases at "${reference.path}": ${error instanceof Error ? error.message : String(error)}`,
+        hint: 'Use a regular cases file inside the repository and commit it before building.',
+        cause: error
+      });
+    }
+    validateEvalFileBytes(bytes, reference.framework);
+    const itemId = generateItemId(normalizeRepoRelativePath(item.path), 'skill');
+    planned.push({
+      itemId,
+      itemDirectory,
+      sourcePath: reference.path,
+      archivePath: `metadata/evals/${itemId}/${path.posix.basename(reference.path)}`,
+      framework: reference.framework,
+      bytes
+    });
+  }
+  return planned;
+};
+
+const isEvalSource = (filePath: string, evals: (PlannedEvalCases | undefined)[]): boolean =>
+  evals.some((cases) => cases !== undefined && (filePath === cases.sourcePath
+    || (cases.framework === 'skill-eval'
+      && path.posix.dirname(cases.sourcePath) !== cases.itemDirectory
+      && filePath.startsWith(`${path.posix.join(path.posix.dirname(cases.sourcePath), 'files')}/`))));
+
 const resolveSourceRepository = async (
   sources: ReleaseSourceReader,
   repoRoot: string,
@@ -378,7 +471,8 @@ const resolveSourceRepository = async (
 
 const collectItemEntries = async (
   sourceTree: ReleaseSourceTree,
-  items: CollectionItem[]
+  items: CollectionItem[],
+  evals: (PlannedEvalCases | undefined)[]
 ): Promise<ReleaseArchiveEntry[]> => {
   const entries = new Map<string, ReleaseArchiveEntry>();
   for (const item of items) {
@@ -388,7 +482,7 @@ const collectItemEntries = async (
       ? await listInstallableDirectoryFiles(sourceTree, path.posix.dirname(itemPath))
       : [itemPath];
     for (const entryPath of paths) {
-      if (!entries.has(entryPath)) {
+      if (!isEvalSource(entryPath, evals) && !entries.has(entryPath)) {
         entries.set(entryPath, {
           path: entryPath,
           role: 'installable',
@@ -602,6 +696,23 @@ const assertUniqueArchivePaths = (entries: ReleaseArchiveEntry[]): void => {
       throw new Error(`Release archive contains duplicate path: ${entry.path}`);
     }
     seen.add(entry.path);
+  }
+};
+
+const assertUniqueEvalItemIds = (items: CollectionItem[], legacy: boolean): void => {
+  if (!items.some((item) => item.evals !== undefined)) {
+    return;
+  }
+  const seen = new Map<string, boolean>();
+  for (const item of items) {
+    const rawKind = item.kind.trim().toLowerCase();
+    const kind = legacy ? rawKind : (normalizePrimitiveKind(rawKind) ?? rawKind);
+    const id = generateItemId(normalizeRepoRelativePath(item.path), kind);
+    const hasEvals = item.evals !== undefined;
+    if (seen.has(id) && (hasEvals || seen.get(id))) {
+      throw new Error(`Release manifest contains duplicate item id: ${id}`);
+    }
+    seen.set(id, hasEvals);
   }
 };
 

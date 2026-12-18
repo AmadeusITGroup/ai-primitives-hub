@@ -1,0 +1,148 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/AmadeusITGroup/ai-primitives-hub/schemas/eval-summary.schema.json",
+  "title": "Evaluation summary",
+  "description": "Framework-neutral evaluation results for collection items. Readers ignore unknown fields; additive fields retain schemaVersion 1, while breaking changes require a schemaVersion bump.",
+  "type": "object",
+  "required": ["schemaVersion", "items"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "items": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/definitions/item" }
+    }
+  },
+  "definitions": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*//)(?!.*/$).+$"
+    },
+    "rate": { "type": "number", "minimum": 0, "maximum": 1 },
+    "nullableRate": { "oneOf": [{ "$ref": "#/definitions/rate" }, { "type": "null" }] },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "item": {
+      "type": "object",
+      "required": ["kind", "framework", "suite", "latest", "history"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["prompt", "instruction", "chat-mode", "agent", "skill", "plugin", "hook", "mcp-server", "steering", "spec", "command", "rule", "output-style", "tool", "power", "knowledge", "playbook"]
+        },
+        "framework": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "version": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "url": { "type": "string", "format": "uri", "pattern": "^(?=[\\x21-\\x7e]+(?![\\s\\S]))[hH][tT][tT][pP][sS]://(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s/@:?#\\\\]+)(?::(?:0*[0-9]{1,4}|0*[1-5][0-9]{4}|0*6[0-4][0-9]{3}|0*65[0-4][0-9]{2}|0*655[0-2][0-9]|0*6553[0-5]))?(?:[/?#][^\\s]*)?(?![\\s\\S])" }
+          }
+        },
+        "suite": {
+          "type": "object",
+          "required": ["evalCount", "sha256"],
+          "properties": {
+            "evalCount": { "$ref": "#/definitions/count" },
+            "sha256": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "path": { "$ref": "#/definitions/path" },
+            "sourcePath": { "$ref": "#/definitions/path" }
+          }
+        },
+        "latest": { "$ref": "#/definitions/run" },
+        "history": { "type": "array", "items": { "$ref": "#/definitions/history" } }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["iteration", "date", "evalsRun", "harness", "models", "passRate", "blindComparison", "usage", "reportUrl"],
+      "properties": {
+        "iteration": { "$ref": "#/definitions/count" },
+        "date": { "type": "string" },
+        "evalsRun": { "$ref": "#/definitions/count" },
+        "harness": { "type": "string" },
+        "models": { "type": "array", "items": { "type": "string" } },
+        "passRate": {
+          "type": "object",
+          "required": ["withItem", "baseline", "previous"],
+          "properties": {
+            "withItem": { "$ref": "#/definitions/rate" },
+            "baseline": { "$ref": "#/definitions/nullableRate" },
+            "previous": { "$ref": "#/definitions/nullableRate" }
+          }
+        },
+        "blindComparison": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["mode", "itemWins", "baselineWins", "ties"],
+              "properties": {
+                "mode": { "enum": ["baseline", "regression"] },
+                "itemWins": { "$ref": "#/definitions/count" },
+                "baselineWins": { "$ref": "#/definitions/count" },
+                "ties": { "$ref": "#/definitions/count" }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "usage": {
+          "type": "object",
+          "required": ["totalTokens", "durationSeconds"],
+          "properties": {
+            "totalTokens": { "oneOf": [{ "$ref": "#/definitions/count" }, { "type": "null" }] },
+            "durationSeconds": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "reportUrl": { "type": ["string", "null"] },
+        "activation": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["shouldTrigger", "shouldNotTrigger"],
+              "properties": {
+                "shouldTrigger": { "$ref": "#/definitions/activationCounts" },
+                "shouldNotTrigger": { "$ref": "#/definitions/activationCounts" }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "trials": {
+          "type": "object",
+          "required": ["count", "passRateWithItem", "passRateBaseline"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 2, "maximum": 9007199254740991 },
+            "passRateWithItem": { "$ref": "#/definitions/range" },
+            "passRateBaseline": { "oneOf": [{ "$ref": "#/definitions/range" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
+    "activationCounts": {
+      "description": "triggered must not exceed total.",
+      "type": "object",
+      "required": ["total", "triggered"],
+      "properties": { "total": { "$ref": "#/definitions/count" }, "triggered": { "$ref": "#/definitions/count" } }
+    },
+    "range": {
+      "description": "min must not exceed max.",
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": { "min": { "$ref": "#/definitions/rate" }, "max": { "$ref": "#/definitions/rate" } }
+    },
+    "history": {
+      "type": "object",
+      "required": ["iteration", "date", "itemVersion", "evalsRun", "passRateWithItem", "passRateBaseline", "totalTokens"],
+      "properties": {
+        "iteration": { "$ref": "#/definitions/count" },
+        "date": { "type": "string" },
+        "itemVersion": { "type": ["string", "null"] },
+        "evalsRun": { "$ref": "#/definitions/count" },
+        "passRateWithItem": { "$ref": "#/definitions/rate" },
+        "passRateBaseline": { "$ref": "#/definitions/nullableRate" },
+        "totalTokens": { "oneOf": [{ "$ref": "#/definitions/count" }, { "type": "null" }] }
+      }
+    }
+  }
+}
