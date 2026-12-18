@@ -635,6 +635,17 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(stored?.version, '0.9.0');
   });
 
+  test('a prompt without a type is a prompt whatever the bundle is called, as in the CLI', async () => {
+    const files = {
+      'deployment-manifest.yml': 'id: agents\nversion: 1.0.0\nname: Agents\nprompts:\n  - { id: notes, file: prompts/notes.md }\n',
+      'prompts/notes.md': '# Notes\n'
+    };
+
+    await manager.getBundleInstaller().installFromBuffer(profileBundle('agents'), profileZip(files), { scope: 'user' }, 'local');
+
+    assert.ok(isOnDisk(userFile('.copilot/prompts/notes.prompt.md')), 'installed as a prompt');
+  });
+
   test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {
     await installForProfile();
     (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Keep Existing' as any);
