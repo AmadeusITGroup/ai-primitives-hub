@@ -31,6 +31,9 @@ import {
   type SourceAdapterFactoryDeps,
 } from '../registry/create-source-adapter';
 import {
+  sharedDestinationFindings,
+} from '../registry/profile-shared-destinations';
+import {
   type DeepHubConfigValidationResult,
   type HubValidationProgress,
   validateHubConfigContent,
@@ -128,6 +131,8 @@ export class HubConfigEditorService {
       }
       const yamlBundles = Array.isArray(profMeta.profile.bundles) ? profMeta.profile.bundles : [];
       const usedYamlIndices = new Set<number>();
+      // The YAML index of each bundle id, for profile-level findings about bundles.
+      const yamlIndexById = new Map<string, number>();
 
       profResult.bundles.forEach((bResult, bIdx) => {
         let yamlBundleIdx = yamlBundles.findIndex(
@@ -142,6 +147,7 @@ export class HubConfigEditorService {
           usedYamlIndices.add(yamlBundleIdx);
         }
 
+        yamlIndexById.set(bResult.bundleId, yamlBundleIdx);
         const bundleRange = nodeRanges.get(`profiles.${profMeta.index}.bundles.${yamlBundleIdx}.id`)
           ?? nodeRanges.get(`profiles.${profMeta.index}.bundles.${yamlBundleIdx}`);
         if (!bResult.valid) {
@@ -174,6 +180,22 @@ export class HubConfigEditorService {
           });
         }
       });
+      // Files two bundles of the profile both install (#760): shown on each of those bundles.
+      for (const finding of sharedDestinationFindings(profResult.profileId, profResult.sharedDestinations)) {
+        for (const bundleId of finding.bundles) {
+          const yamlBundleIdx = yamlIndexById.get(bundleId);
+          if (yamlBundleIdx === undefined) {
+            continue;
+          }
+          deepDiags.push({
+            code: 'HUB_PROFILE_SHARED_FILE',
+            severity: 'warning',
+            message: finding.message,
+            jsonPath: ['profiles', profMeta.index, 'bundles', yamlBundleIdx, 'id'],
+            range: nodeRanges.get(`profiles.${profMeta.index}.bundles.${yamlBundleIdx}.id`)
+          });
+        }
+      }
     }
 
     this.lastDeepDiagnostics = deepDiags;

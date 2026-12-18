@@ -353,7 +353,8 @@ suite('RepositoryScopeService', () => {
 
       const conflicts = await service.planConflicts('test-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] });
 
-      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'unrecorded-file' }]);
+      // With the bundle's own file, to compare the two (#761).
+      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'unrecorded-file', source: path.join(bundlePath, 'test.prompt.md') }]);
     });
 
     test('planConflicts reports a file another bundle owns, with its owner', async () => {
@@ -362,7 +363,29 @@ suite('RepositoryScopeService', () => {
 
       const conflicts = await service.planConflicts('test-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] });
 
-      assert.deepStrictEqual(conflicts, [{ path: promptPath(), reason: 'owned-by-another-bundle', ownerBundleId: 'other-bundle' }]);
+      assert.deepStrictEqual(conflicts, [{
+        path: promptPath(), reason: 'owned-by-another-bundle', ownerBundleId: 'other-bundle', source: path.join(bundlePath, 'test.prompt.md')
+      }]);
+    });
+
+    test('planConflicts refuses two items that would be one file, naming both (#779)', async () => {
+      const bundlePath = path.join(tempDir, 'bundles', 'dup-bundle');
+      fs.mkdirSync(path.join(bundlePath, 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'first.md'), '# First');
+      fs.writeFileSync(path.join(bundlePath, 'prompts', 'second.md'), '# Second');
+      fs.writeFileSync(path.join(bundlePath, 'deployment-manifest.yml'), [
+        'id: dup-bundle',
+        'version: "1.0.0"',
+        'prompts:',
+        '  - {id: hello, name: A, file: prompts/first.md, type: prompt}',
+        '  - {id: hello.prompt, name: B, file: prompts/second.md, type: prompt}'
+      ].join('\n'));
+
+      await assert.rejects(
+        service.planConflicts('dup-bundle', '1.0.0', bundlePath, { forcePaths: [], declinedPaths: [] }),
+        (error: Error & { code?: string }) => error.code === 'BUNDLE.MANIFEST_INVALID'
+          && error.message.includes('items "prompts/first.md" and "prompts/second.md" would both be installed as prompts/hello.prompt.md')
+      );
     });
 
     test('planConflicts leaves out destinations already decided', async () => {

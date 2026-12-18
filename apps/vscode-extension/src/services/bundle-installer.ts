@@ -14,6 +14,7 @@ import {
   createHash,
 } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   promisify,
@@ -220,6 +221,8 @@ interface HostInstallToRecord {
 interface RepositoryDestinations {
   choices: DestinationChoices;
   record: Pick<HostInstallToRecord, 'declined' | 'takeOverPaths'>;
+  /** Kept files to open next to the bundle's version once installed (#761). */
+  merge: { path: string; source: string }[];
 }
 
 /**
@@ -329,12 +332,12 @@ export class BundleInstaller {
    */
   private async askDestinations(
     bundle: Bundle,
-    conflicts: readonly InstallDestinationConflict[],
+    conflicts: readonly (InstallDestinationConflict & { source?: string })[],
     root: string,
     forcePaths: readonly string[],
     earlier: readonly DeclinedDestination[]
   ): Promise<RepositoryDestinations> {
-    let choice: DestinationConflictChoice = { replace: [], keep: [] };
+    let choice: DestinationConflictChoice<InstallDestinationConflict & { source?: string }> = { replace: [], keep: [] };
     if (conflicts.length > 0) {
       const answer = await chooseDestinationConflicts(bundle.name, conflicts, root);
       if (answer === undefined) {
@@ -356,8 +359,33 @@ export class BundleInstaller {
       record: {
         declined: [...earlier, ...kept],
         takeOverPaths: choice.replace.filter((conflict) => conflict.reason === 'owned-by-another-bundle').map((conflict) => conflict.path)
-      }
+      },
+      merge: (choice.merge ?? []).flatMap((conflict) => conflict.source === undefined ? [] : [{ path: conflict.path, source: conflict.source }])
     };
+  }
+
+  /**
+   * Open each kept file the user chose to merge next to the bundle's version
+   * of it (#761): the bundle's file on the left, theirs on the right, where
+   * they copy what they want. The install keeps their file either way.
+   * @param bundle - Bundle installed.
+   * @param merge - Kept files and the bundle's file for each.
+   */
+  private async openMerges(bundle: Bundle, merge: readonly { path: string; source: string }[]): Promise<void> {
+    for (const file of merge) {
+      try {
+        await vscode.commands.executeCommand(
+          'vscode.diff',
+          vscode.Uri.file(file.source),
+          vscode.Uri.file(file.path),
+          `${path.basename(file.path)}: ${bundle.name} ↔ yours`,
+          // A preview tab would be replaced by the next file's comparison.
+          { preview: false }
+        );
+      } catch (error) {
+        this.logger.warn(`Could not open ${file.path} next to the version from ${bundle.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   /** The repository scope service for the open workspace, wired to the shared record. */
@@ -541,6 +569,32 @@ export class BundleInstaller {
         return undefined;
       }
       throw error;
+    }
+  }
+
+  /**
+   * Refuse a user-scope bundle whose items would be one file, from its archive,
+   * before anything is removed or written.
+   * @param bundle - Bundle to install.
+   * @param bundleBuffer - Its archive.
+   * @throws {TargetWriteCollisionError} Naming both items and the destination.
+   */
+  private async assertNoUserCollisions(bundle: Bundle, bundleBuffer: Buffer): Promise<void> {
+    const files = await new ZipBundleExtractor().extract(bundleBuffer);
+    const manifest = files.get('deployment-manifest.yml');
+    if (manifest === undefined) {
+      return;
+    }
+    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aph-update-check-'));
+    try {
+      for (const [entryPath, bytes] of files) {
+        const outPath = resolveContainedPath(folder, entryPath, 'bundle file path');
+        await ensureDirectory(path.dirname(outPath));
+        await writeFile(outPath, Buffer.from(bytes));
+      }
+      await this.copilotSync.assertNoCollisions(bundle.id, folder);
+    } finally {
+      await fs.promises.rm(folder, { recursive: true, force: true });
     }
   }
 
@@ -1517,6 +1571,10 @@ export class BundleInstaller {
             await this.restoreCacheFiles(replacedInCache);
             throw error;
           });
+        if (options.scope === 'user' && user === undefined) {
+          // Without the shared user record (WSL) nothing is planned, but two items on one place are still refused (#779).
+          await this.copilotSync.assertNoCollisions(bundle.id, installDir);
+        }
         if (inPlace?.replacedMcpServersOf !== undefined) {
           await this.uninstallMcpServers(inPlace.replacedMcpServersOf, options.scope);
         }
@@ -1549,6 +1607,7 @@ export class BundleInstaller {
             const written = await repoService.syncBundle(bundle.id, installDir, { commitMode: options.commitMode, destinations: destinations.choices });
             await this.recordRepositoryInstall(bundle, repository, written, repoService.routeKeysFor(manifest), inPlace, contentOf(), destinations.record);
           });
+          await this.openMerges(bundle, destinations.merge);
         } else if (user && userDestinations !== undefined) {
           // The user record is the store of this install: RegistryStorage is not written.
           const destinations = userDestinations;
@@ -1558,6 +1617,7 @@ export class BundleInstaller {
             });
             await this.recordUserInstall(bundle, user, written, contentOf(), destinations.record);
           });
+          await this.openMerges(bundle, destinations.merge);
           installed.recordOrigin = 'install-record';
         } else {
           await this.getScopeService(options.scope).syncBundle(bundle.id, installDir, { commitMode: options.commitMode });
@@ -1696,6 +1756,10 @@ export class BundleInstaller {
         );
       }
 
+      if (installed.scope === 'user' && resolvedSourceType !== 'skills' && resolvedSourceType !== 'local-skills') {
+        // Refused here rather than after the uninstall, so the installed version stays.
+        await this.assertNoUserCollisions(bundle, bundleBuffer);
+      }
       // Uninstall old version
       await this.uninstall(installed);
 

@@ -42,6 +42,7 @@ import {
   type LockfileSourceEntry,
   mergeRollbackSnapshots,
   type MigrationReport,
+  nothingPlacedWarning,
   type ProfileLifecycleDeps,
   readLockfile,
   type RecordHubInput,
@@ -109,12 +110,14 @@ import {
   prepareRecordForTarget,
   prepareRecordSelection,
   prepareUninstallForTarget,
+  recordedSkips,
+  recordedSkipsOf,
   recordHubOf,
   recordRepositoryInstall,
   recordRepositoryUninstall,
   RegistryError,
-  rememberDeclines,
-  type RememberedDeclines,
+  rememberChoices,
+  type RememberedChoices,
   renderMigration,
   renderRecordLine,
   requireActiveHubOrFail,
@@ -468,7 +471,7 @@ const skippedWarnings = (skipped: readonly ProfileSkippedContent[]): string[] =>
  * The `Skipped:` block of the text output; empty when nothing was skipped.
  * @param skipped - Skipped items.
  */
-const renderProfileSkipped = (skipped: readonly ProfileSkippedContent[] | undefined): string =>
+export const renderProfileSkipped = (skipped: readonly ProfileSkippedContent[] | undefined): string =>
   skipped === undefined || skipped.length === 0
     ? ''
     : `  Skipped:\n${skipped.map((item) => `    - ${item.bundleId} (${item.target}): ${item.path}: ${item.reason}\n`).join('')}`;
@@ -526,7 +529,7 @@ interface ProfileBundleFailure {
  * @param sourceAwareDependencyCache
  * @param record - The target's prepared install record; its MCP servers are checked before any file is written.
  * @param options - How to write the bundle.
- * @param remembered - Files the target's entries declined before a profile's bundles were removed.
+ * @param remembered - Files the target's entries declined, and items they skipped, before a profile's bundles were removed.
  * @returns The written files and lockfile entries on success, or a failure reason.
  */
 async function activateBundleForTarget(
@@ -540,7 +543,7 @@ async function activateBundleForTarget(
   sourceAwareDependencyCache?: SourceAwareInstallDependencyCache,
   record?: PreparedRepositoryRecord,
   options: ProfileWriteOptions = {},
-  remembered?: RememberedDeclines
+  remembered?: RememberedChoices
 ): Promise<ActivateBundleOutcome> {
   const force = options.force === true;
   const src = sources[bundleRef.source];
@@ -596,14 +599,21 @@ async function activateBundleForTarget(
       ? []
       : [
         ...await declinedDestinations(record, bundleRef.id, manifest.version, target.type),
-        ...await stillDeclined(ctx, remembered?.(bundleRef.id, manifest.version, target.type) ?? [])
+        ...await stillDeclined(ctx, remembered?.declined(bundleRef.id, manifest.version, target.type) ?? [])
       ].filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = [...new Set([
+      ...await recordedSkips(record, bundleRef.id, manifest.version, target.type),
+      ...(remembered?.skipped(bundleRef.id, manifest.version, target.type) ?? [])
+    ])];
     const { installableFiles: targetFiles, result, declined, skipped } = await writeBundleForInstall(
       writer,
       target,
       files,
       manifest,
-      { skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: options.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
     const entry: LockfileBundleEntry = {
       version: manifest.version,
@@ -761,6 +771,8 @@ export interface ProfileActivationResult {
   migrations: MigrationReport[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   warnings: string[];
 }
 
@@ -798,10 +810,10 @@ export async function runProfileActivation(
   // and drops that flag). Deactivate every tracked profile first, including
   // this one when it is re-activated (`apply`), so bundles it no longer
   // lists are removed. Their migration reports and warnings join this output.
-  // Read first: the deactivation removes the entries that keep the files the user declined.
-  const remembered = new Map<string, RememberedDeclines>();
+  // Read first: the deactivation removes the entries that keep the files the user declined and the items skipped.
+  const remembered = new Map<string, RememberedChoices>();
   for (const target of effectiveTargets) {
-    remembered.set(target.name, await rememberDeclines(ctx, target));
+    remembered.set(target.name, await rememberChoices(ctx, target));
   }
   const prior: ProfileDeactivationReport[] = [];
   for (const prev of await built.activations.listAll()) {
@@ -846,6 +858,7 @@ export async function runProfileActivation(
     written: sync.report.written,
     failures: sync.report.failures,
     skipped: sync.report.skipped,
+    nothingPlaced: sync.report.nothingPlaced,
     records: [...prior.flatMap((removed) => removed.records), ...sync.report.records],
     migrations: [...prior.flatMap((removed) => removed.migrations), ...sync.report.migrations],
     warnings: [
@@ -1073,6 +1086,8 @@ interface TargetProfileSyncReport {
   failures: ProfileBundleFailure[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   records: ProfileRecordFile[];
   migrations: MigrationReport[];
   warnings: string[];
@@ -1090,8 +1105,8 @@ interface TargetProfileSyncOptions {
   targets: Target[];
   options: ProfileWriteOptions;
   sources: Record<string, RegistrySource>;
-  /** Per target name, the files its entries declined before the activation removed the prior profile's bundles. */
-  remembered?: ReadonlyMap<string, RememberedDeclines>;
+  /** Per target name, the files its entries declined and the items they skipped before the activation removed the prior profile's bundles. */
+  remembered?: ReadonlyMap<string, RememberedChoices>;
 }
 
 /**
@@ -1105,7 +1120,7 @@ function createTargetProfileSync(
   opts: TargetProfileSyncOptions
 ): ProfileLifecycleSync & { report: TargetProfileSyncReport } {
   const report: TargetProfileSyncReport = {
-    written: {}, rollbackSnapshots: [], failures: [], skipped: [], records: [], migrations: [], warnings: [], released: []
+    written: {}, rollbackSnapshots: [], failures: [], skipped: [], nothingPlaced: [], records: [], migrations: [], warnings: [], released: []
   };
   return {
     report,
@@ -1251,6 +1266,13 @@ async function installProfileBundles(
       const skipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       report.skipped.push(...skipped);
       report.warnings.push(...skippedWarnings(skipped));
+      const nothingPlaced = nothingPlacedWarning(
+        { id: bundleRef.id, version: outcome.entry.version }, target.name, outcome, outcome.mcp.servers !== undefined
+      );
+      if (nothingPlaced !== undefined) {
+        report.nothingPlaced.push(nothingPlaced);
+        report.warnings.push(nothingPlaced);
+      }
       report.rollbackSnapshots = mergeRollbackSnapshots(
         report.rollbackSnapshots,
         outcome.rollbackSnapshots
@@ -1269,7 +1291,8 @@ async function installProfileBundles(
           bundle: outcome.bundle,
           mcp: outcome.mcp,
           overwritten: outcome.overwritten,
-          declined: outcome.declinedFiles
+          declined: outcome.declinedFiles,
+          skipped: recordedSkipsOf(outcome.skipped)
         });
         if (!report.records.some((file) => file.target === target.name && file.path === recorded.lockfile)) {
           report.records.push({ target: target.name, level: record.location.level, path: recorded.lockfile });
@@ -1426,10 +1449,10 @@ export class ProfileActivateCommand extends BaseProfileCommand {
       }
       throw err;
     }
-    const { state, written, failures, skipped, records, migrations } = activation;
+    const { state, written, failures, skipped, nothingPlaced, records, migrations } = activation;
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...activation.warnings];
 
-    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 && nothingPlaced.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.activate', output: fmt, status,
       data: {
@@ -1464,6 +1487,8 @@ interface ProfileInstallRunResult {
   migrations: MigrationReport[];
   /** Items left out with `--skip-unsupported`. */
   skipped: ProfileSkippedContent[];
+  /** Warnings for bundles that placed nothing on a target (#778); also in `warnings`. */
+  nothingPlaced: string[];
   warnings: string[];
 }
 
@@ -1500,6 +1525,14 @@ async function addedRecordedFiles(
     keep: [...recorded].filter((file) => !wrote.has(file))
   };
 }
+
+/**
+ * Whether two lists hold the same paths, in any order.
+ * @param left - Paths.
+ * @param right - Paths.
+ */
+const sameItems = (left: readonly string[], right: readonly string[]): boolean =>
+  new Set(left).size === new Set(right).size && right.every((item) => left.includes(item));
 
 /** How a bundle's install changed a target: new to it, another version, or the same. */
 type InstallStatus = 'new' | 'updated' | 'unchanged';
@@ -1539,6 +1572,7 @@ async function runProfileInstall(
   const migrations: MigrationReport[] = [];
   const warnings: string[] = [];
   const skipped: ProfileSkippedContent[] = [];
+  const nothingPlaced: string[] = [];
   const sourceAwareDependencyCache = isGitHubAppAuthEnabled(ctx.env)
     ? createSourceAwareInstallDependencyCache(built.http, ctx)
     : undefined;
@@ -1773,6 +1807,13 @@ async function runProfileInstall(
       const bundleSkipped = profileSkipped(bundleRef.id, target.name, outcome.skipped);
       skipped.push(...bundleSkipped);
       warnings.push(...skippedWarnings(bundleSkipped));
+      const bundleNothingPlaced = nothingPlacedWarning(
+        { id: bundleRef.id, version: outcome.entry.version }, target.name, outcome, outcome.mcp.servers !== undefined
+      );
+      if (bundleNothingPlaced !== undefined) {
+        nothingPlaced.push(bundleNothingPlaced);
+        warnings.push(bundleNothingPlaced);
+      }
       const before = versionBefore(target, bundleRef.id, outcome.entry.version);
       let status: InstallStatus = 'new';
       if (before !== undefined) {
@@ -1790,7 +1831,9 @@ async function runProfileInstall(
         lock = upsertSource(upsertBundleEntry(lock, bundleRef.id, outcome.entry), outcome.entry.sourceId, outcome.sourceEntry);
         warnings.push(...overwriteWarnings(outcome.overwritten));
       } else if (record !== undefined && (status !== 'unchanged' || (outcome.overwritten?.length ?? 0) > 0
-        || (unchangedFiles = await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).adds)) {
+        || (unchangedFiles = await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).adds
+        // A run that skips other items than the entry lists saves the new list, so replay leaves out the same ones (#772).
+        || !sameItems(await recordedSkips(record, bundleRef.id, outcome.entry.version, target.type), outcome.skipped.map((item) => item.path)))) {
         // An unchanged bundle keeps its entry, so a failed batch moves nothing between record files;
         // one that replaced files with --force is recorded, so those files are listed as its own.
         if (status === 'new') {
@@ -1807,6 +1850,7 @@ async function runProfileInstall(
           bundle: outcome.bundle,
           mcp: outcome.mcp,
           overwritten: outcome.overwritten,
+          skipped: recordedSkipsOf(outcome.skipped),
           ...(status === 'unchanged'
             ? { keepFiles: (unchangedFiles ?? await addedRecordedFiles(record, bundleRef.id, outcome.entry.version, target.type, outcome.written)).keep }
             : {})
@@ -1861,7 +1905,7 @@ async function runProfileInstall(
     },
     removeBundles: removeAdded
   }, profile.bundles);
-  return { result, failures, records, migrations, skipped, warnings };
+  return { result, failures, records, migrations, skipped, nothingPlaced, warnings };
 }
 
 /**
@@ -1946,7 +1990,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
           context: { hubId, profileId: profile.id }
         }));
     }
-    const { result, failures, skipped, records, migrations } = run;
+    const { result, failures, skipped, nothingPlaced, records, migrations } = run;
     if (!result.success) {
       return failWith(ctx, fmt, 'profile', requiredBundleMissingError(
         'install', hubId, profile.id, result.missingRequiredBundles ?? [], failures,
@@ -1958,7 +2002,7 @@ export class ProfileInstallCommand extends BaseProfileCommand {
     }
 
     const warnings = [...failures.map((f) => `${f.bundleId} (${f.target}): ${f.reason}`), ...run.warnings];
-    const status = failures.length === 0 && skipped.length === 0 ? 'ok' : 'warning';
+    const status = failures.length === 0 && skipped.length === 0 && nothingPlaced.length === 0 ? 'ok' : 'warning';
     formatOutput({
       ctx, command: 'profile.install', output: fmt, status,
       data: {

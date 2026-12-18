@@ -653,7 +653,8 @@ describe('FileTreeTargetWriter.writeManifestItems', () => {
     expect(plan).toEqual({
       writable: ['instructions/alpha.md'],
       skipped: ['instructions/alpha-copy.md'],
-      destinations: [localPath('/ws', '.github', 'instructions', 'alpha.instructions.md')]
+      destinations: [localPath('/ws', '.github', 'instructions', 'alpha.instructions.md')],
+      collisions: [{ file: 'instructions/alpha-copy.md', withFile: 'instructions/alpha.md', destination: 'instructions/alpha.instructions.md' }]
     });
     expect(result.skipped).toEqual(['instructions/alpha-copy.md']);
     expect(Object.keys(result.installedPaths ?? {})).toEqual(['instructions/alpha.md']);

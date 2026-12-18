@@ -10,6 +10,7 @@
 import {
   mkdir,
   mkdtemp,
+  readFile,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -169,6 +170,27 @@ profiles:
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ hubId: string; profileId: string; synced: boolean }>(result.stdout);
       expect(envelope.data).toMatchObject({ hubId: 'test-hub', profileId: 'backend', synced: true });
+    });
+
+    it('reports the warnings of the activation, as profile activate does', async () => {
+      expect((await run(['profile', 'activate', 'backend', '--target', 'copilot', '-o', 'json'])).exitCode).toBe(0);
+      // The user keeps their own copy of the bundle's prompt: the activation leaves it and warns.
+      const recordFile = path.join(workspace, 'xdg-config', 'ai-primitives-hub', 'ai-primitives-hub.user.lock.json');
+      const record = JSON.parse(await readFile(recordFile, 'utf8')) as { bundles: Record<string, { tools: Record<string, { files: { path: string }[]; declined?: { path: string }[] }> }> };
+      for (const bundle of Object.values(record.bundles)) {
+        for (const entry of Object.values(bundle.tools)) {
+          entry.files = entry.files.filter((file) => !file.path.endsWith('hello.prompt.md'));
+          entry.declined = [{ path: 'target/prompts/hello.prompt.md' }];
+        }
+      }
+      await writeFile(recordFile, JSON.stringify(record, null, 2));
+      await writeFile(path.join(targetDir, 'prompts', 'hello.prompt.md'), '# Mine\n');
+
+      const result = await run(['apply', '--no-sync', '-o', 'json']);
+
+      expect(result.exitCode).toBe(0);
+      const envelope = parseJson<unknown>(result.stdout) as unknown as { warnings: string[] };
+      expect(envelope.warnings).toContain(`kept ${path.join(targetDir, 'prompts', 'hello.prompt.md')} in place, as chosen earlier; --force replaces it`);
     });
 
     it('--no-sync skips the hub sync step', async () => {

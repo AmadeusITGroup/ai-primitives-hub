@@ -27,6 +27,9 @@ import {
   LocalAwesomeCopilotAdapter,
 } from '../../src/adapters/local-awesome-copilot-adapter';
 import {
+  LocalSkillsAdapter,
+} from '../../src/adapters/local-skills-adapter';
+import {
   SkillsAdapter,
 } from '../../src/adapters/skills-adapter';
 import {
@@ -153,6 +156,66 @@ describe('SkillsBundleResolver', () => {
     expect((manifest.prompts as unknown[])[0]).toEqual(adapterPrompt);
   });
 
+  it('versions a skill by its content as the source adapter does, so update sees a change (#771)', async () => {
+    const raw = 'https://raw.githubusercontent.com/owner/repo/main';
+    const skillMd = '---\nname: My Skill\n---\n# My Skill';
+    const seed = (scriptSha: string): FakeGitHubApi => new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/git/trees/main?recursive=1', { tree: [
+        { path: 'skills/my-skill/SKILL.md', type: 'blob', sha: 'sha-skill' },
+        { path: 'skills/my-skill/scripts/run.sh', type: 'blob', sha: scriptSha }
+      ] })
+      .seedJson('/repos/owner/repo/contents/skills/my-skill', [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', sha: 'sha-skill', type: 'file', download_url: `${raw}/skills/my-skill/SKILL.md`, url: 'https://api/skill' },
+        { name: 'scripts', path: 'skills/my-skill/scripts', sha: 'sha-dir', type: 'dir', url: 'https://api/scripts' }
+      ])
+      .seedJson('/repos/owner/repo/contents/skills/my-skill/scripts', [
+        { name: 'run.sh', path: 'skills/my-skill/scripts/run.sh', sha: scriptSha, type: 'file', download_url: `${raw}/skills/my-skill/scripts/run.sh`, url: 'https://api/run' }
+      ])
+      .seedText(`${raw}/skills/my-skill/SKILL.md`, skillMd)
+      .seedBytes(`${raw}/skills/my-skill/SKILL.md`, new TextEncoder().encode(skillMd))
+      .seedBytes(`${raw}/skills/my-skill/scripts/run.sh`, new TextEncoder().encode('echo run'));
+    const source: RegistrySource = { id: 'src', name: 'Skills', type: 'skills', url: 'https://github.com/owner/repo', enabled: true, priority: 0 };
+    const versions = async (scriptSha: string): Promise<{ adapter: string; resolver: unknown; manifest: unknown }> => {
+      const githubApi = seed(scriptSha);
+      const [listed] = await new SkillsAdapter(source, githubApi, new FixedClock(0)).fetchBundles();
+      const resolved = await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: listed.id, bundleVersion: 'latest' });
+      return { adapter: listed.version, resolver: resolved?.ref.bundleVersion, manifest: (await bundleOf(resolved)).manifest.version };
+    };
+
+    const before = await versions('sha-run-1');
+    const after = await versions('sha-run-2');
+
+    expect(before.adapter).toMatch(/^hash:[0-9a-f]{64}$/);
+    expect(before.resolver).toBe(before.adapter);
+    expect(before.manifest).toBe(before.adapter);
+    expect(after.resolver).toBe(after.adapter);
+    expect(after.resolver).not.toBe(before.resolver);
+  });
+
+  it('versions a skill holding a link to a folder as the source adapter does, so a pinned version resolves', async () => {
+    const raw = 'https://raw.githubusercontent.com/owner/repo/main';
+    const skillMd = '---\nname: My Skill\n---\n# My Skill';
+    // The trees API lists the link as a blob; the contents API lists a link to a folder as `symlink`.
+    const githubApi = new FakeGitHubApi()
+      .seedJson('/repos/owner/repo/git/trees/main?recursive=1', { tree: [
+        { path: 'skills/my-skill/SKILL.md', type: 'blob', sha: 'sha-skill' },
+        { path: 'skills/my-skill/shared', type: 'blob', sha: 'sha-link' }
+      ] })
+      .seedJson('/repos/owner/repo/contents/skills/my-skill', [
+        { name: 'SKILL.md', path: 'skills/my-skill/SKILL.md', sha: 'sha-skill', type: 'file', download_url: `${raw}/skills/my-skill/SKILL.md`, url: 'https://api/skill' },
+        { name: 'shared', path: 'skills/my-skill/shared', sha: 'sha-link', type: 'symlink', download_url: `${raw}/skills/my-skill/shared`, url: 'https://api/shared' }
+      ])
+      .seedText(`${raw}/skills/my-skill/SKILL.md`, skillMd)
+      .seedBytes(`${raw}/skills/my-skill/SKILL.md`, new TextEncoder().encode(skillMd));
+    const source: RegistrySource = { id: 'src', name: 'Skills', type: 'skills', url: 'https://github.com/owner/repo', enabled: true, priority: 0 };
+    const [listed] = await new SkillsAdapter(source, githubApi, new FixedClock(0)).fetchBundles();
+
+    const resolved = await new SkillsBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: listed.id, bundleVersion: listed.version });
+
+    expect(resolved?.ref.bundleVersion).toBe(listed.version);
+    expect([...(await bundleOf(resolved)).files.keys()].some((file) => file.endsWith('shared'))).toBe(false);
+  });
+
   it('names the bundle after the skill id when SKILL.md has no name', async () => {
     const githubApi = new FakeGitHubApi()
       .seedJson(CONTENTS_PATH, [
@@ -249,6 +312,89 @@ describe('LocalSkillsBundleResolver', () => {
     expect(result).not.toBeNull();
     expect(result?.ref.sourceType).toBe('local-skills');
     expect(result?.ref.bundleVersion).toBe('2.0.0');
+  });
+
+  it('versions a local skill by the content it packs, read once', async () => {
+    const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: '/repo', enabled: true, priority: 0 };
+    const [listed] = await new LocalSkillsAdapter(source, makeFs(), new FixedClock(0)).fetchBundles();
+    // SKILL.md changes after the resolver packed it: a second read would see the new text.
+    const changing = makeFs();
+    const readFile = changing.readFile.bind(changing);
+    changing.readFile = async (file: string): Promise<string> => file.endsWith('SKILL.md') ? '# Changed' : readFile(file);
+
+    const resolved = await new LocalSkillsBundleResolver({ rootPath: '/repo', fs: changing }).resolve({ bundleId: listed.id });
+
+    expect(resolved?.ref.bundleVersion).toBe(listed.version);
+  });
+
+  it('versions a skill by its content as the local source adapter does (#771)', async () => {
+    const fs = makeFs();
+    const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: '/repo', enabled: true, priority: 0 };
+    const versions = async (): Promise<{ adapter: string; resolver: unknown }> => {
+      const [listed] = await new LocalSkillsAdapter(source, fs, new FixedClock(0)).fetchBundles();
+      const resolved = await new LocalSkillsBundleResolver({ rootPath: '/repo', fs }).resolve({ bundleId: listed.id, bundleVersion: 'latest' });
+      return { adapter: listed.version, resolver: resolved?.ref.bundleVersion };
+    };
+
+    const before = await versions();
+    fs.seed('/repo/skills/my-skill/SKILL.md', '---\nname: My Skill\ndescription: Local skill\n---\n# Body, edited');
+    const after = await versions();
+
+    expect(before.adapter).toMatch(/^hash:[0-9a-f]{64}$/);
+    expect(before.resolver).toBe(before.adapter);
+    expect(after.resolver).toBe(after.adapter);
+    expect(after.resolver).not.toBe(before.resolver);
+  });
+
+  it.skipIf(process.platform === 'win32')('resolves the version the adapter lists for a skill with a top-level link to a file outside it', async () => {
+    const tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skills-version-link-')));
+    try {
+      const skillDir = path.join(tmp, 'repo', 'skills', 'my-skill');
+      nodeFs.mkdirSync(skillDir, { recursive: true });
+      nodeFs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: My Skill\n---\n# Body');
+      nodeFs.writeFileSync(path.join(tmp, 'outside.md'), '# Outside');
+      nodeFs.symlinkSync(path.join(tmp, 'outside.md'), path.join(skillDir, 'link.md'));
+      const fs = new NodeFileSystem();
+      const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: path.join(tmp, 'repo'), enabled: true, priority: 0 };
+      const [listed] = await new LocalSkillsAdapter(source, fs, new FixedClock(0)).fetchBundles();
+
+      const resolved = await new LocalSkillsBundleResolver({ rootPath: path.join(tmp, 'repo'), fs }).resolve({ bundleId: listed.id, bundleVersion: listed.version });
+
+      expect(resolved?.ref.bundleVersion).toBe(listed.version);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a requested content version only while the skill still has that content', async () => {
+    const fs = makeFs();
+    const resolver = new LocalSkillsBundleResolver({ rootPath: '/repo', fs });
+    const current = (await resolver.resolve({ bundleId: 'my-skill', bundleVersion: 'latest' }))?.ref.bundleVersion as string;
+
+    const pinned = await resolver.resolve({ bundleId: 'my-skill', bundleVersion: current });
+    fs.seed('/repo/skills/my-skill/SKILL.md', '---\nname: My Skill\n---\n# Changed');
+
+    expect(pinned?.ref.bundleVersion).toBe(current);
+    await expect(resolver.resolve({ bundleId: 'my-skill', bundleVersion: current })).rejects.toThrow(`skill my-skill has changed since version ${current}`);
+  });
+
+  it('versions a skill with binary and BOM-prefixed files as the local source adapter does (#771)', async () => {
+    const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'skills-version-'));
+    try {
+      const skillDir = path.join(root, 'skills', 'my-skill');
+      nodeFs.mkdirSync(skillDir, { recursive: true });
+      nodeFs.writeFileSync(path.join(skillDir, 'SKILL.md'), '\uFEFF---\nname: My Skill\n---\n# Body');
+      nodeFs.writeFileSync(path.join(skillDir, 'icon.png'), Buffer.from([0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0x00, 0xC3]));
+      const fs = new NodeFileSystem();
+      const source: RegistrySource = { id: 'src', name: 'Local Skills', type: 'local-skills', url: root, enabled: true, priority: 0 };
+
+      const [listed] = await new LocalSkillsAdapter(source, fs, new FixedClock(0)).fetchBundles();
+      const resolved = await new LocalSkillsBundleResolver({ rootPath: root, fs }).resolve({ bundleId: listed.id, bundleVersion: 'latest' });
+
+      expect(resolved?.ref.bundleVersion).toBe(listed.version);
+    } finally {
+      nodeFs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('places the skill under skills/<id>/ and lists it in the manifest (#740)', async () => {

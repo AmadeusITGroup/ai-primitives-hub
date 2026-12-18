@@ -30,6 +30,8 @@ export {
   manifestPlacementItems,
   mergeRollbackSnapshots,
   removeSupersededFiles,
+  assertNoCollisions,
+  TargetWriteCollisionError,
   TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
@@ -42,6 +44,7 @@ export type {
 } from './target-write';
 
 export {
+  nothingPlacedWarning,
   planBundleWrite,
   unsupportedContent,
   writeBundleForInstall,

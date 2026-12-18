@@ -28,22 +28,24 @@
       "/workspace/.github/skills/foo/SKILL.md",
       "/workspace/.github/skills/foo/references/ref.md",
       "/workspace/.github/skills/foo/scripts/run.sh",
+      "/workspace/.github/skills/baz/SKILL.md",
       "/workspace/.github/agents/x.chatmode.md",
       "/workspace/.github/agents/x.agent.md",
       "/workspace/.github/instructions/x.instructions.md"
     ],
     "skipped": [
-      "skills/baz/SKILL.md",
       "powers/stripe/POWER.md",
       "mcp-servers/x.mcp.json"
     ],
     "skillDirs": [
-      "/workspace/.github/skills/foo"
+      "/workspace/.github/skills/foo",
+      "/workspace/.github/skills/baz"
     ],
     "writtenBundlePaths": [
       "skills/foo/SKILL.md",
       "skills/foo/references/ref.md",
       "skills/foo/scripts/run.sh",
+      "skills/baz/SKILL.md",
       "chatmodes/x.chatmode.md",
       "agents/x.agent.md",
       "instructions/x.instructions.md"
@@ -52,6 +54,7 @@
       "skills/foo/SKILL.md": "skills/foo/SKILL.md",
       "skills/foo/references/ref.md": "skills/foo/references/ref.md",
       "skills/foo/scripts/run.sh": "skills/foo/scripts/run.sh",
+      "skills/baz/SKILL.md": "skills/baz/SKILL.md",
       "chatmodes/x.chatmode.md": "agents/x.chatmode.md",
       "agents/x.agent.md": "agents/x.agent.md",
       "instructions/x.instructions.md": "instructions/x.instructions.md"
@@ -67,6 +70,10 @@
       },
       {
         "path": "/workspace/.github/skills/foo/scripts/run.sh",
+        "bytes": null
+      },
+      {
+        "path": "/workspace/.github/skills/baz/SKILL.md",
         "bytes": null
       },
       {
@@ -87,6 +94,7 @@
     "/workspace/.github/agents/x.agent.md": "# Agent\n",
     "/workspace/.github/agents/x.chatmode.md": "# Chat mode\n",
     "/workspace/.github/instructions/x.instructions.md": "# Instruction\n",
+    "/workspace/.github/skills/baz/SKILL.md": "# Renamed skill\n",
     "/workspace/.github/skills/foo/SKILL.md": "# Skill\n",
     "/workspace/.github/skills/foo/references/ref.md": "# Reference\n",
     "/workspace/.github/skills/foo/scripts/run.sh": "#!/bin/sh\n"

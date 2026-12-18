@@ -46,6 +46,12 @@ import {
   resolveLocalPath,
 } from '../adapters/local-path';
 import {
+  localSkillContentHash,
+} from '../adapters/local-skills-adapter';
+import {
+  skillContentHash,
+} from '../adapters/skills-adapter';
+import {
   buildZip,
 } from '../writers/zip-writer';
 
@@ -55,6 +61,8 @@ interface ContentsEntry {
   path: string;
   type: 'file' | 'dir' | 'symlink' | 'submodule';
   download_url?: string | null;
+  /** Git blob sha of a file. */
+  sha?: string;
   url: string;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
@@ -132,6 +140,8 @@ export class SkillsBundleResolver implements BundleResolver {
     const skillsPath = (this.opts.skillsPath ?? 'skills').replaceAll(/^\/+|\/+$/g, '');
     const [owner, repo] = this.opts.repoSlug.split('/');
     const entries: ZipEntry[] = [];
+    // Repository path and blob sha of each file, which the skills adapter hashes for the version.
+    const hashed: { path: string; sha?: string }[] = [];
     let foundAny = false;
     const walk = async (dir: string, prefix: string): Promise<void> => {
       const items = await this.fetchContents(dir);
@@ -146,8 +156,12 @@ export class SkillsBundleResolver implements BundleResolver {
           const bytes = await this.fetchBytes(item.download_url);
           if (bytes !== null) {
             entries.push({ path: localPath, bytes });
+            hashed.push({ path: item.path, sha: item.sha });
             foundAny = true;
           }
+        } else if (item.type === 'symlink') {
+          // A link to a folder: the adapter hashes its blob too; its target is not packed.
+          hashed.push({ path: item.path, sha: item.sha });
         }
       }
     };
@@ -155,6 +169,7 @@ export class SkillsBundleResolver implements BundleResolver {
     let skillId: string | undefined;
     for (const candidate of skillIdCandidates(spec.bundleId, `skills-${owner}-${repo}-`)) {
       entries.length = 0;
+      hashed.length = 0;
       foundAny = false;
       await walk(`${skillsPath}/${candidate}`, '');
       if (entries.some((entry) => entry.path === 'SKILL.md')) {
@@ -165,7 +180,9 @@ export class SkillsBundleResolver implements BundleResolver {
     if (!foundAny || skillId === undefined) {
       return null;
     }
-    return skillInstallable(spec, skillId, entries, 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`));
+    return skillInstallable(
+      spec, skillId, entries, skillContentHash(hashed), 'skills', generateSourceId('skills', `https://github.com/${this.opts.repoSlug}`)
+    );
   }
 }
 
@@ -200,16 +217,18 @@ export class LocalSkillsBundleResolver implements BundleResolver {
     // A candidate is a skill only when the files it packs have a SKILL.md at the root.
     let skillId = spec.bundleId;
     let entries: ZipEntry[] = [];
+    let contentHash = '';
     for (const candidate of candidates) {
       const skillRoot = path.join(root, skillsPath, candidate);
       const files = await this.opts.fs.exists(skillRoot) ? await listFilesBytes(this.opts.fs, skillRoot) : [];
       if (files.some((file) => file.path === 'SKILL.md')) {
         skillId = candidate;
         entries = files;
+        contentHash = await localSkillHashOf(this.opts.fs, skillRoot, files);
         break;
       }
     }
-    return skillInstallable(spec, skillId, entries, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
+    return skillInstallable(spec, skillId, entries, contentHash, 'local-skills', generateSourceId('local-skills', `file://${stripFileScheme(this.opts.rootPath)}`));
   }
 }
 
@@ -332,14 +351,17 @@ const skillIdCandidates = (bundleId: string, adapterPrefix: string): string[] =>
  * @param spec Requested bundle; its id becomes the manifest id.
  * @param skillId Skill folder name.
  * @param files The skill folder's files, relative to the folder.
+ * @param contentHash The skill's content hash, as its source adapter computes it; `latest` resolves to `hash:<contentHash>`.
  * @param sourceType `skills` or `local-skills`.
  * @param sourceId Id of the source the skill came from.
  * @returns Installable, or null when the folder has no `SKILL.md`, so it is not a skill.
+ * @throws {Error} When `spec.bundleVersion` is a `hash:` version other than the skill's content.
  */
 const skillInstallable = (
   spec: BundleSpec,
   skillId: string,
   files: readonly ZipEntry[],
+  contentHash: string,
   sourceType: 'skills' | 'local-skills',
   sourceId: string
 ): Installable | null => {
@@ -350,8 +372,12 @@ const skillInstallable = (
   const meta = parseSkillFrontmatter(new TextDecoder().decode(skillMd.bytes));
   const name = meta.name.length > 0 ? meta.name : skillId;
   const version = spec.bundleVersion === 'latest' || spec.bundleVersion === undefined
-    ? '0.0.0'
+    ? `hash:${contentHash}`
     : spec.bundleVersion;
+  // A content version names exact content: a skill that changed since is not that version.
+  if (version.startsWith('hash:') && version !== `hash:${contentHash}`) {
+    throw new Error(`skill ${skillId} has changed since version ${version}; its content is now hash:${contentHash}`);
+  }
   const description = meta.description.length > 0 ? { description: meta.description } : {};
   const manifest = {
     id: spec.bundleId,
@@ -430,6 +456,36 @@ const listFilesBytes = async (fs: FileSystem, dir: string): Promise<ZipEntry[]> 
   };
   await walk(dir, '');
   return files;
+};
+
+/**
+ * A local skill's content hash, read as the local skills adapter reads it:
+ * every top-level entry that is not a folder, links included, as text. An
+ * entry that cannot be read as a file, such as a link to a folder, is left
+ * out; the adapter does not list such a skill at all.
+ * A file already packed is hashed from the bytes packed, so the version
+ * describes them even if the file changes; a link to a file outside the
+ * skill, which is not packed, is read here.
+ * @param fs Filesystem port.
+ * @param skillRoot Absolute skill folder.
+ * @param packed Files packed from the skill folder.
+ */
+const localSkillHashOf = async (fs: FileSystem, skillRoot: string, packed: readonly ZipEntry[]): Promise<string> => {
+  // Decoded as the adapter's text read decodes them, a byte order mark kept.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const files: { name: string; content: string }[] = [];
+  for (const entry of await fs.readDirEntries(skillRoot)) {
+    if (entry.isDirectory) {
+      continue;
+    }
+    const bytes = packed.find((file) => file.path === entry.name)?.bytes;
+    try {
+      files.push({ name: entry.name, content: bytes === undefined ? await fs.readFile(path.join(skillRoot, entry.name)) : decoder.decode(bytes) });
+    } catch {
+      // Not readable as a file.
+    }
+  }
+  return localSkillContentHash(files);
 };
 
 // Source ids stay built from the root as configured, so they do not change with path decoding.

@@ -13,6 +13,7 @@ import type {
   InstallDestinationConflict,
   InstallDestinationWritePolicy,
   Target,
+  TargetWriteCollision,
   TargetWritePlan,
   TargetWriter,
   TargetWriteResult,
@@ -39,6 +40,7 @@ import {
   isInstallableItem,
   manifestPlacementItems,
   mergedOverwritten,
+  TargetWriteCollisionError,
   TargetWriteConflictError,
   TargetWriteRejectedError,
   writeBundleSafely,
@@ -67,6 +69,34 @@ export interface BundleInstallWrite extends BundleTargetWrite {
 }
 
 /**
+ * The warning for an install that placed nothing (#778): no file written,
+ * none left out as unsupported or kept by the user's choice, and no MCP
+ * server. The install still succeeds; the warning says the bundle has
+ * nothing for the target, which otherwise looks like a successful install.
+ * @param bundle - Bundle installed.
+ * @param bundle.id - Its id.
+ * @param bundle.version - Its version.
+ * @param target - Target name.
+ * @param outcome - What the write did.
+ * @param outcome.written - Files written.
+ * @param outcome.skipped - Content left out as unsupported.
+ * @param outcome.declined - Files kept in place by the user's choice.
+ * @param hasMcpServers - Whether the bundle declares MCP servers, which the install writes.
+ * @returns The warning, or undefined when the install placed something.
+ */
+export const nothingPlacedWarning = (
+  bundle: { id: string; version: string },
+  target: string,
+  outcome: { written: readonly string[]; skipped: readonly unknown[]; declined: readonly string[] },
+  hasMcpServers: boolean
+): string | undefined => {
+  if (outcome.written.length > 0 || outcome.skipped.length > 0 || outcome.declined.length > 0 || hasMcpServers) {
+    return undefined;
+  }
+  return `${bundle.id}@${bundle.version} placed no file on target "${target}": the bundle has no file this target installs. Check its deployment-manifest.yml.`;
+};
+
+/**
  * Options for {@link writeBundleForInstall}.
  */
 export interface WriteBundleForInstallOptions {
@@ -83,6 +113,13 @@ export interface WriteBundleForInstallOptions {
    * there is not a conflict.
    */
   declinedPaths?: readonly string[];
+  /**
+   * Bundle paths the user chose to skip in an earlier install, as the record
+   * lists them (#772). Without `skipUnsupported` they are left out as the
+   * flag would leave them out; other content the target cannot hold still
+   * fails the install, with nothing written.
+   */
+  recordedSkips?: readonly string[];
 }
 
 /** A writer result plus every bundle path skipped by preflight or write. */
@@ -111,7 +148,8 @@ interface SkippingWrite {
  * @param options Install options.
  * @returns The installable files, the writer result and the skipped content.
  * @throws {TargetWriteRejectedError} When content cannot be placed (default)
- *   or when nothing can be placed (`skipUnsupported`).
+ *   or when nothing can be placed (`skipUnsupported`); with `recordedSkips`,
+ *   when content not in the list cannot be placed.
  */
 export async function writeBundleForInstall(
   writer: TargetWriter,
@@ -120,6 +158,20 @@ export async function writeBundleForInstall(
   manifest: ValidatedManifest,
   options: WriteBundleForInstallOptions = {}
 ): Promise<BundleInstallWrite> {
+  if (options.skipUnsupported !== true && (options.recordedSkips?.length ?? 0) > 0) {
+    const recorded = new Set(options.recordedSkips);
+    const skipPlan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported: true });
+    // Two items on one file are refused as the install without recorded skips refuses them, unless the record skipped the later one.
+    const newCollisions = skipPlan.collisions.filter((collision) => !recorded.has(collision.file));
+    if (newCollisions.length > 0) {
+      throw new TargetWriteCollisionError(newCollisions);
+    }
+    const unexpected = skipPlan.skipped.filter((bundlePath) => !recorded.has(bundlePath));
+    if (unexpected.length > 0) {
+      throw new TargetWriteRejectedError(unexpected);
+    }
+    return writeBundleForInstall(writer, target, files, manifest, { ...options, skipUnsupported: true, recordedSkips: undefined });
+  }
   if ((options.declinedPaths?.length ?? 0) === 0) {
     return { ...(await writeKept(writer, target, files, manifest, options)), declined: [] };
   }
@@ -404,6 +456,8 @@ export interface BundleWritePlan {
    * in the way before content the target cannot hold.
    */
   firstStop?: 'conflict' | 'unsupported';
+  /** Items on a destination another item takes: the install fails on them (`BUNDLE.MANIFEST_INVALID`); `skipUnsupported` skips them. */
+  collisions: TargetWriteCollision[];
 }
 
 /**
@@ -452,6 +506,7 @@ export async function planBundleWrite(
     skipped: [...new Set(plans.flatMap((plan) => plan.skipped))].toSorted(),
     conflicts: plans.flatMap((plan) => plan.conflicts ?? []),
     overwritten: plans.flatMap((plan) => plan.overwritten ?? []),
+    collisions: plans.flatMap((plan) => plan.collisions ?? []),
     ...(firstStop === undefined ? {} : { firstStop })
   };
 }

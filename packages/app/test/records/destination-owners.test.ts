@@ -12,6 +12,7 @@ import {
   declinedDestinationsOf,
   destinationOwnersOf,
   type LocatedToolEntry,
+  skippedItemsOf,
 } from '../../src/records';
 
 const root = path.resolve('/repo');
@@ -44,5 +45,19 @@ describe('declinedDestinationsOf', () => {
     expect(declinedDestinationsOf(entries, 'team-a', '1.0.0', 'vscode')).toEqual([
       { path: path.join(root, '.github', 'prompts', 'a.prompt.md'), heldBy: 'team-b' }
     ]);
+  });
+});
+
+describe('skippedItemsOf (#772)', () => {
+  it('returns the skipped bundle paths of the bundle\'s entries for the tool only', () => {
+    const hook = { path: 'hooks/a.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' };
+    const entries = [
+      located('team-a', 'kiro', { skipped: [hook] }),
+      located('team-a', 'vscode', { skipped: [{ path: 'plugins/p/plugin.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }] }),
+      located('team-b', 'kiro', { skipped: [{ path: 'hooks/b.hook.json', code: 'BUNDLE.UNSUPPORTED_CONTENT' }] })
+    ];
+
+    expect(skippedItemsOf(entries, 'team-a', '1.0.0', 'kiro')).toEqual(['hooks/a.hook.json']);
+    expect(skippedItemsOf(entries, 'team-c', '1.0.0', 'kiro')).toEqual([]);
   });
 });
