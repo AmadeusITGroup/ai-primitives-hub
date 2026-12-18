@@ -36,6 +36,8 @@ const KNOWN_NAMESPACES: ReadonlySet<string> = new Set([
   'AUTH',
   'FS',
   'PLUGIN',
+  'EVAL',
+  'ARTIFACTORY',
   'RECORD',
   'USAGE',
   'INTERNAL'
@@ -68,9 +70,37 @@ interface CatalogEntry {
  * Error code documentation catalog.
  */
 const CATALOG: Record<string, CatalogEntry> = {
+  'BUNDLE.INVALID_EVAL_CASES': {
+    summary: 'A collection evaluation cases file is invalid, unreadable, or conflicts with an item.',
+    remediation: 'Fix the declared cases file and move it away from installable items; run collection validate.'
+  },
+  'EVAL.INVALID_ACTIVATION': {
+    summary: 'Evaluation activation data is invalid.',
+    remediation: 'Correct the activation totals and triggered counts.'
+  },
+  'EVAL.INVALID_INPUTS': {
+    summary: 'Evaluation release inputs are invalid or cannot be read safely.',
+    remediation: 'Correct the inputs file and paths relative to its directory.'
+  },
+  'EVAL.INVALID_SUMMARY': {
+    summary: 'An evaluation summary does not match the supported contract.',
+    remediation: 'Correct the summary fields and supported schema version.'
+  },
+  'EVAL.INVALID_WORKSPACE': {
+    summary: 'An evaluation workspace is missing required or valid data.',
+    remediation: 'Correct the workspace iteration and benchmark data.'
+  },
+  'EVAL.UNKNOWN_ITEM': {
+    summary: 'Evaluation inputs refer to an unknown collection item.',
+    remediation: 'Use an item id declared by the collection.'
+  },
   'FS.NOT_FOUND': {
     summary: 'A required file or directory could not be found on disk.',
     remediation: 'Check the path is correct, or run from a repo root that has the expected folder.'
+  },
+  'FS.READ_FAILED': {
+    summary: 'A required file or directory could not be read.',
+    remediation: 'Check the input paths exist and have read permissions, then try again.'
   },
   'FS.WRITE_FAILED': {
     summary: 'A target write failed (permissions, full disk, parent missing).',

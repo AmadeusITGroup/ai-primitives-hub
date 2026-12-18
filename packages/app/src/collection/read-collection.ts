@@ -22,14 +22,17 @@ import * as path from 'node:path';
 import type {
   AllCollectionsResult,
   Collection,
+  CollectionItem,
   FileValidationResult,
 } from '@ai-primitives-hub/core';
 import {
+  normalizeEvalFileReference,
   normalizePrimitiveKind,
   normalizeRepoRelativePath,
   SCHEMA_DIR,
   validateAgentPluginItem,
   validateCollectionObject,
+  validateEvalFileBytes,
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
@@ -77,6 +80,38 @@ function readPluginManifestText(manifestAbs: string): string | null {
     return null;
   }
 }
+
+/**
+ * Check a declared evaluation case file on disk; returns an error message, or null when valid.
+ * @param repoRoot - Repository root path
+ * @param item - Collection item declaring the case file
+ */
+function evalFileError(repoRoot: string, item: CollectionItem): string | null {
+  try {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      return null;
+    }
+    const casesPath = path.join(repoRoot, reference.path);
+    if (!fs.lstatSync(casesPath).isFile()) {
+      return `expected a regular cases file (not a symlink) inside the repository: ${reference.path}`;
+    }
+    const resolved = fs.realpathSync(casesPath);
+    const relative = path.relative(fs.realpathSync(repoRoot), resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      || !fs.statSync(resolved).isFile()) {
+      return `expected a regular cases file inside the repository: ${reference.path}`;
+    }
+    validateEvalFileBytes(fs.readFileSync(resolved), reference.framework);
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
+      ? 'cases file not found'
+      : message;
+  }
+}
+
 /**
  * Validate a collection file from disk.
  * Checks YAML syntax, required fields, referenced file existence, and
@@ -153,6 +188,15 @@ export function validateCollectionFile(
     warnings.push(`${rel}: Collection has no readme. Consider adding a readme to help users understand this collection.`);
   } else if (readmePath && !fs.existsSync(path.join(repoRoot, readmePath))) {
     errors.push(`${rel}: readme referenced file not found: ${readmePath}`);
+  }
+
+  if (schema.ok && Array.isArray(collection?.items)) {
+    collection.items.forEach((item, idx) => {
+      const evalError = item?.evals === undefined ? null : evalFileError(repoRoot, item);
+      if (evalError) {
+        errors.push(`${rel}: items[${idx}].evals: ${evalError}`);
+      }
+    });
   }
 
   return { ok: errors.length === 0, errors, warnings, collection };

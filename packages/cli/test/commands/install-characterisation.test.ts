@@ -115,6 +115,12 @@ const KIND_FIXTURES: Record<string, KindFixture> = {
  */
 const sourcesFrom = (files: Map<string, string>): ReleaseSourceReader => {
   const tree = (): ReleaseSourceTree => ({
+    readRegularFile: (repositoryPath) => {
+      const content = files.get(repositoryPath);
+      return content === undefined
+        ? Promise.reject(new Error(`missing: ${repositoryPath}`))
+        : Promise.resolve(encoder.encode(content));
+    },
     readFile: (repositoryPath) => {
       const content = files.get(repositoryPath);
       return content === undefined

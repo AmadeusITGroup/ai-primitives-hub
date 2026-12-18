@@ -53,6 +53,9 @@ import {
   DoctorDiagnosticsCommand,
 } from './doctor';
 import {
+  EvalSummarizeCommand,
+} from './eval-summarize';
+import {
   ExplainCommand,
 } from './explain';
 import {
@@ -248,5 +251,6 @@ export const ALL_COMMAND_CLASSES: CommandClass[] = [
   SkillValidateCommand,
   PrimitiveValidateCommand,
   CompletionCommand,
+  EvalSummarizeCommand,
   DiscoverCommand
 ];
