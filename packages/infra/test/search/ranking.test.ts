@@ -68,6 +68,16 @@ describe('keyword ranking versions', () => {
       expect(v2.search({ q: 'flamegraphs' }).hits.map((h) => h.primitive.id)).toEqual(['a']);
     });
 
+    it('counts the body terms again when a previous version 2 index was built without the body text', () => {
+      // Built from primitives an older extraction gave, without body text.
+      const previous = PrimitiveIndex.fromPrimitives(prims().map(({ bodyText: _bodyText, ...rest }) => rest), { rankingVersion: 2 });
+      expect(previous.search({ q: 'flamegraphs' }).hits).toEqual([]);
+
+      const rebuilt = PrimitiveIndex.fromPrimitives(prims(), { rankingVersion: 2, previousIndex: previous });
+
+      expect(rebuilt.search({ q: 'flamegraphs' }).hits.map((h) => h.primitive.id)).toEqual(['a']);
+    });
+
     it('stores body terms, not the body text, and searches them after loading', () => {
       const json = PrimitiveIndex.fromPrimitives(prims(), { rankingVersion: 2 }).toJSON() as { primitives: Record<string, unknown>[] };
       expect(json.primitives[0]).not.toHaveProperty('bodyText');

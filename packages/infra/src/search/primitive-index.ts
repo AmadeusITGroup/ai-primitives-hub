@@ -569,10 +569,13 @@ export class PrimitiveIndex {
     this.records = Array.from(byId.values()).map((primitive) => {
       const reusable = reusableByIdAndHash.get(getPrimitiveSearchSignature(primitive));
       if (reusable) {
+        // Body terms come from the body text alone, which the signature leaves out: count them
+        // again when it is given, so terms of an index built from an older extraction do not carry over.
+        const bodyCounts = primitive.bodyText === undefined ? reusable.bodyCounts : countBodyTerms(primitive, ranking);
         return {
           primitive: withoutBodyText(primitive),
           fields: reusable.fields,
-          ...(reusable.bodyCounts ? { bodyCounts: reusable.bodyCounts } : {}),
+          ...(bodyCounts ? { bodyCounts } : {}),
           ...(reuseEmbeddings && reusable.embedding ? { embedding: reusable.embedding } : {}),
           ...(reuseEmbeddings && reusable.embeddings ? { embeddings: reusable.embeddings } : {})
         };
