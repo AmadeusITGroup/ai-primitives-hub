@@ -332,6 +332,155 @@ items: [unclosed
       assert.strictEqual(result.ok, false);
       assert.ok(result.errors.some((e) => e.includes('not found')));
     });
+
+    it('rejects a symlinked eval cases file', function () {
+      if (process.platform === 'win32') {
+        this.skip();
+      }
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      writeFile(tempDir, 'real.json', '{"evals":[]}');
+      fs.symlinkSync('real.json', path.join(tempDir, 'cases.json'));
+      const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+      assert.strictEqual(result.ok, false);
+      assert.match(result.errors.join('\n'), /not a symlink/);
+    });
+
+    it('rejects a missing declared eval cases file', () => {
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+      assert.strictEqual(result.ok, false);
+      assert.match(result.errors.join('\n'), /items\[0\]\.evals.*not found/);
+    });
+
+    ([
+      ['own entry', 'skills/example/SKILL.md', []],
+      ['another item', 'skills/other/cases.yaml', [{ path: 'skills/other/SKILL.md', kind: 'skill' }]],
+      ['fixture directory', 'evals/cases.json', [{ path: 'evals/files/prompt.md', kind: 'prompt' }]]
+    ] as const).forEach(([label, casesPath, others]) => {
+      it(`rejects cases overlapping ${label}`, () => {
+        const evals = casesPath.endsWith('.json') ? casesPath : { path: casesPath, framework: 'custom' };
+        const result = validateCollectionObject({
+          id: 'example', name: 'Example',
+          items: [{ path: 'skills/example/SKILL.md', kind: 'skill', evals }, ...others]
+        }, 'example');
+        assert.match(result.errors.join('\n'), /cases.*conflict/i);
+      });
+    });
+
+    ['skills/example/SKILL.md', 'skills/other/cases.yaml'].forEach((casesPath) => {
+      it(`reports overlapping cases ${casesPath} during collection validation`, () => {
+        writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+        writeFile(tempDir, 'skills/other/SKILL.md', '# Other');
+        writeFile(tempDir, casesPath, 'cases');
+        writeFile(tempDir, 'collections/test.collection.yml', `id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: ${casesPath}, framework: custom }
+  - path: skills/other/SKILL.md
+    kind: skill
+`);
+        assert.match(validateCollectionFile(tempDir, 'collections/test.collection.yml').errors.join('\n'), /cases.*conflict/i);
+      });
+    });
+
+    it('rejects a skill entry inside its own excluded eval fixtures', () => {
+      writeFile(tempDir, 'skills/example/evals/files/SKILL.md', '# Example');
+      writeFile(tempDir, 'skills/example/evals/cases.json', '{"evals":[]}');
+      writeFile(tempDir, 'collections/test.collection.yml', `id: test
+name: Test
+items:
+  - path: skills/example/evals/files/SKILL.md
+    kind: skill
+    evals: skills/example/evals/cases.json
+`);
+      assert.match(validateCollectionFile(tempDir, 'collections/test.collection.yml').errors.join('\n'), /cases.*conflict/i);
+    });
+    [
+      ['invalid JSON', 'not json', 'skill-eval', 'valid JSON'],
+      ['missing evals array', '{}', 'skill-eval', 'evals array'],
+      ['oversized cases', ' '.repeat(1_000_001), 'custom', '1 MB']
+    ].forEach(([label, content, framework, message]) => {
+      it(`rejects ${label}`, () => {
+        writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: cases.json
+      framework: ${framework}
+`);
+        writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+        writeFile(tempDir, 'cases.json', content);
+        const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+        assert.strictEqual(result.ok, false);
+        assert.ok(result.errors.join('\n').includes(message));
+      });
+    });
+
+    it('accepts custom YAML at the size boundary and normalizes backslashes', () => {
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: 'evals\\cases.yaml'
+      framework: custom
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      writeFile(tempDir, 'evals/cases.yaml', 'x'.repeat(1_000_000));
+      assert.strictEqual(validateCollectionFile(tempDir, 'collections/test.collection.yml').ok, true);
+    });
+
+    it('rejects an eval cases directory', () => {
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      fs.mkdirSync(path.join(tempDir, 'cases'));
+      const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+      assert.strictEqual(result.ok, false);
+      assert.ok(result.errors.join('\n').includes('regular cases file'));
+    });
+
+    [
+      { kind: 'Skill', evals: { path: 'cases.json', framework: 'custom' } },
+      { kind: 'skill', evals: { path: 'cases.json', framework: 'custom', extra: 1 } }
+    ].forEach(({ kind, evals }) => {
+      it(`rejects an invalid eval declaration for ${kind}`, () => {
+        const result = validateCollectionObject({
+          id: 'example', name: 'Example', items: [{ path: 'skills/example/SKILL.md', kind, evals }]
+        }, 'example.collection.yml');
+        assert.strictEqual(result.ok, false);
+        assert.ok(result.errors.join('\n').includes('items[0].evals'));
+      });
+    });
   });
 
   describe('validateAllCollections()', () => {

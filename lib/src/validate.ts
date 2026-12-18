@@ -9,9 +9,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
+import {
+  EVAL_CASES_MAX_BYTES,
+  SKILL_EVAL_FRAMEWORK,
+} from './eval-constants';
 import type {
   AllCollectionsResult,
   Collection,
+  CollectionItem,
   FileValidationResult,
   ObjectValidationResult,
   ValidationResult,
@@ -217,6 +222,99 @@ export function isSafeRepoRelativePath(p: string): boolean {
 }
 
 /**
+ * Validate and normalize the optional skill evaluation declaration.
+ * @param kind
+ * @param value
+ */
+export function normalizeEvalFileReference(kind: unknown, value: unknown): { path: string; framework: string } | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (kind !== 'skill') {
+    throw new Error('evals are supported for skills only');
+  }
+  const reference = typeof value === 'string' ? { path: value, framework: SKILL_EVAL_FRAMEWORK } : value;
+  if (!reference || typeof reference !== 'object' || !('path' in reference)
+    || !('framework' in reference) || typeof reference.framework !== 'string' || !reference.framework.trim()) {
+    throw new Error('expected a path or an object with path and framework');
+  }
+  if (Object.keys(reference).some((key) => key !== 'path' && key !== 'framework')) {
+    throw new Error('evals object contains unsupported fields');
+  }
+  const raw = typeof reference.path === 'string' ? reference.path.trim().replace(/\\/g, '/') : '';
+  if (!raw || raw.includes('\0') || /^(\/|[a-z]:)/i.test(raw) || !isSafeRepoRelativePath(raw)
+    || path.posix.normalize(raw) === '.') {
+    throw new Error('expected a safe repo-relative path');
+  }
+  return { path: normalizeRepoRelativePath(raw), framework: reference.framework };
+}
+
+const contains = (directory: string, file: string): boolean => directory === '.' || file === directory || file.startsWith(`${directory}/`);
+
+/**
+ * Return the conflict caused by excluding evaluation cases or fixtures, if any.
+ * @param item
+ * @param item.path
+ * @param reference
+ * @param reference.path
+ * @param reference.framework
+ * @param items
+ */
+export function evalCasesOverlap(item: { path: string }, reference: { path: string; framework: string }, items: unknown[]): string | undefined {
+  const itemPath = normalizeRepoRelativePath(item.path);
+  const itemDirectory = path.posix.dirname(itemPath);
+  const fixtureDirectory = reference.framework === SKILL_EVAL_FRAMEWORK && path.posix.dirname(reference.path) !== itemDirectory
+    ? path.posix.join(path.posix.dirname(reference.path), 'files')
+    : undefined;
+  for (const candidate of items) {
+    if (!candidate || typeof candidate !== 'object') {
+      continue;
+    }
+    const other = candidate as { path?: unknown; kind?: unknown };
+    if (typeof other.path !== 'string' || !isSafeRepoRelativePath(other.path)) {
+      continue;
+    }
+    const otherPath = normalizeRepoRelativePath(other.path);
+    if (candidate === item) {
+      if (reference.path === itemPath || (fixtureDirectory !== undefined && contains(fixtureDirectory, itemPath))) {
+        return `Evaluation cases "${reference.path}" or their fixtures for "${item.path}" conflict with the item's own entry file; move the cases elsewhere.`;
+      }
+      continue;
+    }
+    const kind = typeof other.kind === 'string' ? other.kind.trim().toLowerCase() : '';
+    const directory = ['skill', 'skills', 'plugin', 'plugins'].includes(kind) ? path.posix.dirname(otherPath) : undefined;
+    if (reference.path === otherPath || (directory !== undefined && contains(directory, reference.path))
+      || (fixtureDirectory !== undefined && (contains(fixtureDirectory, otherPath)
+        || (directory !== undefined && contains(directory, fixtureDirectory))))) {
+      return `Evaluation cases "${reference.path}" for "${item.path}" conflict with another item "${other.path}"; move the cases and fixtures elsewhere.`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Check the exact cases bytes before packaging.
+ * @param bytes
+ * @param framework
+ */
+export function validateEvalFileBytes(bytes: Uint8Array, framework: string): void {
+  if (bytes.byteLength > EVAL_CASES_MAX_BYTES) {
+    throw new Error('cases file exceeds 1 MB');
+  }
+  if (framework === SKILL_EVAL_FRAMEWORK) {
+    let data: unknown;
+    try {
+      data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch (error) {
+      throw new Error(`cases file must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!data || typeof data !== 'object' || !('evals' in data) || !Array.isArray(data.evals)) {
+      throw new Error('cases file must contain an evals array');
+    }
+  }
+}
+
+/**
  * Validate a collection object structure.
  * @param collection - Parsed collection object
  * @param sourceLabel - Label for error messages
@@ -304,10 +402,52 @@ export function validateCollectionObject(
           errors.push(`${prefix}: ${kindResult.error}`);
         }
       }
+      try {
+        const reference = normalizeEvalFileReference(it.kind, it.evals);
+        if (reference && typeof it.path === 'string' && isSafeRepoRelativePath(it.path)) {
+          const conflict = evalCasesOverlap(it as { path: string }, reference, col.items as unknown[]);
+          if (conflict) {
+            errors.push(`${prefix}.evals: ${conflict}`);
+          }
+        }
+      } catch (error) {
+        errors.push(`${prefix}.evals: ${error instanceof Error ? error.message : String(error)}`);
+      }
     });
   }
 
   return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Check a declared evaluation case file on disk; returns an error message, or null when valid.
+ * @param repoRoot - Repository root path
+ * @param item - Collection item declaring the case file
+ */
+function evalFileError(repoRoot: string, item: CollectionItem): string | null {
+  try {
+    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    if (!reference) {
+      return null;
+    }
+    const casesPath = path.join(repoRoot, reference.path);
+    if (!fs.lstatSync(casesPath).isFile()) {
+      return `expected a regular cases file (not a symlink) inside the repository: ${reference.path}`;
+    }
+    const resolved = fs.realpathSync(casesPath);
+    const relative = path.relative(fs.realpathSync(repoRoot), resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      || !fs.statSync(resolved).isFile()) {
+      return `expected a regular cases file inside the repository: ${reference.path}`;
+    }
+    validateEvalFileBytes(fs.readFileSync(resolved), reference.framework);
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
+      ? 'cases file not found'
+      : message;
+  }
 }
 
 /**
@@ -376,6 +516,15 @@ export function validateCollectionFile(
     }
   } else {
     warnings.push(`${rel}: Collection has no readme. Consider adding a readme to help users understand this collection.`);
+  }
+
+  if (schema.ok && Array.isArray(collection?.items)) {
+    collection.items.forEach((item, idx) => {
+      const evalError = item?.evals === undefined ? null : evalFileError(repoRoot, item);
+      if (evalError) {
+        errors.push(`${rel}: items[${idx}].evals: ${evalError}`);
+      }
+    });
   }
 
   return { ok: errors.length === 0, errors, warnings, collection };

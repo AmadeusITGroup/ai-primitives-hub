@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/vscode-extension/**"
       - "packages/**"
+      - "lib/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -19,6 +20,7 @@ on:
     paths:
       - "apps/vscode-extension/**"
       - "packages/**"
+      - "lib/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
