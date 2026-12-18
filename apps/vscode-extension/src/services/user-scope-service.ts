@@ -446,7 +446,10 @@ export class UserScopeService implements IScopeService {
     const tags = promptDef.tags || [];
 
     // Use manifest type if provided, otherwise detect from file
-    const type: CopilotFileType = promptDef.type ? promptDef.type as CopilotFileType : determineFileType(sourcePath, tags);
+    // Detected from the path inside the bundle, as the CLI does: the cache folder, named after the bundle, must not count.
+    const type: CopilotFileType = promptDef.type
+      ? promptDef.type as CopilotFileType
+      : determineFileType(typeof promptDef.file === 'string' ? promptDef.file : sourcePath, tags);
 
     // Create target path: promptId.type.md directly in the generic Copilot directory.
     // An id built from a file name keeps its type marker (`x.agent`); drop it so the name is not `x-agent.agent.md`.
