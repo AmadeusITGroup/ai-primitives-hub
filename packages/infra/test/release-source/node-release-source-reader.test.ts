@@ -15,6 +15,9 @@ import {
   it,
 } from 'vitest';
 import {
+  createLegacyReleaseManifestPlan,
+} from '../../../core/src/domain/collection/release-manifest-plan';
+import {
   NodeReleaseSourceReader,
 } from '../../src/release-source/node-release-source-reader';
 
@@ -207,6 +210,20 @@ describe('NodeReleaseSourceReader', () => {
       expect(await tree.isExecutable?.('skills/example/link.md')).toBe(false);
     });
 
+    it('rejects committed symlinks when reading a regular source file', async () => {
+      const oid = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        cwd: repo, input: '../SKILL.md', encoding: 'utf8'
+      }).trim();
+      git(repo, ['update-index', '--add', '--cacheinfo', `120000,${oid},skills/example/link.md`]);
+      git(repo, ['commit', '-m', 'Symlink']);
+      const tree = await reader.openRevision(repo);
+      if (!tree.readRegularFile) {
+        throw new Error('Expected regular-file reader');
+      }
+      await expect(tree.readRegularFile('skills/example/link.md')).rejects.toThrow('regular');
+      expect(decode(await tree.readRegularFile('skills/example/SKILL.md'))).toBe('# Example skill\n');
+    });
+
     it('reports a path absent at the revision as not executable', async () => {
       const tree = await reader.openRevision(repo);
       expect(await tree.isExecutable?.('skills/example/missing.sh')).toBe(false);
@@ -233,6 +250,21 @@ describe('NodeReleaseSourceReader', () => {
   });
 
   describe('openWorkingTree()', () => {
+    it.skipIf(process.platform === 'win32')('rejects symlinked cases during legacy planning', async () => {
+      writeFile(repo, 'cases.yaml', 'test: true\n');
+      fs.symlinkSync('cases.yaml', path.join(repo, 'cases-link.yaml'));
+      writeFile(repo, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: cases-link.yaml, framework: custom }
+`);
+      await expect(createLegacyReleaseManifestPlan({
+        repoRoot: repo, collectionFile: 'collections/example.collection.yml', version: '1.0.0'
+      }, reader)).rejects.toThrow(/regular|symlink/i);
+    });
+
     it('reads uncommitted edits', async () => {
       writeFile(repo, 'prompts/hello.prompt.md', '# Edited\n');
       expect(decode(await reader.openWorkingTree(repo).readFile('prompts/hello.prompt.md'))).toBe('# Edited\n');
@@ -240,6 +272,25 @@ describe('NodeReleaseSourceReader', () => {
 
     it('rejects a missing file', async () => {
       await expect(reader.openWorkingTree(repo).readFile('prompts/missing.prompt.md')).rejects.toThrow('ENOENT');
+    });
+
+    it.skipIf(process.platform === 'win32')('only reads resolved regular files inside the repository', async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-eval-'));
+      try {
+        writeFile(outside, 'cases.yaml', 'test: true\n');
+        fs.symlinkSync(path.join(outside, 'cases.yaml'), path.join(repo, 'outside.yaml'));
+        fs.symlinkSync('skills/example/SKILL.md', path.join(repo, 'inside.md'));
+        fs.symlinkSync(outside, path.join(repo, 'evals'));
+        const tree = reader.openWorkingTree(repo);
+        if (!tree.readRegularFile) {
+          throw new Error('Expected regular-file reader');
+        }
+        await expect(tree.readRegularFile('outside.yaml')).rejects.toThrow('inside the repository');
+        await expect(tree.readRegularFile('inside.md')).rejects.toThrow(/regular|symlink/i);
+        await expect(tree.readRegularFile('evals/cases.yaml')).rejects.toThrow('inside the repository: evals/cases.yaml');
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
     });
 
     it('lists files recursively and resolves [] for a missing directory', async () => {
