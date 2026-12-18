@@ -80,6 +80,58 @@ The `items[].kind` field accepts any of the primitive kinds defined in `collecti
 - **Portable / cross-client:** `prompt`, `instruction`, `chat-mode`, `agent`, `skill`, `plugin`, `hook`, `mcp-server`
 - **Harness-specific:** `steering`, `spec`, `command`, `rule`, `output-style`, `tool`, `power`, `knowledge`, `playbook`
 
+## Evaluation Case Files
+
+An item may declare an optional evaluation case file with `evals`. This is
+supported only for `kind: skill`. A string path uses the built-in `skill-eval`
+framework:
+
+```yaml
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/example-cases.json
+```
+
+Use the object form to name a framework explicitly:
+
+```yaml
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: evals/example-cases.yaml
+      framework: custom-runner
+```
+
+Both `path` and `framework` are required in the object form. The path is relative
+to the repository root and must be a regular file (not a symlink) inside the repository.
+Case files are limited to 1 MB. The `skill-eval` framework requires JSON with a
+top-level `evals` array; other framework files are kept opaque.
+Cases and any excluded sibling `files/` fixtures must not overlap another
+item's installable content; move them into the declaring skill or a separate
+evaluation directory if they conflict. Neither the cases file nor its excluded
+fixtures may contain the skill's own entry file. Collection validation checks
+these conflicts before building. An item declaring evals must also have an ID
+distinct from every other item in the collection.
+Framework URLs in evaluation summaries must use HTTPS and percent-encode
+non-ASCII characters.
+
+Declared cases are release metadata, not installable skill content. Governed
+bundles place them at `metadata/evals/<item-id>/<filename>` and record the
+`path`, original `sourcePath`, and `framework` on the corresponding
+`items[].evals` entry in `deployment-manifest.yml`. The legacy collection
+builder emits each declared cases file as a separate asset instead of adding it
+to the ZIP; publishing requires a governed bundle. The declared cases file is
+excluded from the installable payload. Its sibling `files/` directory is also
+excluded only for `skill-eval` when the cases file's directory differs from the
+skill directory containing `SKILL.md`. Otherwise, only the cases file is excluded.
+
+For offline validation of a governed `deployment-manifest.yml`, load both
+`deployment-manifest.schema.json` and `eval-summary.schema.json`: the manifest
+schema references the summary schema by its `$id`. Register the summary schema
+with the validator before compiling the manifest schema.
+
 ## Plugin Items
 
 A `kind: plugin` item points to the root manifest of an

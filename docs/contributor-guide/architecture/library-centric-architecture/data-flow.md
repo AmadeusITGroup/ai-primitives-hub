@@ -35,6 +35,12 @@ sequenceDiagram
 
 Release planning lives in `packages/`: the `planBundleRelease` use case (`app`) runs the core planner (`core/domain/collection/release-manifest-plan.ts`) over the `ReleaseSourceReader` port, implemented by `NodeReleaseSourceReader` (`infra`). The legacy `lib/` package keeps its own copy of this logic for its publisher and is not used by the CLI.
 
+When `evalInputs` is supplied, `planBundleRelease` also prepares and attaches
+evaluation summaries and returns report assets and warnings. It reads case
+bytes from the planned release and confines input files through the injected
+filesystem. Source-tree adapters must implement `readRegularFile` to reject
+non-regular or unconfined evaluation cases.
+
 ```mermaid
 sequenceDiagram
     participant User

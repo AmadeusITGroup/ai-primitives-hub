@@ -93,6 +93,13 @@ flowchart TD
 
 ## Validation Schemas
 
+The framework-neutral release evaluation contract is defined in
+`packages/core/src/public/schemas/eval-summary.schema.json` and exported as
+`EVAL_SUMMARY_SCHEMA`. The deployment-manifest schema references it; core's
+`validateEvalSummary` also enforces cross-field rules. Infra parity tests check
+the schema, runtime validator and built manifests together. See
+[ADR-0013](./adr/0013-release-eval-metadata.md).
+
 The extension provides JSON Schema validation for all major configuration file types. Each schema enforces structure, data types, and business rules specific to its component.
 
 ### Collection Schema

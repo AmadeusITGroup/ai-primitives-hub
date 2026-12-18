@@ -46,6 +46,7 @@ for options, failure policies, and exit codes.
 ```bash
 ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0
 ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0 --layout apm
+ai-primitives-hub bundle build --collection-file collections/example.collection.yml --version 1.0.0 --eval-inputs ci/eval-inputs.json --release-tag example-v1.0.0
 ```
 
 For a governed build, commit the collection manifest and its source files before
@@ -79,6 +80,48 @@ collections and mirror collisions fail explicitly. See
 [APM layout validation](../author-guide/validation.md#experimental-aphapm-bundle-layout)
 for metadata mapping and qualification limits. This CLI option does not change
 the legacy npm collection builder or Artifactory replication.
+
+`--eval-inputs <file>` optionally adds framework-neutral evaluation summaries
+and report assets to the release. Inputs are keyed by collection and skill item;
+summary, workspace, and report paths are relative to the inputs file and must
+remain inside its directory. A summary file contains either a full summary
+document or the item's summary object described in the
+[eval summary guide](../author-guide/collection-scripts.md#evaluation-summaries-and-reports).
+Any framework can provide this summary directly; the built-in converter accepts
+`format: skill-eval` workspaces. Invalid inputs fail the build, while an absent
+collection entry is allowed.
+
+The summary is stored under `evals` in `deployment-manifest.yml`. Governed
+bundles carry declared cases as non-installable metadata; reports are separate
+release assets. Missing, unreadable, non-file, or smaller-than-1-KB reports are
+skipped with a warning and leave `reportUrl` null. Summary hashes are checked
+against the exact case bytes captured by the release planner, not a second
+checkout read.
+Use `--release-tag <tag>` to build a GitHub release download URL into the
+summary; without a tag the report may still be emitted as an asset but has no
+URL. A tag without `--eval-inputs` is ignored with a warning. See the [collection scripts guide](../author-guide/collection-scripts.md#evaluation-summaries-and-reports)
+for the input formats and legacy asset behavior.
+In JSON output, `evalsAssets` and `evalReportAssets` appear only when they
+contain assets.
+
+## Eval Summarize (CLI)
+
+`ai-primitives-hub eval summarize --workspace <dir> --evals-file <file> --item-id <id> --harness <text> --framework-version <text> --out-file <file> [options]`
+
+Convert skill-eval workspaces into a framework-neutral JSON summary usable as
+`summary` in `bundle build --eval-inputs`. Repeat `--workspace` to aggregate
+trials. Use `--up-to-iteration <N>` to limit iterations, `--activation <file>`
+for activation data, `--report-url <https-url>` for a report URL, and
+`--overwrite` to replace an existing output. `-o <format>` controls command
+output (text, json, yaml or ndjson), not the summary file. Cases outside the
+working directory have no `suite.sourcePath`.
+
+Exit codes: 0 success, 1 input read failure, 64 invalid usage, 65 invalid eval
+input or workspace, and 74 output I/O failure. Errors carry structured codes;
+use `ai-primitives-hub explain <code>` for remediation. Missing inputs use
+`FS.NOT_FOUND`, other input read failures use `FS.READ_FAILED`, and output
+failures use `FS.WRITE_FAILED`. Unlike `index eval`, which evaluates search quality,
+`eval summarize` summarizes skill evaluation results.
 
 ## Bundle Install (CLI)
 
