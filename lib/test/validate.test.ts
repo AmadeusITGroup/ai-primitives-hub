@@ -368,6 +368,17 @@ items:
       assert.match(result.errors.join('\n'), /items\[0\]\.evals.*not found/);
     });
 
+    it('rejects generated item id collisions involving evals but preserves legacy validation', () => {
+      const items = [
+        { path: 'one/example/SKILL.md', kind: 'skill' },
+        { path: 'two/example/SKILL.md', kind: 'skill', evals: 'cases.json' }
+      ];
+      assert.match(validateCollectionObject({ id: 'example', name: 'Example', items }, 'example').errors.join('\n'), /duplicate.*id/i);
+      assert.strictEqual(validateCollectionObject({
+        id: 'example', name: 'Example', items: items.map((item) => ({ path: item.path, kind: item.kind }))
+      }, 'example').ok, true);
+    });
+
     ([
       ['own entry', 'skills/example/SKILL.md', []],
       ['another item', 'skills/other/cases.yaml', [{ path: 'skills/other/SKILL.md', kind: 'skill' }]],
@@ -451,6 +462,40 @@ items:
       writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
       writeFile(tempDir, 'evals/cases.yaml', 'x'.repeat(1_000_000));
       assert.strictEqual(validateCollectionFile(tempDir, 'collections/test.collection.yml').ok, true);
+    });
+
+    it('rejects an oversized unreadable cases file before reading it', function () {
+      if (process.platform === 'win32') {
+        this.skip();
+      }
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test
+name: Test
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      writeFile(tempDir, 'skills/example/SKILL.md', '# Example');
+      writeFile(tempDir, 'cases.json', ' '.repeat(1_000_001));
+      const casesPath = path.join(tempDir, 'cases.json');
+      fs.chmodSync(casesPath, 0);
+      try {
+        let readable = true;
+        try {
+          fs.accessSync(casesPath, fs.constants.R_OK);
+        } catch {
+          readable = false;
+        }
+        if (readable) {
+          this.skip();
+        }
+        const result = validateCollectionFile(tempDir, 'collections/test.collection.yml');
+        assert.strictEqual(result.ok, false);
+        assert.match(result.errors.join('\n'), /cases file exceeds 1 MB/);
+      } finally {
+        fs.chmodSync(casesPath, 0o600);
+      }
     });
 
     it('rejects an eval cases directory', () => {

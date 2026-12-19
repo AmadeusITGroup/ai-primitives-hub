@@ -2,6 +2,9 @@ import {
   type FileSystem,
   RegistryError,
 } from '@ai-primitives-hub/core';
+import {
+  filesystemErrorCode,
+} from './filesystem-error';
 
 export const readJsonFile = async (
   fs: FileSystem,
@@ -14,9 +17,7 @@ export const readJsonFile = async (
     contents = await fs.readFile(file);
   } catch (error) {
     throw new RegistryError({
-      code: error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
-        ? 'FS.NOT_FOUND'
-        : 'FS.READ_FAILED',
+      code: filesystemErrorCode(error),
       message: `Cannot read ${label} at "${file}": ${error instanceof Error ? error.message : String(error)}`,
       cause: error
     });

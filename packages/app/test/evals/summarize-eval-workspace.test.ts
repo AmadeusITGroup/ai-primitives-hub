@@ -60,6 +60,39 @@ describe('summarizeEvalWorkspace', () => {
     })).rejects.toMatchObject({ code, message: expect.stringContaining(file) });
   });
 
+  it('requires the same case id set in each historical iteration of repeated trials', async () => {
+    const fs = new InMemoryFileSystem();
+    const dirs = [0, 1].map((index) => {
+      const dir = abs(`/repo/trial-${index}`);
+      for (const iteration of [1, 2]) {
+        const ids = index === 1 && iteration === 1 ? [1, 3] : [1, 2];
+        fs.seed(path.join(dir, `iteration-${iteration}/benchmark.json`), JSON.stringify({
+          ...benchmark, metadata: { ...benchmark.metadata, evals_run: ids }
+        }));
+      }
+      return dir;
+    });
+
+    const options = { fs, workspaceDirs: dirs, casesBytes: new TextEncoder().encode(JSON.stringify(cases)),
+      itemId: 'sample', harness: 'test', frameworkVersion: '1' };
+    await expect(summarizeEvalWorkspace(options)).rejects.toMatchObject({ code: 'EVAL.INVALID_WORKSPACE' });
+    fs.seed(path.join(dirs[1], 'iteration-1/benchmark.json'), JSON.stringify({
+      ...benchmark, metadata: { ...benchmark.metadata, evals_run: [2, 1] }
+    }));
+    await expect(summarizeEvalWorkspace(options)).resolves.toBeDefined();
+  });
+
+  it('rejects malformed model lists instead of discarding them', async () => {
+    const fs = createFileSystem();
+    fs.seed(abs('/repo/workspace/iteration-1/benchmark.json'), JSON.stringify({
+      ...benchmark, run_summary: { ...benchmark.run_summary, models: '' }
+    }));
+    await expect(summarizeEvalWorkspace({
+      fs, workspaceDir: abs('/repo/workspace'), casesBytes: new TextEncoder().encode(JSON.stringify(cases)),
+      itemId: 'sample', harness: 'test', frameworkVersion: '1'
+    })).rejects.toMatchObject({ code: 'EVAL.INVALID_WORKSPACE' });
+  });
+
   it.each([
     ['ENOENT', 'FS.NOT_FOUND'],
     ['EACCES', 'FS.READ_FAILED']
@@ -93,6 +126,34 @@ describe('summarizeEvalWorkspace', () => {
     expect(result.summary.items.sample.latest.passRate.withItem).toBe(0.1001);
     expect(result.summary.items.sample.history[0].passRateWithItem).toBe(0.1001);
   });
+
+  it.each([
+    ['negative tokens', { session: { total_tokens: -1 } }, {}],
+    ['negative duration', { session: { total_api_duration_ms: -1 } }, {}],
+    ['negative comparison', {}, { current_wins: -1, previous_wins: 0, regression_ties: 0 }]
+  ])('rejects %s in an individual trial before aggregation', async (_label, usage, comparisons) => {
+    const fs = new InMemoryFileSystem();
+    const dirs = [0, 1].map((index) => {
+      const dir = abs(`/repo/trial-${index}`);
+      fs.seed(path.join(dir, 'iteration-1/benchmark.json'), JSON.stringify({
+        ...benchmark, comparisons: index === 0
+          ? comparisons
+          : (Object.keys(comparisons).length === 0
+            ? {}
+            : { current_wins: 2, previous_wins: 0, regression_ties: 0 })
+      }));
+      fs.seed(path.join(dir, 'iteration-1/usage_summary.json'), JSON.stringify(index === 0
+        ? usage
+        : {
+          session: { total_tokens: 2, total_api_duration_ms: 2000 }
+        }));
+      return dir;
+    });
+    await expect(summarizeEvalWorkspace({
+      fs, workspaceDirs: dirs, casesBytes: new TextEncoder().encode(JSON.stringify(cases)),
+      itemId: 'sample', harness: 'test', frameworkVersion: '1'
+    })).rejects.toMatchObject({ code: 'EVAL.INVALID_WORKSPACE' });
+  });
   it('ignores noncanonical iteration names', async () => {
     const fs = new InMemoryFileSystem();
     fs.seed(abs('/repo/workspace/iteration-1/benchmark.json'), JSON.stringify(benchmark));
@@ -103,6 +164,39 @@ describe('summarizeEvalWorkspace', () => {
     });
     expect(result.summary.items.sample.history).toHaveLength(1);
   });
+
+  it.each([
+    ['ENOENT', 'FS.NOT_FOUND'],
+    ['ENOTDIR', 'FS.READ_FAILED']
+  ])('classifies a workspace directory read failure %s as %s', async (failure, code) => {
+    const fs = createFileSystem();
+    const workspace = abs('/repo/workspace');
+    fs.readDirEntries = () => Promise.reject(Object.assign(new Error('cannot list directory'), { code: failure }));
+    await expect(summarizeEvalWorkspace({
+      fs, workspaceDir: workspace, evalsFile: abs('/repo/evals/sample/evals.json'),
+      itemId: 'sample', harness: 'test', frameworkVersion: '1'
+    })).rejects.toMatchObject({ code, message: expect.stringContaining(workspace) });
+  });
+
+  it.each(['iteration_config.json', 'usage_summary.json'])(
+    'does not treat an unresolvable optional %s as absent', async (name) => {
+      const fs = createFileSystem();
+      const file = abs(`/repo/workspace/iteration-1/${name}`);
+      fs.seed(file, '{}');
+      // NodeFileSystem.exists() is false for every access error, so a looping symlink looks missing.
+      const exists = fs.exists.bind(fs);
+      fs.exists = (candidate) => candidate === file ? Promise.resolve(false) : exists(candidate);
+      const realpath = fs.realpath.bind(fs);
+      fs.realpath = (candidate) => candidate === file
+        ? Promise.reject(Object.assign(new Error('too many symbolic links'), { code: 'ELOOP' }))
+        : realpath(candidate);
+      await expect(summarizeEvalWorkspace({
+        fs, workspaceDir: abs('/repo/workspace'), allowedDirectory: abs('/repo'),
+        evalsFile: abs('/repo/evals/sample/evals.json'),
+        itemId: 'sample', harness: 'test', frameworkVersion: '1'
+      })).rejects.toMatchObject({ code: 'FS.READ_FAILED', message: expect.stringContaining(file) });
+    }
+  );
 
   it.each(['benchmark.json', 'iteration_config.json', 'usage_summary.json', 'activation.json'])(
     'names malformed %s in a workspace error', async (name) => {

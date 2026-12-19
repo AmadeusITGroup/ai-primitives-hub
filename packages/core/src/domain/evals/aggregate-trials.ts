@@ -6,10 +6,20 @@ import type {
   EvalItemSummary,
   EvalRunSummary,
 } from './types';
+import {
+  validateEvalSummary,
+} from './validate-eval-summary';
 
 export const aggregateTrials = (trials: EvalItemSummary[]): EvalItemSummary => {
   if (trials.length === 0) {
     throw new RegistryError({ code: 'EVAL.INVALID_WORKSPACE', message: 'No trials provided' });
+  }
+  for (const trial of trials) {
+    try {
+      validateEvalSummary({ schemaVersion: 1, items: { trial } });
+    } catch (error) {
+      throw new RegistryError({ code: 'EVAL.INVALID_WORKSPACE', message: 'Invalid trial summary', cause: error });
+    }
   }
   if (trials.length === 1) {
     return roundSummary(trials[0]);

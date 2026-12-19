@@ -25,16 +25,19 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  createLegacyReleaseManifestPlan,
   getInstallableBundleFiles,
   validateManifest,
 } from '@ai-primitives-hub/core';
 import {
   NodeFileSystem,
+  NodeReleaseSourceReader,
   readZipEntryModes,
   ZipBundleExtractor,
 } from '@ai-primitives-hub/infra';
@@ -325,6 +328,28 @@ items:
         const unrelated = await run(['collection', 'affected', '--changed-path', 'evals/other.json', '-o', 'json']);
         expect(parseJson<{ affected: unknown[] }>(unrelated.stdout).data.affected).toEqual([]);
       });
+
+    it('matches a gitlink above declared eval cases in both collection detectors', async () => {
+      await writeFile(path.join(workspace, 'collections', 'foo.collection.yml'), `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: vendor/evaluation/cases.json
+`);
+      const script = path.join(REPOSITORY_ROOT, 'lib/bin/detect-affected-collections.js');
+      const libAffected = (changed: string): unknown[] => JSON.parse(
+        execFileSync(process.execPath, [script, '--changed-path', changed], { cwd: workspace, encoding: 'utf8' })
+      ).affected;
+      const cliAffected = async (changed: string): Promise<unknown[]> =>
+        parseJson<{ affected: unknown[] }>((await run(['collection', 'affected', '--changed-path', changed, '-o', 'json'])).stdout)
+          .data.affected;
+
+      expect.soft(await cliAffected('vendor/evaluation')).toMatchObject([{ id: 'foo' }]);
+      expect.soft(libAffected('vendor/evaluation')).toMatchObject([{ id: 'foo' }]);
+      expect.soft(await cliAffected('vendor/evaluation-other')).toEqual([]);
+      expect.soft(libAffected('vendor/evaluation-other')).toEqual([]);
+    });
 
     it('matches a gitlink-only change inside a skill directory without needing the checkout', async () => {
       const skillDir = 'skills/demo';
@@ -1100,7 +1125,6 @@ items:
       await mkdir(path.join(workspace, 'skills', 'demo'), { recursive: true });
       await mkdir(path.join(workspace, 'evals'), { recursive: true });
       await writeFile(path.join(workspace, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
-      await writeFile(path.join(workspace, 'evals', 'cases.json'), cases);
       await writeFile(path.join(workspace, 'collections', 'foo.collection.yml'), `id: foo
 name: Foo Collection
 license: MIT
@@ -1112,6 +1136,7 @@ items:
       framework: skill-eval
 `);
       commitFixtureChanges();
+      await writeFile(path.join(workspace, 'evals', 'cases.json'), cases);
 
       const result = await run([
         'bundle', 'build', '--version', '1.0.0', '--collection-file', 'collections/foo.collection.yml', '-o', 'json'
@@ -1153,6 +1178,27 @@ items:
         '--collection-file', 'collections/foo.collection.yml', '--version', '1.0.0', '--repo-slug', 'example/test',
         '--eval-inputs', 'ci/inputs.json', '--out-dir', 'collision-lib'
       ], workspace)).toThrow(/foo\.demo\.eval-report\.html/);
+    });
+
+    it.skipIf(process.platform === 'win32').each([
+      ['cases', 'skills/demo/SKILL.md', 'alias/evals/cases.json', 'alias/evals/cases.json'],
+      ['item', 'alias/SKILL.md', 'skills/demo/evals/cases.json', 'alias/SKILL.md']
+    ])('rejects a symlinked ancestor in a legacy %s path', async (_label, itemPath, casesPath, rejectedPath) => {
+      await mkdir(path.join(workspace, 'skills/demo/evals/files'), { recursive: true });
+      await writeFile(path.join(workspace, 'skills/demo/SKILL.md'), '# Demo\n');
+      await writeFile(path.join(workspace, 'skills/demo/evals/cases.json'), '{"evals":[]}');
+      await writeFile(path.join(workspace, 'skills/demo/evals/files/fixture.txt'), 'fixture');
+      await symlink('skills/demo', path.join(workspace, 'alias'), 'dir');
+      await writeFile(path.join(workspace, 'collections/foo.collection.yml'), `id: foo
+name: Foo Collection
+items:
+  - path: ${itemPath}
+    kind: skill
+    evals: ${casesPath}
+`);
+      await expect(createLegacyReleaseManifestPlan({
+        repoRoot: workspace, collectionFile: 'collections/foo.collection.yml', version: '1.0.0'
+      }, new NodeReleaseSourceReader())).rejects.toThrow(new RegExp(`symlink.*${rejectedPath}`));
     });
 
     it('builds a self-contained governed archive and retains metadata outside target content', async () => {

@@ -368,7 +368,7 @@ const readIterations = async (workspaceDir: string, allowedDirectory: string): P
     );
     const benchmarkPath = path.join(directory, 'benchmark.json');
     if (!await fileExists(benchmarkPath)) {
-      throw invalidInputs(`iteration-${iteration} has no benchmark.json in ${directory}`);
+      throw Object.assign(invalidInputs(`iteration-${iteration} has no benchmark.json in ${directory}`), { code: 'FS.NOT_FOUND' });
     }
     const safeBenchmarkPath = await resolveConfinedPath(
       allowedDirectory,
@@ -699,7 +699,7 @@ const readJsonFile = async (file: string, label: string): Promise<unknown> => {
   try {
     contents = await fs.readFile(file, 'utf8');
   } catch (error) {
-    throw invalidInputs(`Cannot read ${label} at "${file}": ${errorMessage(error)}`);
+    throw filesystemError(`Cannot read ${label} at "${file}": ${errorMessage(error)}`, error);
   }
   try {
     return JSON.parse(contents) as unknown;
@@ -712,7 +712,7 @@ const resolveRealPath = async (file: string, label: string): Promise<string> => 
   try {
     return await fs.realpath(file);
   } catch (error) {
-    throw invalidInputs(`Cannot resolve ${label} at "${file}": ${errorMessage(error)}`);
+    throw filesystemError(`Cannot resolve ${label} at "${file}": ${errorMessage(error)}`, error);
   }
 };
 
@@ -804,6 +804,9 @@ const invalidIteration = (iteration: number, detail: string): Error =>
   invalidInputs(`Iteration ${iteration}: ${detail}`);
 
 const invalidInputs = (message: string): Error => new Error(message);
+// Mirrors the `FS.NOT_FOUND` / `FS.READ_FAILED` codes of the packages implementation.
+const filesystemError = (message: string, cause: unknown): Error =>
+  Object.assign(new Error(message), { code: isMissingFile(cause) ? 'FS.NOT_FOUND' : 'FS.READ_FAILED', cause });
 const invalidSummary = (message: string): Error => new Error(`Invalid eval summary: ${message}`);
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const isMissingFile = (error: unknown): boolean =>

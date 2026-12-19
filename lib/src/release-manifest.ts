@@ -19,6 +19,7 @@ import type {
 } from './types';
 import {
   evalCasesOverlap,
+  generateItemId,
   normalizeEvalFileReference,
   normalizeRepoRelativePath,
   validateEvalFileBytes,
@@ -121,6 +122,21 @@ export function createReleaseManifestPlan(
   const license = collectionLicense(collection, packageMetadata);
   const items = Array.isArray(collection.items) ? collection.items : [];
   assertUniqueEvalItemIds(items, false);
+  const licenseSourcePath = items.some((item) => item?.evals !== undefined)
+    ? findLicensePath(sourceTree)
+    : undefined;
+  if (licenseSourcePath === null) {
+    // Keep non-eval revision failures blocking without reading uncommitted cases.
+    const references = items.map((item) => describeEvalCase(item, items));
+    collectItemEntries(sourceTree, items, references);
+    items.forEach((item) => createCanonicalItem(sourceTree, item));
+    sourceTree.readFile(collectionPath);
+    const readme = resolveCollectionReadmePath(collection);
+    if (readme !== null) {
+      sourceTree.readFile(readme);
+    }
+    throw new Error(NO_SOURCE_LICENSE_MESSAGE);
+  }
   const evals = planEvalCases((filePath) => readRegularGitFile(options.repoRoot, revision, filePath), items);
   const evalCaseFiles = evals.flatMap((cases) => cases
     ? [{ itemId: cases.itemId, sourcePath: cases.sourcePath, framework: cases.framework, bytes: cases.bytes }]
@@ -159,15 +175,15 @@ export function createReleaseManifestPlan(
     entries.push({ path: readmePath, role: 'metadata', bytes: sourceTree.readFile(readmeSourcePath) });
   }
 
-  const licenseSourcePath = findLicensePath(sourceTree);
-  if (licenseSourcePath === null) {
+  const resolvedLicenseSourcePath = licenseSourcePath ?? findLicensePath(sourceTree);
+  if (resolvedLicenseSourcePath === null) {
     throw new Error(NO_SOURCE_LICENSE_MESSAGE);
   }
   const licensePath = 'LICENSE';
   entries.push({
     path: licensePath,
     role: 'metadata',
-    bytes: sourceTree.readFile(licenseSourcePath)
+    bytes: sourceTree.readFile(resolvedLicenseSourcePath)
   });
 
   assertUniqueArchivePaths(entries);
@@ -410,43 +426,65 @@ const readRegularWorkingTreeFile = (repoRoot: string, repositoryPath: string): B
     || !fs.statSync(resolved).isFile()) {
     throw new Error(`Expected a regular source file inside the repository: ${repositoryPath}`);
   }
+  rejectSymlinkedAncestors(repoRoot, repositoryPath);
   return fs.readFileSync(resolved);
 };
 
-interface PlannedEvalCases {
+const rejectSymlinkedAncestors = (repoRoot: string, repositoryPath: string): void => {
+  const parts = normalizeRepoRelativePath(repositoryPath).split('/');
+  let current = repoRoot;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    if (fs.lstatSync(current).isSymbolicLink()) {
+      throw new Error(`Source path has a symlinked ancestor directory: ${repositoryPath}`);
+    }
+  }
+};
+
+interface EvalCasesReference {
   itemId: string;
   itemDirectory: string;
   sourcePath: string;
   archivePath: string;
   framework: string;
+}
+
+interface PlannedEvalCases extends EvalCasesReference {
   bytes: Buffer;
 }
 
+const describeEvalCase = (item: CollectionItem, items: CollectionItem[]): EvalCasesReference | undefined => {
+  const reference = normalizeEvalFileReference(item.kind, item.evals);
+  if (!reference) {
+    return undefined;
+  }
+  const itemDirectory = path.posix.dirname(normalizeRepoRelativePath(item.path));
+  const conflict = evalCasesOverlap(item, reference, items);
+  if (conflict) {
+    throw new Error(conflict);
+  }
+  const itemId = generateItemId(normalizeRepoRelativePath(item.path), 'skill');
+  return {
+    itemId,
+    itemDirectory,
+    sourcePath: reference.path,
+    archivePath: `metadata/evals/${itemId}/${path.posix.basename(reference.path)}`,
+    framework: reference.framework
+  };
+};
+
 const planEvalCases = (readFile: (filePath: string) => Buffer, items: CollectionItem[]): (PlannedEvalCases | undefined)[] =>
   items.map((item) => {
-    const reference = normalizeEvalFileReference(item.kind, item.evals);
+    const reference = describeEvalCase(item, items);
     if (!reference) {
       return undefined;
     }
-    const itemDirectory = path.posix.dirname(normalizeRepoRelativePath(item.path));
-    const conflict = evalCasesOverlap(item, reference, items);
-    if (conflict) {
-      throw new Error(conflict);
-    }
-    const bytes = readFile(reference.path);
+    const bytes = readFile(reference.sourcePath);
     validateEvalFileBytes(bytes, reference.framework);
-    const itemId = generateItemId(normalizeRepoRelativePath(item.path), 'skill');
-    return {
-      itemId,
-      itemDirectory,
-      sourcePath: reference.path,
-      archivePath: `metadata/evals/${itemId}/${path.posix.basename(reference.path)}`,
-      framework: reference.framework,
-      bytes
-    };
+    return { ...reference, bytes };
   });
 
-const isEvalSource = (filePath: string, evals: (PlannedEvalCases | undefined)[]): boolean =>
+const isEvalSource = (filePath: string, evals: (EvalCasesReference | undefined)[]): boolean =>
   evals.some((cases) => cases !== undefined && (filePath === cases.sourcePath
     || (cases.framework === 'skill-eval'
       && path.posix.dirname(cases.sourcePath) !== cases.itemDirectory
@@ -467,7 +505,7 @@ const listGitTreeFiles = (repoRoot: string, revision: string, repositoryDirector
 const collectItemEntries = (
   sourceTree: GitSourceTree,
   items: CollectionItem[],
-  evals: (PlannedEvalCases | undefined)[]
+  evals: (EvalCasesReference | undefined)[]
 ): ReleaseArchiveEntry[] => {
   const entries = new Map<string, ReleaseArchiveEntry>();
   for (const item of items) {
@@ -588,15 +626,6 @@ const legacyType = (kind: string): string => ({
   'chat-mode': 'chatmode'
 })[kind] ?? kind;
 
-const generateItemId = (itemPath: string, kind: string): string => {
-  const extension = path.extname(itemPath);
-  if (kind === 'skill' || kind === 'plugin') {
-    const parts = itemPath.split('/');
-    return parts.length >= 2 ? (parts.at(-2) ?? path.basename(itemPath, extension)) : path.basename(itemPath, extension);
-  }
-  return path.basename(itemPath, extension);
-};
-
 const resolveCollectionReadmePath = (collection: Collection): string | null =>
   collection.readme?.path ? normalizeRepoRelativePath(collection.readme.path) : null;
 
@@ -623,6 +652,7 @@ const readWorkingTreePackageMetadata = (repoRoot: string): Record<string, unknow
 
 const readWorkingTreeFile = (repoRoot: string, repositoryPath: string): Buffer => {
   const normalizedPath = normalizeRepoRelativePath(repositoryPath);
+  rejectSymlinkedAncestors(repoRoot, normalizedPath);
   return fs.readFileSync(path.join(repoRoot, normalizedPath));
 };
 

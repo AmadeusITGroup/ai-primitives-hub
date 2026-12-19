@@ -7,6 +7,9 @@ import type {
 import {
   inside,
 } from '../governance/primitive-path-safety';
+import {
+  filesystemErrorCode,
+} from './filesystem-error';
 
 export type EvalPathErrorCode = 'EVAL.INVALID_INPUTS' | 'EVAL.INVALID_WORKSPACE';
 
@@ -26,9 +29,7 @@ export const resolveRealPath = async (
     return await fileSystem.realpath(filePath);
   } catch (error) {
     throw new RegistryError({
-      code: error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
-        ? 'FS.NOT_FOUND'
-        : 'FS.READ_FAILED',
+      code: filesystemErrorCode(error),
       message: `Cannot resolve ${label} at "${filePath}": ${errorMessage(error)}`,
       cause: error
     });

@@ -13,6 +13,11 @@ import {
   prepareReleaseEvalInputs,
 } from '../src/evals';
 
+interface CodedError extends Error {
+  cause?: unknown;
+  code?: string;
+}
+
 describe('release eval inputs', () => {
   let repoRoot: string;
   let inputsFile: string;
@@ -172,6 +177,45 @@ describe('release eval inputs', () => {
     const options = baseOptions();
     options.items[0].evals.framework = 'skill-eval';
     await assert.rejects(prepareReleaseEvalInputs(options), /iteration-1 has no benchmark\.json in/);
+  });
+
+  it('classifies a missing benchmark file as FS.NOT_FOUND', async () => {
+    write(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: { example: { 'skill-a': { format: 'skill-eval', workspace: 'workspace', harness: 'test', frameworkVersion: '1' } } }
+    }));
+    fs.mkdirSync(path.join(repoRoot, 'ci', 'workspace', 'iteration-1'), { recursive: true });
+    const options = baseOptions();
+    options.items[0].evals.framework = 'skill-eval';
+    await assert.rejects(prepareReleaseEvalInputs(options), { code: 'FS.NOT_FOUND', message: /iteration-1 has no benchmark\.json/ });
+  });
+
+  it('classifies a missing summary file as FS.NOT_FOUND', async () => {
+    write(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: { example: { 'skill-a': { summary: 'summary.json' } } }
+    }));
+    await assert.rejects(prepareReleaseEvalInputs(baseOptions()), { code: 'FS.NOT_FOUND', message: /summary\.json/ });
+  });
+
+  it('classifies an unreadable inputs file as FS.READ_FAILED and keeps the cause', async () => {
+    fs.mkdirSync(inputsFile, { recursive: true });
+    await assert.rejects(prepareReleaseEvalInputs(baseOptions()), (error: CodedError) => {
+      assert.equal(error.code, 'FS.READ_FAILED');
+      assert.match(error.message, /Cannot read eval inputs/);
+      assert.ok(error.cause instanceof Error);
+      return true;
+    });
+  });
+
+  it('keeps invalid JSON distinct from filesystem failures', async () => {
+    write(inputsFile, '{');
+    await assert.rejects(prepareReleaseEvalInputs(baseOptions()), (error: CodedError) => {
+      assert.notEqual(error.code, 'FS.NOT_FOUND');
+      assert.notEqual(error.code, 'FS.READ_FAILED');
+      assert.match(error.message, /not valid JSON/);
+      return true;
+    });
   });
 
   it('accepts a framework-neutral summary and creates a report release URL', async () => {

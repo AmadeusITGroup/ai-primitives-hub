@@ -160,6 +160,40 @@ items:
     expect(validateCollectionFile(tempDir, file).ok).toBe(true);
   });
 
+  it('rejects an oversized unreadable cases file before reading it', (context) => {
+    if (process.platform === 'win32') {
+      context.skip();
+    }
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    const casesPath = path.join(tempDir, 'cases.json');
+    fs.writeFileSync(casesPath, ' '.repeat(1_000_001));
+    fs.chmodSync(casesPath, 0);
+    try {
+      let readable = true;
+      try {
+        fs.accessSync(casesPath, fs.constants.R_OK);
+      } catch {
+        readable = false;
+      }
+      if (readable) {
+        context.skip();
+      }
+      const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      const result = validateCollectionFile(tempDir, file);
+      expect(result.ok).toBe(false);
+      expect(result.errors.join('\n')).toContain('cases file exceeds 1 MB');
+    } finally {
+      fs.chmodSync(casesPath, 0o600);
+    }
+  });
+
   it('rejects a cases path naming a directory', () => {
     fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
     fs.mkdirSync(path.join(tempDir, 'cases'));

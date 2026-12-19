@@ -97,4 +97,25 @@ describe('validateEvalSummary', () => {
 
     expect(() => validateEvalSummary(invalid)).toThrow('passRate.withItem must be a number in [0,1]');
   });
+
+  it('bounds diagnostics for large invalid item ids and histories', () => {
+    const item = structuredClone(summary.items.sample);
+    item.history = Array.from({ length: 1000 }).fill(null);
+    try {
+      validateEvalSummary({ schemaVersion: 1, items: { ['x'.repeat(10_000)]: item } });
+      expect.fail('expected invalid summary');
+    } catch (error) {
+      expect((error as Error).message.length).toBeLessThan(5000);
+    }
+  });
+
+  it('bounds diagnostics when many items are not objects', () => {
+    const items = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`item-${i}`, null]));
+    try {
+      validateEvalSummary({ schemaVersion: 1, items });
+      expect.fail('expected invalid summary');
+    } catch (error) {
+      expect((error as Error).message.length).toBeLessThan(1500);
+    }
+  });
 });

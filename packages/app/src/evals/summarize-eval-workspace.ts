@@ -4,6 +4,7 @@ import {
 import * as path from 'node:path';
 import {
   aggregateTrials,
+  assertTrialCaseSets,
   countSkillEvalCases,
   RegistryError,
   SKILL_EVAL_FRAMEWORK,
@@ -17,6 +18,9 @@ import type {
   PrimitiveKind,
   SkillEvalIterationInput,
 } from '@ai-primitives-hub/core';
+import {
+  filesystemErrorCode,
+} from './filesystem-error';
 import {
   resolveConfinedRealPath,
 } from './path-confinement';
@@ -82,9 +86,27 @@ export async function summarizeEvalWorkspace(
       ? Promise.resolve(file)
       : resolveConfinedRealPath(options.fs, options.allowedDirectory, file, label, 'EVAL.INVALID_INPUTS');
 
+  // Only a missing file is absent. exists() would also hide a looping symlink or a permission error.
+  const readOptionalJson = async (candidate: string, label: string): Promise<unknown> => {
+    try {
+      return await readJsonFile(options.fs, await confine(candidate, label), 'EVAL.INVALID_WORKSPACE');
+    } catch (error) {
+      if (error instanceof RegistryError && error.code === 'FS.NOT_FOUND') {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+
   const summaries = await Promise.all(dirs.map(async (directory) => {
     const workspacePath = await confine(directory, 'workspace');
-    const entries = await options.fs.readDirEntries(workspacePath);
+    const entries = await options.fs.readDirEntries(workspacePath).catch((error: unknown) => {
+      throw new RegistryError({
+        code: filesystemErrorCode(error),
+        message: `Cannot read workspace directory at "${workspacePath}": ${error instanceof Error ? error.message : String(error)}`,
+        cause: error
+      });
+    });
     const discovered = entries
       .filter((entry) => entry.isDirectory)
       .map((entry) => /^iteration-(0|[1-9]\d*)$/.exec(entry.name)?.[1])
@@ -110,21 +132,17 @@ export async function summarizeEvalWorkspace(
       const benchmarkCandidate = path.join(safeBase, 'benchmark.json');
       const benchmarkPath = await confine(benchmarkCandidate, `iteration-${iteration} benchmark`);
       const benchmark = await readJsonFile(options.fs, benchmarkPath, 'EVAL.INVALID_WORKSPACE');
-      const configCandidate = path.join(safeBase, 'iteration_config.json');
-      const usageCandidate = path.join(safeBase, 'usage_summary.json');
-      const hasConfig = await options.fs.exists(configCandidate);
-      const hasUsage = await options.fs.exists(usageCandidate);
-      const configPath = hasConfig ? await confine(configCandidate, `iteration-${iteration} config`) : configCandidate;
-      const usagePath = hasUsage ? await confine(usageCandidate, `iteration-${iteration} usage`) : usageCandidate;
+      const config = await readOptionalJson(path.join(safeBase, 'iteration_config.json'), `iteration-${iteration} config`);
+      const usage = await readOptionalJson(path.join(safeBase, 'usage_summary.json'), `iteration-${iteration} usage`);
       iterations.push({
         iteration,
         benchmark,
-        ...(hasConfig ? { config: await readJsonFile(options.fs, configPath, 'EVAL.INVALID_WORKSPACE') } : {}),
-        ...(hasUsage ? { usage: await readJsonFile(options.fs, usagePath, 'EVAL.INVALID_WORKSPACE') } : {})
+        ...(config === undefined ? {} : { config }),
+        ...(usage === undefined ? {} : { usage })
       });
     }
 
-    return summarizeSkillEval({
+    const trialSummary = summarizeSkillEval({
       kind: 'skill',
       framework: { name: SKILL_EVAL_FRAMEWORK, version: options.frameworkVersion, url: SKILL_EVAL_URL },
       harness: options.harness,
@@ -138,8 +156,10 @@ export async function summarizeEvalWorkspace(
       iterations,
       activation
     });
+    return { summary: trialSummary, iterations };
   }));
-  const item = aggregateTrials(summaries);
+  assertTrialCaseSets(summaries.map((trial) => trial.iterations));
+  const item = aggregateTrials(summaries.map((trial) => trial.summary));
   const summary: EvalSummary = { schemaVersion: 1, items: { [options.itemId]: item } };
   return { summary: validateEvalSummary(summary) };
 }

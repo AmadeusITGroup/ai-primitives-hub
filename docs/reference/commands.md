@@ -110,7 +110,8 @@ contain assets.
 
 Convert skill-eval workspaces into a framework-neutral JSON summary usable as
 `summary` in `bundle build --eval-inputs`. Repeat `--workspace` to aggregate
-trials. Use `--up-to-iteration <N>` to limit iterations, `--activation <file>`
+trials. Each corresponding iteration must contain the same set of case IDs;
+their order may differ. Use `--up-to-iteration <N>` to limit iterations, `--activation <file>`
 for activation data, `--report-url <https-url>` for a report URL, and
 `--overwrite` to replace an existing output. `-o <format>` controls command
 output (text, json, yaml or ndjson), not the summary file. Cases outside the

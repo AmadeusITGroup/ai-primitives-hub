@@ -104,6 +104,27 @@ items:
     assert.ok(manifest.files.some((file) => file.path === 'skills/example/references/reference.md' && file.role === 'installable'));
   });
 
+  it('reports missing license before reading cases absent from the revision', () => {
+    fs.rmSync(path.join(tempDir, 'LICENSE'));
+    writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`);
+    runGit(tempDir, ['add', '-A']);
+    runGit(tempDir, ['commit', '-m', 'Remove license']);
+    writeFile(tempDir, 'evals/cases.json', '{"evals":[]}');
+    assert.throws(() => createReleaseManifestPlan({
+      repoRoot: tempDir, collectionFile: 'collections/example.collection.yml', version: '1.0.0',
+      source: 'https://github.com/example/example.git'
+    }), /No source license/);
+    assert.strictEqual(createLegacyReleaseManifestPlan({
+      repoRoot: tempDir, collectionFile: 'collections/example.collection.yml', version: '1.0.0'
+    }).evalsAssets?.length, 1);
+  });
+
   it('builds a bundle with an eval summary, governed cases metadata, and a report asset', () => {
     const cases = JSON.stringify({ evals: [{ id: 'quality-1', expectations: ['answer'] }] });
     writeFile(tempDir, 'skills/example/evals/cases.json', cases);
@@ -358,6 +379,30 @@ items:
     assert.throws(() => createLegacyReleaseManifestPlan({
       repoRoot: tempDir, collectionFile: 'collections/example.collection.yml', version: '1.2.3'
     }), /regular|symlink/i);
+  });
+
+  ([
+    ['cases', 'skills/example/SKILL.md', 'alias/evals/cases.json', 'alias/evals/cases.json'],
+    ['item', 'alias/SKILL.md', 'skills/example/evals/cases.json', 'alias/SKILL.md']
+  ] as const).forEach(([label, itemPath, casesPath, rejectedPath]) => {
+    it(`rejects a symlinked ancestor in a legacy ${label} path`, function () {
+      if (process.platform === 'win32') {
+        this.skip();
+      }
+      writeFile(tempDir, 'skills/example/evals/cases.json', '{"evals":[]}');
+      writeFile(tempDir, 'skills/example/evals/files/fixture.txt', 'fixture');
+      fs.symlinkSync('skills/example', path.join(tempDir, 'alias'), 'dir');
+      writeFile(tempDir, 'collections/example.collection.yml', `id: example
+name: Example
+items:
+  - path: ${itemPath}
+    kind: skill
+    evals: ${casesPath}
+`);
+      assert.throws(() => createLegacyReleaseManifestPlan({
+        repoRoot: tempDir, collectionFile: 'collections/example.collection.yml', version: '1.2.3'
+      }), (error: Error) => /symlink/i.test(error.message) && error.message.includes(rejectedPath));
+    });
   });
 
   it('rejects cases through a symlinked parent outside the repository', function () {

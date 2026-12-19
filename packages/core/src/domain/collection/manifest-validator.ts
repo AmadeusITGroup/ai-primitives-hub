@@ -39,9 +39,6 @@ import {
   normalizePrimitiveKind,
 } from '../primitive/types';
 import {
-  RegistryError,
-} from '../registry-error';
-import {
   RELEASE_DEPLOYMENT_MANIFEST_FORMAT_VERSION,
   type ReleaseDeploymentManifest,
   type ReleaseManifestFile,
@@ -156,10 +153,7 @@ export const validateManifest = (
   if (m.evals !== undefined) {
     try {
       validateEvalSummary(m.evals);
-    } catch (error) {
-      if (!(error instanceof RegistryError)) {
-        throw error;
-      }
+    } catch {
       delete m.evals;
     }
   }

@@ -122,7 +122,9 @@ bundles place them at `metadata/evals/<item-id>/<filename>` and record the
 `path`, original `sourcePath`, and `framework` on the corresponding
 `items[].evals` entry in `deployment-manifest.yml`. The legacy collection
 builder emits each declared cases file as a separate asset instead of adding it
-to the ZIP; publishing requires a governed bundle. The declared cases file is
+to the ZIP; publishing requires a governed bundle. Legacy builds reject item
+and cases paths that traverse symlinked directories; use the real repository
+paths instead. The declared cases file is
 excluded from the installable payload. Its sibling `files/` directory is also
 excluded only for `skill-eval` when the cases file's directory differs from the
 skill directory containing `SKILL.md`. Otherwise, only the cases file is excluded.

@@ -8,6 +8,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   getInstallableBundleFiles,
@@ -15,6 +16,7 @@ import {
   ManifestValidationError,
   validateManifest,
 } from '../../../src/domain/collection/manifest-validator';
+import * as evalValidation from '../../../src/domain/evals/validate-eval-summary';
 import {
   createGovernedReleaseArchive,
   createLegacyReleaseArchive,
@@ -27,6 +29,18 @@ const filesWith = (yaml: string): Map<string, Uint8Array> => new Map([
 const bytes = (content: string): Uint8Array => new TextEncoder().encode(content);
 
 describe('validateManifest', () => {
+  it('omits advisory evaluation metadata even when its validator throws unexpectedly', () => {
+    const spy = vi.spyOn(evalValidation, 'validateEvalSummary').mockImplementation(() => {
+      throw new Error('unexpected validator failure');
+    });
+    try {
+      const manifest = validateManifest(filesWith('id: example\nversion: 1.0.0\nname: Example\nevals: {}\n'), {});
+      expect(manifest.evals).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('returns the parsed manifest when id/version/name are present and nothing is expected', () => {
     const manifest = validateManifest(
       filesWith('id: my-bundle\nversion: 1.0.0\nname: My Bundle\n'),

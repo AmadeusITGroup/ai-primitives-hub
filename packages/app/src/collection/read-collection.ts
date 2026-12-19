@@ -33,6 +33,7 @@ import {
   validateAgentPluginItem,
   validateCollectionObject,
   validateEvalFileBytes,
+  validateEvalFileSize,
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
@@ -98,10 +99,14 @@ function evalFileError(repoRoot: string, item: CollectionItem): string | null {
     }
     const resolved = fs.realpathSync(casesPath);
     const relative = path.relative(fs.realpathSync(repoRoot), resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
-      || !fs.statSync(resolved).isFile()) {
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return `expected a regular cases file inside the repository: ${reference.path}`;
     }
+    const stats = fs.statSync(resolved);
+    if (!stats.isFile()) {
+      return `expected a regular cases file inside the repository: ${reference.path}`;
+    }
+    validateEvalFileSize(stats.size);
     validateEvalFileBytes(fs.readFileSync(resolved), reference.framework);
     return null;
   } catch (error) {

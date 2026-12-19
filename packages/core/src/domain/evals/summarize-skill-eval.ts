@@ -38,6 +38,31 @@ interface Usage {
 /* eslint-enable @typescript-eslint/naming-convention */
 
 /**
+ * Ensure repeated trials selected the same cases for each iteration.
+ * @param trials
+ */
+export function assertTrialCaseSets(trials: SkillEvalIterationInput[][]): void {
+  const first = trials[0] ?? [];
+  for (const trial of trials.slice(1)) {
+    for (const entry of trial) {
+      const other = first.find((candidate) => candidate.iteration === entry.iteration);
+      if (!other) {
+        continue;
+      }
+      const left = benchmarkOf(entry).metadata?.evals_run;
+      const right = benchmarkOf(other).metadata?.evals_run;
+      if (!Array.isArray(left) || !Array.isArray(right)) {
+        throw invalidIteration(entry.iteration, 'metadata evals_run is required');
+      }
+      const ids = new Set(right);
+      if (new Set(left).size !== ids.size || left.some((id) => !ids.has(id))) {
+        throw invalidIteration(entry.iteration, 'trial case ids do not match');
+      }
+    }
+  }
+}
+
+/**
  * Convert one workspace to a full-precision trial for final aggregation.
  * @param input
  */
@@ -70,6 +95,12 @@ const benchmarkOf = (entry: SkillEvalIterationInput): Benchmark => {
     throw invalidIteration(entry.iteration, 'benchmark runs must be an array');
   }
   const session = isRecord(entry.usage) && isRecord(entry.usage.session) ? entry.usage.session : undefined;
+  const runSummary = isRecord(entry.benchmark.run_summary) ? entry.benchmark.run_summary : undefined;
+  for (const models of [runSummary?.models, session?.models]) {
+    if (models !== undefined && (!Array.isArray(models) || !models.every((model) => typeof model === 'string'))) {
+      throw invalidIteration(entry.iteration, 'models must be an array of strings');
+    }
+  }
   if (session) {
     const tokens = session.total_tokens;
     const duration = session.total_api_duration_ms;

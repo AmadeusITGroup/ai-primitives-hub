@@ -250,6 +250,17 @@ describe('validateCollectionObject', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('rejects generated item id collisions involving evals but preserves legacy validation', () => {
+    const items = [
+      { path: 'one/example/SKILL.md', kind: 'skill' },
+      { path: 'two/example/SKILL.md', kind: 'skill', evals: 'cases.json' }
+    ];
+    expect(validateCollectionObject({ id: 'example', name: 'Example', items }, 'example').errors.join('\n'))
+      .toMatch(/duplicate.*id/i);
+    const withoutEvals = items.map(({ path, kind }) => ({ path, kind }));
+    expect(validateCollectionObject({ id: 'example', name: 'Example', items: withoutEvals }, 'example').ok).toBe(true);
+  });
+
   it.each([
     ['own entry', 'skills/example/SKILL.md', []],
     ['another item', 'skills/other/cases.yaml', [{ path: 'skills/other/SKILL.md', kind: 'skill' }]],

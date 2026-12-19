@@ -232,6 +232,99 @@ items:
     expect(sources.workingTreeOpened).toBe(0);
   });
 
+  it('does not hide a missing committed item behind a missing license', async () => {
+    const sources = createSources({ [COLLECTION_FILE]: baseFiles[COLLECTION_FILE] }, baseFiles);
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: prompts/hello.prompt.md');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
+  it('does not hide a missing committed readme behind a missing license', async () => {
+    const collection = `${baseFiles[COLLECTION_FILE]}readme:\n  path: README.md\n`;
+    const committed = { ...baseFiles, [COLLECTION_FILE]: collection };
+    const sources = createSources(committed, { ...committed, 'README.md': '# Readme\n' });
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: README.md');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
+  it('falls back without reading uncommitted evaluation cases from the revision', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`;
+    const committed = { [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n' };
+    const sources = createSources(committed, { ...committed, 'evals/cases.json': '{"evals":[]}' });
+    const result = await planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    });
+    expect(result.warnings).toEqual([LEGACY_RELEASE_WARNING]);
+    expect(result.plan.evalsAssets?.map((asset) => asset.path)).toEqual(['foo.demo.cases.json']);
+    expect(sources.workingTreeOpened).toBe(1);
+  });
+
+  it('rejects a legacy cases asset that differs from the report asset only by case', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/EVAL-REPORT.HTML
+`;
+    const committed = { [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n' };
+    const sources = createSources(committed, { ...committed, 'evals/EVAL-REPORT.HTML': '{"evals":[]}' });
+    const inputFs = new InMemoryFileSystem();
+    const inputsFile = path.resolve('/repo/ci/inputs.json');
+    inputFs.seed(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: { foo: { demo: { summary: 'summary.json', report: 'report.html' } } }
+    }));
+    inputFs.seed(path.resolve('/repo/ci/report.html'), `<html>${'x'.repeat(1024)}</html>`);
+    inputFs.seed(path.resolve('/repo/ci/summary.json'), JSON.stringify({
+      kind: 'skill',
+      framework: { name: 'skill-eval', version: '1.0.0' },
+      suite: { evalCount: 1, sha256: 'a'.repeat(64) },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: ['model-a'],
+        passRate: { withItem: 1, baseline: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: null
+      },
+      history: []
+    }));
+    await expect(planBundleRelease({
+      repoRoot: path.resolve('/repo'), collectionFile: COLLECTION_FILE, version: '1.0.0', sources,
+      evalInputs: { fs: inputFs, inputsFile }
+    })).rejects.toThrow(/collide/);
+  });
+
+  it('does not hide a missing committed item when evaluation cases are uncommitted', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`;
+    const sources = createSources({ [COLLECTION_FILE]: collection }, {
+      [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n', 'evals/cases.json': '{"evals":[]}'
+    });
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: skills/demo/SKILL.md');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
   it('plans from a real Git repository with the default source reader', async () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-bundle-release-test-'));
     try {

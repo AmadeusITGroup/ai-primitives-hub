@@ -24,6 +24,20 @@ import type {
 } from './types';
 
 /**
+ * Derive the release item id from its repository path and canonical kind.
+ * @param itemPath
+ * @param kind
+ */
+export const generateItemId = (itemPath: string, kind: string): string => {
+  const extension = path.extname(itemPath);
+  if (kind === 'skill' || kind === 'plugin') {
+    const parts = itemPath.split('/');
+    return parts.length >= 2 ? (parts.at(-2) ?? path.basename(itemPath, extension)) : path.basename(itemPath, extension);
+  }
+  return path.basename(itemPath, extension);
+};
+
+/**
  * Load valid item kinds from the JSON schema (single source of truth).
  * Falls back to a default list if schema cannot be loaded.
  * @param schemaDir - Directory containing the schema file
@@ -292,15 +306,19 @@ export function evalCasesOverlap(item: { path: string }, reference: { path: stri
   return undefined;
 }
 
+const validateEvalFileSize = (size: number): void => {
+  if (size > EVAL_CASES_MAX_BYTES) {
+    throw new Error('cases file exceeds 1 MB');
+  }
+};
+
 /**
  * Check the exact cases bytes before packaging.
  * @param bytes
  * @param framework
  */
 export function validateEvalFileBytes(bytes: Uint8Array, framework: string): void {
-  if (bytes.byteLength > EVAL_CASES_MAX_BYTES) {
-    throw new Error('cases file exceeds 1 MB');
-  }
+  validateEvalFileSize(bytes.byteLength);
   if (framework === SKILL_EVAL_FRAMEWORK) {
     let data: unknown;
     try {
@@ -377,6 +395,7 @@ export function validateCollectionObject(
   }
 
   if (Array.isArray(col.items)) {
+    const seenIds = new Map<string, boolean>();
     col.items.forEach((item: unknown, idx: number) => {
       const prefix = `${sourceLabel}: items[${idx}]`;
       if (!item || typeof item !== 'object') {
@@ -384,6 +403,16 @@ export function validateCollectionObject(
         return;
       }
       const it = item as Record<string, unknown>;
+      if (typeof it.path === 'string' && isSafeRepoRelativePath(it.path) && typeof it.kind === 'string') {
+        const rawKind = it.kind.trim().toLowerCase();
+        const kind = ({ skills: 'skill', plugins: 'plugin' } as Record<string, string>)[rawKind] ?? rawKind;
+        const id = generateItemId(normalizeRepoRelativePath(it.path), kind);
+        const hasEvals = it.evals !== undefined;
+        if (seenIds.has(id) && (hasEvals || seenIds.get(id))) {
+          errors.push(`${prefix}: duplicate item id: ${id}`);
+        }
+        seenIds.set(id, hasEvals || seenIds.get(id) === true);
+      }
       if (!it.path || typeof it.path !== 'string') {
         errors.push(`${prefix}: Missing required field: path`);
       } else {
@@ -436,10 +465,14 @@ function evalFileError(repoRoot: string, item: CollectionItem): string | null {
     }
     const resolved = fs.realpathSync(casesPath);
     const relative = path.relative(fs.realpathSync(repoRoot), resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
-      || !fs.statSync(resolved).isFile()) {
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return `expected a regular cases file inside the repository: ${reference.path}`;
     }
+    const stats = fs.statSync(resolved);
+    if (!stats.isFile()) {
+      return `expected a regular cases file inside the repository: ${reference.path}`;
+    }
+    validateEvalFileSize(stats.size);
     validateEvalFileBytes(fs.readFileSync(resolved), reference.framework);
     return null;
   } catch (error) {

@@ -36,9 +36,12 @@ export const validateEvalSummary = (value: unknown): EvalSummary => {
     errors.push('items must be a non-empty object');
   } else {
     for (const [id, raw] of Object.entries(value.items)) {
-      const prefix = `items.${id}`;
+      const prefix = `items.${id.length > 80 ? `${id.slice(0, 80)}…` : id}`;
       if (!isRecord(raw)) {
         errors.push(`${prefix} must be an object`);
+        if (errors.length >= 20) {
+          throw invalidSummary(errors.slice(0, 20));
+        }
         continue;
       }
       if (!isPrimitiveKind(raw.kind)) {
@@ -75,9 +78,17 @@ export const validateEvalSummary = (value: unknown): EvalSummary => {
       }
       validateRun(raw.latest, `${prefix}.latest`, errors);
       if (Array.isArray(raw.history)) {
-        raw.history.forEach((entry, index) => validateHistory(entry, `${prefix}.history[${index}]`, errors));
+        for (const [index, entry] of raw.history.entries()) {
+          validateHistory(entry, `${prefix}.history[${index}]`, errors);
+          if (errors.length >= 20) {
+            throw invalidSummary(errors.slice(0, 20));
+          }
+        }
       } else {
         errors.push(`${prefix}.history must be an array`);
+      }
+      if (errors.length >= 20) {
+        throw invalidSummary(errors.slice(0, 20));
       }
     }
   }

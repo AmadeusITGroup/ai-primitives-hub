@@ -214,8 +214,10 @@ const preparePlannedRelease = async (
     ...(typeof plan.manifest.repository === 'string' ? { repositoryUrl: plan.manifest.repository } : {}),
     ...(options.evalInputs.releaseTag === undefined ? {} : { releaseTag: options.evalInputs.releaseTag })
   });
-  const caseAssetNames = new Set((plan.evalsAssets ?? []).map((asset) => path.basename(asset.path)));
-  const collision = prepared.reportAssets.find((asset) => caseAssetNames.has(path.basename(asset.fileName)));
+  // Default macOS and Windows filesystems ignore case, so names that differ only by case would overwrite each other.
+  const outputName = (name: string): string => path.basename(name).normalize('NFC').toLowerCase();
+  const caseAssetNames = new Set((plan.evalsAssets ?? []).map((asset) => outputName(asset.path)));
+  const collision = prepared.reportAssets.find((asset) => caseAssetNames.has(outputName(asset.fileName)));
   if (collision) {
     throw new Error(`Eval cases and report asset collide at "${collision.fileName}"; rename the cases file`);
   }

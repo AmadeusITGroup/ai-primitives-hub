@@ -199,6 +199,19 @@ const listWorkingTreeFiles = (directory: string, repoRoot: string, recursive: bo
   return files;
 };
 
+const rejectSymlinkedAncestors = (repoRoot: string, repositoryPath: string, includeFinal = false): void => {
+  const normalized = normalizeRepoRelativePath(repositoryPath);
+  const parts = normalized === '.' ? [] : normalized.split('/');
+  const count = includeFinal ? parts.length : parts.length - 1;
+  let current = repoRoot;
+  for (const part of parts.slice(0, count)) {
+    current = path.join(current, part);
+    if (fs.lstatSync(current).isSymbolicLink()) {
+      throw new Error(`Source path has a symlinked ancestor directory: ${repositoryPath}`);
+    }
+  }
+};
+
 /** Reads release sources from a local Git repository and its working tree. */
 export class NodeReleaseSourceReader implements ReleaseSourceReader {
   public openRevision(repoRoot: string, revision = 'HEAD'): Promise<RevisionedReleaseSourceTree> {
@@ -219,8 +232,10 @@ export class NodeReleaseSourceReader implements ReleaseSourceReader {
 
   public openWorkingTree(repoRoot: string): ReleaseSourceTree {
     return {
-      readFile: (repositoryPath) => settle(() =>
-        fs.readFileSync(path.join(repoRoot, normalizeRepoRelativePath(repositoryPath)))),
+      readFile: (repositoryPath) => settle(() => {
+        rejectSymlinkedAncestors(repoRoot, repositoryPath);
+        return fs.readFileSync(path.join(repoRoot, normalizeRepoRelativePath(repositoryPath)));
+      }),
       readRegularFile: (repositoryPath) => settle(() => {
         const root = fs.realpathSync(repoRoot);
         const source = path.join(repoRoot, normalizeRepoRelativePath(repositoryPath));
@@ -233,6 +248,7 @@ export class NodeReleaseSourceReader implements ReleaseSourceReader {
           || !fs.statSync(resolved).isFile()) {
           throw new Error(`Expected a regular source file inside the repository: ${repositoryPath}`);
         }
+        rejectSymlinkedAncestors(repoRoot, repositoryPath);
         return fs.readFileSync(resolved);
       }),
       listFiles: (repositoryDirectory, { recursive = true } = {}) => settle(() => {
@@ -240,6 +256,7 @@ export class NodeReleaseSourceReader implements ReleaseSourceReader {
         if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
           return [];
         }
+        rejectSymlinkedAncestors(repoRoot, repositoryDirectory, true);
         return listWorkingTreeFiles(directory, repoRoot, recursive);
       }),
       // Git's rule for recording 100755: the owner execute bit of a regular
