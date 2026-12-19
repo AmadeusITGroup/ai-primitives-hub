@@ -9,6 +9,7 @@
  * package's writers/stores accept.
  * @module test/helpers/in-memory-filesystem
  */
+import * as nodePath from 'node:path';
 import type {
   DirEntry,
   FileStat,
@@ -36,6 +37,12 @@ const asString = (contents: string | Uint8Array): string =>
 
 const asBytes = (contents: string | Uint8Array): Uint8Array =>
   typeof contents === 'string' ? new TextEncoder().encode(contents) : contents;
+
+/**
+ * A Node-style missing-path error: callers classify it by `code`, not by message.
+ * @param message
+ */
+const enoent = (message: string): Error => Object.assign(new Error(message), { code: 'ENOENT' });
 
 /**
  * A flat, path-keyed in-memory filesystem. Directories are implicit:
@@ -100,7 +107,7 @@ export class InMemoryFileSystem implements FileSystem {
     const normalizedPath = this.normalizePath(path);
     const entry = this.files.get(normalizedPath);
     if (!entry) {
-      throw new Error(`ENOENT: no such file: ${normalizedPath}`);
+      throw enoent(`ENOENT: no such file: ${normalizedPath}`);
     }
     return asString(entry.contents);
   }
@@ -113,7 +120,7 @@ export class InMemoryFileSystem implements FileSystem {
     const normalizedPath = this.normalizePath(path);
     const entry = this.files.get(normalizedPath);
     if (!entry) {
-      throw new Error(`ENOENT: no such file: ${normalizedPath}`);
+      throw enoent(`ENOENT: no such file: ${normalizedPath}`);
     }
     return asBytes(entry.contents);
   }
@@ -137,6 +144,14 @@ export class InMemoryFileSystem implements FileSystem {
     }
     const dirPrefix = normalizedPath.endsWith('/') ? normalizedPath : `${normalizedPath}/`;
     return [...this.files.keys()].some((existing) => existing.startsWith(dirPrefix));
+  }
+
+  public async realpath(path: string): Promise<string> {
+    const resolvedPath = nodePath.resolve(path).replaceAll('\\', '/');
+    if (!await this.exists(resolvedPath)) {
+      throw enoent(`ENOENT: no such file or directory: ${resolvedPath}`);
+    }
+    return resolvedPath;
   }
 
   public mkdir(): Promise<void> {
@@ -187,7 +202,7 @@ export class InMemoryFileSystem implements FileSystem {
     if (await this.exists(normalizedPath)) {
       return { isDirectory: true, isFile: false, size: 0, mtimeMs: 0 };
     }
-    throw new Error(`ENOENT: no such file or directory: ${normalizedPath}`);
+    throw enoent(`ENOENT: no such file or directory: ${normalizedPath}`);
   }
 
   public async remove(path: string, opts?: { recursive?: boolean }): Promise<void> {

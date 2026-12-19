@@ -13,6 +13,12 @@ export * from './collection/contribution';
 export * from './collection/manifest-validator';
 export * from './collection/release-manifest-plan';
 export * from './collection/apm-release-plan';
+export * from './evals/types';
+export * from './evals/constants';
+export * from './evals/validate-eval-summary';
+export * from './evals/attach-eval-summary';
+export * from './evals/summarize-skill-eval';
+export * from './evals/aggregate-trials';
 export * from './scaffold';
 export * from './discovery/types';
 export * from './errors';
@@ -54,3 +60,5 @@ export * from './plugin/agent-plugin-spec';
 export * from './mcp';
 export * from './diagnostics/primitives';
 export * from './security';
+
+export * from './evals/release-eval-rules';

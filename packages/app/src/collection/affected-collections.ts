@@ -52,6 +52,17 @@ export function affectedCollections(repoRoot: string, changedPaths: readonly str
     const readmePath = resolveCollectionReadmePath(collection);
     const items = Array.isArray(collection.items) ? collection.items : [];
     const itemPaths = resolveCollectionItemPaths(repoRoot, collection).map((p) => normalize(p));
+    const evalPaths = items.flatMap((item) => {
+      const value = typeof item?.evals === 'string' ? item.evals : item?.evals?.path;
+      if (typeof value !== 'string') {
+        return [];
+      }
+      try {
+        return [normalizeRepoRelativePath(value.trim())];
+      } catch {
+        return [];
+      }
+    });
     // Git includes deleted files that the current on-disk skill expansion cannot see.
     const skillDirectories = items
       .filter((item) => item?.path && normalizePrimitiveKind(item.kind) === 'skill')
@@ -60,6 +71,7 @@ export function affectedCollections(repoRoot: string, changedPaths: readonly str
     if (overlaps(normalize(file))
       || (readmePath !== null && overlaps(normalize(readmePath)))
       || itemPaths.some((p) => overlaps(p))
+      || evalPaths.some((p) => overlaps(p))
       || changed.some((p) => skillDirectories.some((dir) => p.startsWith(dir)))) {
       affected.push({ id: collection.id, file });
     }

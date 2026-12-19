@@ -16,13 +16,16 @@
 import * as path from 'node:path';
 import {
   applyReleaseLayout,
+  attachEvalSummary,
   type BundleArchiveLayout,
   createLegacyReleaseManifestPlan,
   createReleaseManifestPlan,
+  type FileSystem,
   isMissingSourceLicenseError,
   LEGACY_RELEASE_WARNING,
   normalizePrimitiveKind,
   normalizeRepoRelativePath,
+  readReleaseEvalItems,
   RegistryError,
   type ReleaseManifestPlan,
   type ReleaseSourceReader,
@@ -39,6 +42,9 @@ import {
   referencedFileNotFoundMessage,
   splitPluginItemIssues,
 } from '../collection/plugin-item-issues';
+import {
+  prepareReleaseEvalInputs,
+} from '../evals/prepare-release-eval-inputs';
 
 /** Inputs for {@link planBundleRelease}. */
 export interface PlanBundleReleaseOptions {
@@ -47,6 +53,8 @@ export interface PlanBundleReleaseOptions {
   /** Collection file, repo-relative or absolute under `repoRoot`. */
   collectionFile: string;
   version: string;
+  /** Optional inputs file and filesystem for evaluation metadata. */
+  evalInputs?: { fs: FileSystem; inputsFile: string; releaseTag?: string };
   /** Source reader; defaults to {@link NodeReleaseSourceReader}. */
   sources?: ReleaseSourceReader;
   layout?: BundleArchiveLayout;
@@ -56,6 +64,7 @@ export interface PlanBundleReleaseOptions {
 export interface BundleReleasePlan {
   plan: ReleaseManifestPlan;
   warnings: string[];
+  reportAssets: { fileName: string; bytes: Uint8Array }[];
 }
 
 /** Decodes like `fs.readFileSync(file, 'utf8')` (a BOM is kept), as `collection validate` reads. */
@@ -186,6 +195,67 @@ const assertNoFatalPluginIssues = (findings: PluginItemFindings): void => {
   }
 };
 
+const preparePlannedRelease = async (
+  options: PlanBundleReleaseOptions,
+  plan: ReleaseManifestPlan,
+  warnings: string[]
+): Promise<BundleReleasePlan> => {
+  if (options.evalInputs === undefined) {
+    return { plan, warnings, reportAssets: [] };
+  }
+  const { ids: knownCollectionIds, incomplete } = await discoverCollectionIds(options.evalInputs.fs, options.repoRoot);
+  const prepared = await prepareReleaseEvalInputs({
+    fs: options.evalInputs.fs,
+    inputsFile: path.resolve(options.repoRoot, options.evalInputs.inputsFile),
+    collectionId: String(plan.manifest.id),
+    knownCollectionIds,
+    items: readReleaseEvalItems(plan.manifest),
+    caseFiles: new Map((plan.evalCaseFiles ?? []).map((file) => [file.itemId, file.bytes])),
+    ...(typeof plan.manifest.repository === 'string' ? { repositoryUrl: plan.manifest.repository } : {}),
+    ...(options.evalInputs.releaseTag === undefined ? {} : { releaseTag: options.evalInputs.releaseTag })
+  });
+  // Default macOS and Windows filesystems ignore case, so names that differ only by case would overwrite each other.
+  const outputName = (name: string): string => path.basename(name).normalize('NFC').toLowerCase();
+  const caseAssetNames = new Set((plan.evalsAssets ?? []).map((asset) => outputName(asset.path)));
+  const collision = prepared.reportAssets.find((asset) => caseAssetNames.has(outputName(asset.fileName)));
+  if (collision) {
+    throw new Error(`Eval cases and report asset collide at "${collision.fileName}"; rename the cases file`);
+  }
+  return {
+    plan: prepared.summary === undefined ? plan : { ...plan, manifest: attachEvalSummary(plan.manifest, prepared.summary) },
+    warnings: [...warnings, ...(incomplete ? ['collection ids could not be fully verified'] : []), ...prepared.warnings],
+    reportAssets: prepared.reportAssets
+  };
+};
+
+const discoverCollectionIds = async (fs: FileSystem, repoRoot: string): Promise<{ ids: string[]; incomplete: boolean }> => {
+  const directory = path.join(repoRoot, 'collections');
+  const ids: string[] = [];
+  let incomplete = false;
+  try {
+    if (!await fs.exists(directory)) {
+      return { ids, incomplete: true };
+    }
+    const files = (await fs.readDir(directory)).filter((file) => file.endsWith('.collection.yml'));
+    for (const file of files) {
+      try {
+        const collection: unknown = yaml.load(await fs.readFile(path.join(directory, file)));
+        if (collection === null || typeof collection !== 'object' || Array.isArray(collection)
+          || !('id' in collection) || typeof collection.id !== 'string' || collection.id.trim().length === 0) {
+          incomplete = true;
+          continue;
+        }
+        ids.push(collection.id);
+      } catch {
+        incomplete = true;
+      }
+    }
+  } catch {
+    incomplete = true;
+  }
+  return { ids, incomplete };
+};
+
 /**
  * Plan the release archive for one collection.
  * @param options - Planning inputs.
@@ -222,13 +292,13 @@ export async function planBundleRelease(options: PlanBundleReleaseOptions): Prom
       options.collectionFile
     );
     assertNoFatalPluginIssues(workingTreeFindings);
-    const legacyLayout = applyReleaseLayout(await createLegacyReleaseManifestPlan(planOptions, sources), options.layout);
-    return {
-      plan: legacyLayout.plan,
-      warnings: [LEGACY_RELEASE_WARNING, ...workingTreeFindings.warnings, ...legacyLayout.warnings]
-    };
+    const legacyPrepared = await preparePlannedRelease(options, await createLegacyReleaseManifestPlan(planOptions, sources),
+      [LEGACY_RELEASE_WARNING, ...workingTreeFindings.warnings]);
+    const legacyLayout = applyReleaseLayout(legacyPrepared.plan, options.layout);
+    return { ...legacyPrepared, plan: legacyLayout.plan, warnings: [...legacyPrepared.warnings, ...legacyLayout.warnings] };
   }
   assertNoFatalPluginIssues(revisionFindings);
-  const layout = applyReleaseLayout(plan, options.layout);
-  return { plan: layout.plan, warnings: [...revisionFindings.warnings, ...layout.warnings] };
+  const prepared = await preparePlannedRelease(options, plan, [...revisionFindings.warnings]);
+  const layout = applyReleaseLayout(prepared.plan, options.layout);
+  return { ...prepared, plan: layout.plan, warnings: [...prepared.warnings, ...layout.warnings] };
 }

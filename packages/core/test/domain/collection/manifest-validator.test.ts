@@ -8,6 +8,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import {
   getInstallableBundleFiles,
@@ -15,6 +16,7 @@ import {
   ManifestValidationError,
   validateManifest,
 } from '../../../src/domain/collection/manifest-validator';
+import * as evalValidation from '../../../src/domain/evals/validate-eval-summary';
 import {
   createGovernedReleaseArchive,
   createLegacyReleaseArchive,
@@ -27,6 +29,18 @@ const filesWith = (yaml: string): Map<string, Uint8Array> => new Map([
 const bytes = (content: string): Uint8Array => new TextEncoder().encode(content);
 
 describe('validateManifest', () => {
+  it('omits advisory evaluation metadata even when its validator throws unexpectedly', () => {
+    const spy = vi.spyOn(evalValidation, 'validateEvalSummary').mockImplementation(() => {
+      throw new Error('unexpected validator failure');
+    });
+    try {
+      const manifest = validateManifest(filesWith('id: example\nversion: 1.0.0\nname: Example\nevals: {}\n'), {});
+      expect(manifest.evals).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('returns the parsed manifest when id/version/name are present and nothing is expected', () => {
     const manifest = validateManifest(
       filesWith('id: my-bundle\nversion: 1.0.0\nname: My Bundle\n'),
@@ -340,6 +354,60 @@ describe('validateManifest', () => {
     ]);
   });
 
+  it.each([
+    { path: 'metadata/evals/missing.json', sourcePath: 'evals/cases.json', framework: 'custom' },
+    { path: 'prompts/hello.prompt.md', sourcePath: 'evals/cases.json', framework: 'custom' },
+    { path: 'README.md', sourcePath: '../outside.json', framework: 'custom' },
+    { path: 'README.md', sourcePath: 'evals/cases.json', framework: '' },
+    null
+  ])('ignores invalid governed evaluation references: %j', (evals) => {
+    const files = createGovernedReleaseArchive();
+    const manifest = validateManifest(files, {});
+    if (!isReleaseDeploymentManifest(manifest)) {
+      throw new Error('Expected governed fixture');
+    }
+    files.set('deployment-manifest.yml', bytes(dumpYaml({
+      ...manifest,
+      items: [{ ...manifest.items[0], kind: 'skill', evals }]
+    })));
+
+    const validated = validateManifest(files, {});
+    expect(isReleaseDeploymentManifest(validated)).toBe(true);
+    if (isReleaseDeploymentManifest(validated)) {
+      expect(validated.items[0].evals).toBeUndefined();
+    }
+  });
+
+  it('ignores evaluation references on non-skill items', () => {
+    const files = createGovernedReleaseArchive();
+    const manifest = validateManifest(files, {});
+    if (!isReleaseDeploymentManifest(manifest)) {
+      throw new Error('Expected governed fixture');
+    }
+    files.set('deployment-manifest.yml', bytes(dumpYaml({
+      ...manifest,
+      items: [{ ...manifest.items[0], evals: {
+        path: 'README.md', sourcePath: 'evals/cases.json', framework: 'custom'
+      } }]
+    })));
+    const validated = validateManifest(files, {});
+    expect(isReleaseDeploymentManifest(validated) && validated.items[0].evals).toBeUndefined();
+  });
+
+  it('retains valid evaluation references on skills', () => {
+    const files = createGovernedReleaseArchive();
+    const manifest = validateManifest(files, {});
+    if (!isReleaseDeploymentManifest(manifest)) {
+      throw new Error('Expected governed fixture');
+    }
+    const evals = { path: 'README.md', sourcePath: 'evals/cases.json', framework: 'custom' };
+    files.set('deployment-manifest.yml', bytes(dumpYaml({
+      ...manifest, items: [{ ...manifest.items[0], kind: 'skill', evals }]
+    })));
+    const validated = validateManifest(files, {});
+    expect(isReleaseDeploymentManifest(validated) && validated.items[0].evals).toEqual(evals);
+  });
+
   it('rejects a versioned manifest when archive content is not declared in its inventory', () => {
     const malformed = new Map(createGovernedReleaseArchive());
     malformed.set('unexpected.txt', bytes('not declared'));
@@ -356,5 +424,23 @@ describe('validateManifest', () => {
     expect(() => validateManifest(malformed, {})).toThrowError(
       expect.objectContaining({ code: 'BUNDLE.MANIFEST_INVALID' })
     );
+  });
+
+  it.each([
+    { schemaVersion: 2, items: {} },
+    { schemaVersion: 1, items: { bad: {} } },
+    null
+  ])('ignores invalid or unknown top-level evaluation summaries: %j', (evals) => {
+    const yaml = dumpYaml({ id: 'my-bundle', version: '1.0.0', name: 'My Bundle', evals });
+    const manifest = validateManifest(filesWith(yaml), {});
+    expect(manifest.id).toBe('my-bundle');
+    expect(manifest.evals).toBeUndefined();
+
+    const files = createGovernedReleaseArchive();
+    const governed = validateManifest(files, {});
+    files.set('deployment-manifest.yml', bytes(dumpYaml({ ...governed, evals })));
+    const validated = validateManifest(files, {});
+    expect(validated.id).toBe(governed.id);
+    expect(validated.evals).toBeUndefined();
   });
 });

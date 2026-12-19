@@ -378,6 +378,7 @@ items:
       spawnSync('git', ['commit', '-m', 'initial'], { cwd: tempDir });
 
       let ghReleaseCalled = false;
+      const logs: string[] = [];
       const mockSpawnSync = (cmd: string, args: string[], opts: any) => {
         if (cmd === 'gh' && args[0] === 'release' && args[1] === 'create') {
           ghReleaseCalled = true;
@@ -390,10 +391,249 @@ items:
         repoRoot: tempDir,
         argv: ['--dry-run', '--changed-path', 'collections/test.collection.yml', '--repo-slug', 'test-owner/test-repo'],
         env: { GITHUB_TOKEN: 'fake-token' },
+        logger: { log: (message: string) => logs.push(message) },
         spawnSync: mockSpawnSync
       });
 
       assert.strictEqual(ghReleaseCalled, false, 'gh release create should not be called in dry-run mode');
+      assert.ok(!logs.some((message) => message.includes('--release-tag requires --eval-inputs')));
+    });
+  });
+
+  describe('main() eval release publishing', () => {
+    const { main } = publishModule;
+    let tempDir: string;
+
+    beforeEach(() => {
+      tempDir = createTempDir('publish-eval-release-');
+    });
+
+    afterEach(() => {
+      cleanup(tempDir);
+    });
+
+    it('rejects a legacy bundle before creating a release', async function () {
+      this.timeout(10_000);
+      writeFile(tempDir, 'package.json', JSON.stringify({
+        name: 'test',
+        repository: { url: 'https://github.com/example/test.git' }
+      }));
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test-collection
+name: Test Collection
+items:
+  - path: prompts/test.md
+    kind: prompt
+`);
+      writeFile(tempDir, 'prompts/test.md', '# Test\n');
+      const { spawnSync } = require('node:child_process');
+      for (const args of [
+        ['init'],
+        ['config', 'user.email', 'test@example.com'],
+        ['config', 'user.name', 'Test'],
+        ['add', '.'],
+        ['commit', '-m', 'Initial fixture']
+      ]) {
+        const result = spawnSync('git', args, { cwd: tempDir, encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, result.stderr);
+      }
+
+      let releaseCreated = false;
+      const mockSpawnSync = (command: string, args: string[], options: { cwd: string }) => {
+        if (command === 'git' && args[0] === 'fetch') {
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'gh') {
+          if (args[1] === 'create') {
+            releaseCreated = true;
+          }
+          return { status: args[1] === 'view' ? 1 : 0, stdout: '', stderr: '' };
+        }
+        return spawnSync(command, args, options);
+      };
+
+      await assert.rejects(main({
+        repoRoot: tempDir,
+        argv: ['--changed-path', 'collections/test.collection.yml', '--repo-slug', 'example/test'],
+        env: { GITHUB_TOKEN: 'fake-token' },
+        logger: { log: () => undefined },
+        spawnSync: mockSpawnSync
+      }), (error: Error & { code?: string }) => error.code === 'INVALID_RELEASE_MANIFEST'
+        && /not a governed formatVersion: 1/.test(error.message));
+      assert.strictEqual(releaseCreated, false);
+    });
+
+    it('forwards the computed tag and uploads the report for a governed release', async () => {
+      const cases = JSON.stringify({ evals: [{ id: 'quality-1', expectations: ['answer'] }] });
+      writeFile(tempDir, 'package.json', JSON.stringify({
+        name: 'test',
+        description: 'test',
+        license: 'MIT',
+        repository: { url: 'https://github.com/test-owner/test-repo.git' },
+        keywords: []
+      }));
+      writeFile(tempDir, 'README.md', '# Test collection\n');
+      writeFile(tempDir, 'LICENSE', 'Example license\n');
+      writeFile(tempDir, 'skills/sample/SKILL.md', '# Sample skill\n');
+      writeFile(tempDir, 'skills/sample/evals/cases.json', cases);
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test-collection
+name: Test Collection
+readme:
+  path: README.md
+items:
+  - path: skills/sample/SKILL.md
+    kind: skill
+    evals:
+      path: skills/sample/evals/cases.json
+      framework: promptfoo
+`);
+      writeFile(tempDir, 'ci/summaries/sample.json', JSON.stringify({
+        kind: 'skill',
+        framework: { name: 'promptfoo', version: '1.0.0' },
+        suite: { evalCount: 1, sha256: crypto.createHash('sha256').update(cases).digest('hex') },
+        latest: {
+          iteration: 1,
+          date: '2026-12-01T00:00:00Z',
+          evalsRun: 1,
+          harness: 'test',
+          models: [],
+          passRate: { withItem: 1, baseline: null, previous: null },
+          blindComparison: null,
+          usage: { totalTokens: null, durationSeconds: null },
+          reportUrl: null
+        },
+        history: []
+      }));
+      writeFile(tempDir, 'ci/reports/sample.html', `<html>${'x'.repeat(1024)}</html>`);
+      writeFile(tempDir, 'ci/eval-inputs.json', JSON.stringify({
+        schemaVersion: 1,
+        collections: {
+          'test-collection': {
+            sample: { summary: 'summaries/sample.json', report: 'reports/sample.html' }
+          }
+        }
+      }));
+
+      const { spawnSync } = require('node:child_process');
+      for (const args of [
+        ['init'],
+        ['config', 'user.email', 'test@example.com'],
+        ['config', 'user.name', 'Test'],
+        ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git'],
+        ['add', '.'],
+        ['commit', '-m', 'Initial fixture']
+      ]) {
+        const result = spawnSync('git', args, { cwd: tempDir, encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, result.stderr);
+      }
+
+      const releaseCalls: string[][] = [];
+      const mockSpawnSync = (command: string, args: string[], options: { cwd: string }) => {
+        if (command === 'git' && args[0] === 'fetch') {
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'gh' && args[0] === 'release' && args[1] === 'view') {
+          return { status: 1, stdout: '', stderr: '' };
+        }
+        if (command === 'gh' && args[0] === 'release' && args[1] === 'create') {
+          releaseCalls.push(args);
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        return spawnSync(command, args, options);
+      };
+
+      await main({
+        repoRoot: tempDir,
+        argv: [
+          '--changed-path', 'collections/test.collection.yml',
+          '--repo-slug', 'test-owner/test-repo',
+          '--eval-inputs', 'ci/eval-inputs.json'
+        ],
+        env: { GITHUB_TOKEN: 'fake-token' },
+        logger: { log: () => undefined },
+        spawnSync: mockSpawnSync
+      });
+
+      assert.strictEqual(releaseCalls.length, 1);
+      const releaseArgs = releaseCalls[0] ?? [];
+      const tag = releaseArgs[2];
+      assert.ok(tag);
+      assert.ok(!releaseArgs.some((asset) => path.basename(asset) === 'test-collection.sample.cases.json'));
+      assert.ok(releaseArgs.some((asset) => path.basename(asset) === 'test-collection.sample.eval-report.html'));
+      const manifestAsset = releaseArgs.find((asset) => path.basename(asset) === 'deployment-manifest.yml');
+      assert.ok(manifestAsset);
+      const manifest = yaml.load(fs.readFileSync(manifestAsset, 'utf8')) as {
+        evals: { items: Record<string, { latest: { reportUrl: string | null } }> };
+      };
+      assert.ok(manifest.evals.items.sample?.latest.reportUrl?.includes(`/releases/download/${encodeURIComponent(tag)}/`));
+    });
+
+    it('publishes ordinary bundles when eval inputs are omitted', async () => {
+      writeFile(tempDir, 'package.json', JSON.stringify({
+        name: 'test',
+        description: 'test',
+        license: 'MIT',
+        repository: { url: 'https://github.com/test-owner/test-repo.git' },
+        keywords: []
+      }));
+      writeFile(tempDir, 'LICENSE', 'Example license\n');
+      writeFile(tempDir, 'README.md', '# Test collection\n');
+      writeFile(tempDir, 'prompts/test.md', '# Test prompt\n');
+      writeFile(tempDir, 'collections/test.collection.yml', `
+id: test-collection
+name: Test Collection
+readme:
+  path: README.md
+items:
+  - path: prompts/test.md
+    kind: prompt
+`);
+      const { spawnSync } = require('node:child_process');
+      for (const args of [
+        ['init'],
+        ['config', 'user.email', 'test@example.com'],
+        ['config', 'user.name', 'Test'],
+        ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git'],
+        ['add', '.'],
+        ['commit', '-m', 'Initial fixture']
+      ]) {
+        const result = spawnSync('git', args, { cwd: tempDir, encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, result.stderr);
+      }
+
+      const releaseCalls: string[][] = [];
+      const mockSpawnSync = (command: string, args: string[], options: { cwd: string }) => {
+        if (command === 'git' && args[0] === 'fetch') {
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'gh' && args[0] === 'release' && args[1] === 'view') {
+          return { status: 1, stdout: '', stderr: '' };
+        }
+        if (command === 'gh' && args[0] === 'release' && args[1] === 'create') {
+          releaseCalls.push(args);
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        return spawnSync(command, args, options);
+      };
+
+      await main({
+        repoRoot: tempDir,
+        argv: ['--changed-path', 'collections/test.collection.yml', '--repo-slug', 'test-owner/test-repo'],
+        env: { GITHUB_TOKEN: 'fake-token' },
+        logger: { log: () => undefined },
+        spawnSync: mockSpawnSync
+      });
+
+      assert.strictEqual(releaseCalls.length, 1);
+      const assets = (releaseCalls[0] ?? []).slice(7);
+      const assetNames = assets.map((asset) => path.basename(asset));
+      assert.strictEqual(assetNames.length, 3);
+      assert.ok([
+        'deployment-manifest.yml',
+        'README.md',
+        'test-collection.bundle.zip'
+      ].every((asset) => assetNames.includes(asset)));
     });
   });
 });

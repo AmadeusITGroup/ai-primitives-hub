@@ -31,6 +31,12 @@ export interface CollectionItem {
   name?: string;
   description?: string;
   tags?: string[];
+  evals?: string | EvalFileReference;
+}
+
+export interface EvalFileReference {
+  path: string;
+  framework: string;
 }
 
 /**
@@ -270,6 +276,11 @@ export interface ReleaseManifestItem {
   name?: string;
   description?: string;
   tags?: string[];
+  evals?: {
+    path: string;
+    sourcePath: string;
+    framework: string;
+  };
 }
 
 /** A file inventory record for a self-contained release archive. */
@@ -311,6 +322,10 @@ export interface LegacyReleaseManifestItem {
   name?: string;
   description?: string;
   tags?: string[];
+  evals?: {
+    sourcePath: string;
+    framework: string;
+  };
 }
 
 /**

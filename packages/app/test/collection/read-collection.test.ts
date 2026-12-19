@@ -128,6 +128,128 @@ items: []
     expect(generateMarkdown(result, 1)).toContain('### Warnings');
   });
 });
+
+describe('eval case references', () => {
+  it.each([
+    ['skills/example/SKILL.md', ''],
+    ['skills/other/cases.yaml', '  - path: skills/other/SKILL.md\n    kind: skill\n']
+  ])('reports overlapping cases %s during collection validation', (casesPath, other) => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.mkdirSync(path.join(tempDir, 'skills/other'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example');
+    fs.writeFileSync(path.join(tempDir, 'skills/other/SKILL.md'), '# Other');
+    fs.writeFileSync(path.join(tempDir, casesPath), 'cases');
+    const file = writeCollection(`id: example\nname: Example\nitems:\n  - path: skills/example/SKILL.md\n    kind: skill\n    evals: { path: ${casesPath}, framework: custom }\n${other}`);
+    expect(validateCollectionFile(tempDir, file).errors.join('\n')).toMatch(/cases.*conflict/i);
+  });
+
+  it('accepts a custom YAML cases file at the exact byte limit using a backslash path', () => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.mkdirSync(path.join(tempDir, 'evals'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    fs.writeFileSync(path.join(tempDir, 'evals/cases.yaml'), 'x'.repeat(1_000_000));
+    const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals:
+      path: 'evals\\cases.yaml'
+      framework: custom
+`);
+    expect(validateCollectionFile(tempDir, file).ok).toBe(true);
+  });
+
+  it('rejects an oversized unreadable cases file before reading it', (context) => {
+    if (process.platform === 'win32') {
+      context.skip();
+    }
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    const casesPath = path.join(tempDir, 'cases.json');
+    fs.writeFileSync(casesPath, ' '.repeat(1_000_001));
+    fs.chmodSync(casesPath, 0);
+    try {
+      let readable = true;
+      try {
+        fs.accessSync(casesPath, fs.constants.R_OK);
+      } catch {
+        readable = false;
+      }
+      if (readable) {
+        context.skip();
+      }
+      const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+      const result = validateCollectionFile(tempDir, file);
+      expect(result.ok).toBe(false);
+      expect(result.errors.join('\n')).toContain('cases file exceeds 1 MB');
+    } finally {
+      fs.chmodSync(casesPath, 0o600);
+    }
+  });
+
+  it('rejects a cases path naming a directory', () => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.mkdirSync(path.join(tempDir, 'cases'));
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases
+`);
+    const result = validateCollectionFile(tempDir, file);
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('regular cases file');
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a symlinked cases file', () => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    fs.writeFileSync(path.join(tempDir, 'real.json'), '{"evals":[]}');
+    fs.symlinkSync('real.json', path.join(tempDir, 'cases.json'));
+    const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+    const result = validateCollectionFile(tempDir, file);
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('not a symlink');
+  });
+  it.each([
+    ['missing file', undefined, 'not found'],
+    ['missing evals array', '{}', 'evals array'],
+    ['invalid JSON', 'not JSON', 'valid JSON'],
+    ['oversized file', ' '.repeat(1_000_001), '1 MB']
+  ])('rejects a cases file with %s', (_label, bytes, message) => {
+    fs.mkdirSync(path.join(tempDir, 'skills/example'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'skills/example/SKILL.md'), '# Example\n');
+    if (bytes !== undefined) {
+      fs.writeFileSync(path.join(tempDir, 'cases.json'), bytes);
+    }
+    const file = writeCollection(`id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: cases.json
+`);
+    const result = validateCollectionFile(tempDir, file);
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain(message);
+  });
+});
+
 describe('plugin items', () => {
   const SCHEMA_URI = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
   const PREFIX = 'collections/foo.collection.yml: items[0] plugin';

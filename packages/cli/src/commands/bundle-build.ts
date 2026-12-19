@@ -65,6 +65,8 @@ interface BundleBuildData {
   zipAsset: string;
   apmManifestAsset?: string;
   readmeAsset?: string;
+  evalsAssets?: string[];
+  evalReportAssets?: string[];
   bundleId: string;
 }
 
@@ -176,6 +178,8 @@ export class BundleBuildCommand extends Command {
         --out-dir <dir>             Output directory (default: dist)
         --repo-slug <slug>          Repo slug (owner-repo, or GITHUB_REPOSITORY env var, or cwd dirname)
         --layout <aph|apm>          Archive layout (default: aph; apm is experimental)
+        --eval-inputs <file>        Optional eval summaries, workspaces, and reports
+        --release-tag <tag>         GitHub release tag used to form report URLs
     `
   });
 
@@ -185,6 +189,8 @@ export class BundleBuildCommand extends Command {
   public outDir = Option.String('--out-dir');
   public repoSlug = Option.String('--repo-slug');
   public layout = Option.String('--layout', 'aph');
+  public evalInputs = Option.String('--eval-inputs');
+  public releaseTag = Option.String('--release-tag');
   public commandContext!: { ctx: Context };
 
   public async execute(): Promise<number> {
@@ -208,12 +214,22 @@ export class BundleBuildCommand extends Command {
       // injected working directories (Context invariant).
       const outDirRel = this.outDir ?? 'dist';
       const outDir = path.isAbsolute(outDirRel) ? outDirRel : path.join(cwd, outDirRel);
-      const { plan: releasePlan, warnings } = await planBundleRelease({
+      const plannedRelease = await planBundleRelease({
         repoRoot: cwd,
         collectionFile,
         version,
-        layout: this.layout
+        layout: this.layout,
+        ...(this.evalInputs === undefined
+          ? {}
+          : {
+            evalInputs: { fs: ctx.fs, inputsFile: this.evalInputs, ...(this.releaseTag === undefined ? {} : { releaseTag: this.releaseTag }) }
+          })
       });
+      const releasePlan = plannedRelease.plan;
+      const warnings = [...plannedRelease.warnings];
+      if (this.releaseTag !== undefined && this.evalInputs === undefined) {
+        warnings.push('--release-tag requires --eval-inputs and was ignored');
+      }
       const collectionId = String(releasePlan.manifest.id);
       if (typeof collectionId !== 'string' || collectionId.length === 0) {
         throw new RegistryError({
@@ -221,10 +237,23 @@ export class BundleBuildCommand extends Command {
           message: 'collection.id is required'
         });
       }
+      const reportAssets = plannedRelease.reportAssets;
 
       const bundleId = generateBundleId(repoSlug, collectionId, version);
       const collectionOutDir = path.join(outDir, collectionId);
       await ctx.fs.mkdir(collectionOutDir, { recursive: true });
+      const evalsAssets: string[] = [];
+      for (const asset of releasePlan.evalsAssets ?? []) {
+        const assetPath = path.join(collectionOutDir, asset.path);
+        await ctx.fs.writeFileBytes(assetPath, asset.bytes);
+        evalsAssets.push(assetPath.replaceAll('\\', '/'));
+      }
+      const evalReportAssets: string[] = [];
+      for (const asset of reportAssets) {
+        const reportPath = path.join(collectionOutDir, asset.fileName);
+        await ctx.fs.writeFileBytes(reportPath, asset.bytes);
+        evalReportAssets.push(reportPath.replaceAll('\\', '/'));
+      }
 
       const standaloneManifestPath = path.join(collectionOutDir, 'deployment-manifest.yml');
       const manifestYaml = serializeReleaseManifest(releasePlan.manifest);
@@ -250,6 +279,8 @@ export class BundleBuildCommand extends Command {
         zipAsset: zipPath.replaceAll('\\', '/'),
         ...(apmManifestPath === undefined ? {} : { apmManifestAsset: apmManifestPath.replaceAll('\\', '/') }),
         ...(releasePlan.readmeSourcePath ? { readmeAsset: releasePlan.readmeSourcePath.replaceAll('\\', '/') } : {}),
+        ...(evalsAssets.length > 0 ? { evalsAssets } : {}),
+        ...(evalReportAssets.length > 0 ? { evalReportAssets } : {}),
         bundleId
       };
       formatOutput({

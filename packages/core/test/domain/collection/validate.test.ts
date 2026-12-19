@@ -228,6 +228,71 @@ describe('validateCollectionObject', () => {
     expect(result.errors.some((error) => error.includes(expectedError))).toBe(true);
   });
 
+  it.each([
+    ['agent', 'evals/example.json', 'skills only'],
+    ['skill', '../example.json', 'repo-relative'],
+    ['skill', '/example.json', 'repo-relative'],
+    ['skill', { path: 'example.json', framework: '' }, 'framework']
+  ])('rejects invalid eval declarations for %s (%j)', (kind, evals, error) => {
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example', items: [{ path: 'skills/example/SKILL.md', kind, evals }]
+    }, 'example.collection.yml');
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('items[0].evals');
+    expect(result.errors.join('\n')).toContain(error);
+  });
+
+  it('accepts a skill with a custom eval declaration', () => {
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example',
+      items: [{ path: 'skills/example/SKILL.md', kind: 'skill', evals: { path: 'evals/cases.yaml', framework: 'custom' } }]
+    }, 'example.collection.yml');
+    expect(result.ok).toBe(true);
+  });
+
+  it('rejects generated item id collisions involving evals but preserves legacy validation', () => {
+    const items = [
+      { path: 'one/example/SKILL.md', kind: 'skill' },
+      { path: 'two/example/SKILL.md', kind: 'skill', evals: 'cases.json' }
+    ];
+    expect(validateCollectionObject({ id: 'example', name: 'Example', items }, 'example').errors.join('\n'))
+      .toMatch(/duplicate.*id/i);
+    const withoutEvals = items.map(({ path, kind }) => ({ path, kind }));
+    expect(validateCollectionObject({ id: 'example', name: 'Example', items: withoutEvals }, 'example').ok).toBe(true);
+  });
+
+  it.each([
+    ['own entry', 'skills/example/SKILL.md', []],
+    ['another item', 'skills/other/cases.yaml', [{ path: 'skills/other/SKILL.md', kind: 'skill' }]],
+    ['fixture directory', 'evals/cases.json', [{ path: 'evals/files/prompt.md', kind: 'prompt' }]]
+  ])('rejects cases overlapping %s', (_label, casesPath, others) => {
+    const evals = casesPath.endsWith('.json') ? casesPath : { path: casesPath, framework: 'custom' };
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example',
+      items: [{ path: 'skills/example/SKILL.md', kind: 'skill', evals }, ...others]
+    }, 'example');
+    expect(result.errors.join('\n')).toMatch(/cases.*conflict/i);
+  });
+
+  it('rejects a skill entry inside its own excluded eval fixtures', () => {
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example',
+      items: [{ path: 'skills/example/evals/files/SKILL.md', kind: 'skill', evals: 'skills/example/evals/cases.json' }]
+    }, 'example');
+    expect(result.errors.join('\n')).toMatch(/cases.*conflict/i);
+  });
+
+  it.each([
+    ['Skill', { path: 'cases.json', framework: 'custom' }],
+    ['skill', { path: 'cases.json', framework: 'custom', extra: 1 }]
+  ])('rejects eval declarations that the schema rejects (%s)', (kind, evals) => {
+    const result = validateCollectionObject({
+      id: 'example', name: 'Example', items: [{ path: 'skills/example/SKILL.md', kind, evals }]
+    }, 'example.collection.yml');
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('items[0].evals');
+  });
+
   it('rejects non-object', () => {
     const result = validateCollectionObject(null, 'test');
     expect(result.ok).toBe(false);

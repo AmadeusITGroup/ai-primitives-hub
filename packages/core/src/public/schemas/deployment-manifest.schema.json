@@ -59,6 +59,18 @@
     "repository": {
       "type": "string"
     },
+    "evals": {
+      "if": {
+        "type": "object",
+        "required": ["schemaVersion"],
+        "properties": {
+          "schemaVersion": { "const": 1 }
+        }
+      },
+      "then": {
+        "$ref": "https://github.com/AmadeusITGroup/ai-primitives-hub/schemas/eval-summary.schema.json"
+      }
+    },
     "items": {
       "type": "array",
       "items": {
@@ -146,6 +158,27 @@
           "items": {
             "type": "string"
           }
+        },
+        "evals": {
+          "type": "object",
+          "required": [
+            "path",
+            "sourcePath",
+            "framework"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/definitions/bundlePath"
+            },
+            "sourcePath": {
+              "$ref": "#/definitions/bundlePath"
+            },
+            "framework": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

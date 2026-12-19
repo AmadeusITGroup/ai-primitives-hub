@@ -33,6 +33,21 @@ describe('parseGovernanceConfig', () => {
 });
 
 describe('JsonSchemaValidator', () => {
+  it('resolves explicitly supplied referenced schemas', () => {
+    const dependency = { $id: 'https://example.invalid/dependency.json', type: 'string' };
+    const validator = new JsonSchemaValidator({ schemas: [dependency] });
+    expect(validator.validate({ $ref: dependency.$id }, 'value').valid).toBe(true);
+    expect(validator.validate({ ...dependency }, 1).valid).toBe(false);
+  });
+
+  it('resolves previously compiled schema ids and recompiles equivalent schemas', () => {
+    const validator = new JsonSchemaValidator();
+    const schema = { $id: 'https://example.invalid/test.schema.json', type: 'string' };
+    expect(validator.validate(schema, 'value').valid).toBe(true);
+    expect(validator.validate({ $ref: schema.$id }, 'value').valid).toBe(true);
+    expect(validator.validate({ ...schema }, 'value').valid).toBe(true);
+  });
+
   it('validates with formats and caches compiled schemas by identity', () => {
     const validator = new JsonSchemaValidator();
     const schema = { type: 'object', required: ['version'], properties: { version: { type: 'string', format: 'semver' } } };

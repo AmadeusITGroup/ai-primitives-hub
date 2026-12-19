@@ -26,6 +26,9 @@ import {
 import {
   planBundleRelease,
 } from '../../src/release/plan-bundle-release';
+import {
+  InMemoryFileSystem,
+} from '../helpers/in-memory-filesystem';
 
 const COLLECTION_FILE = 'collections/foo.collection.yml';
 const REAL_FS_TIMEOUT_MS = 30_000;
@@ -34,6 +37,12 @@ const encoder = new TextEncoder();
 
 const createTree = (files: Map<string, string>): ReleaseSourceTree => ({
   readFile: (repositoryPath) => {
+    const content = files.get(repositoryPath);
+    return content === undefined
+      ? Promise.reject(new Error(`missing: ${repositoryPath}`))
+      : Promise.resolve(encoder.encode(content));
+  },
+  readRegularFile: (repositoryPath) => {
     const content = files.get(repositoryPath);
     return content === undefined
       ? Promise.reject(new Error(`missing: ${repositoryPath}`))
@@ -74,6 +83,60 @@ const baseFiles = {
 };
 
 describe('planBundleRelease()', () => {
+  it('discovers collection ids through the injected filesystem', async () => {
+    const inputFs = new InMemoryFileSystem();
+    const root = path.resolve('/virtual-repo');
+    const inputsFile = path.join(root, 'inputs.json');
+    inputFs.seed(inputsFile, JSON.stringify({ schemaVersion: 1, collections: { foo: {}, other: {}, typo: {} } }));
+    inputFs.seed(path.join(root, COLLECTION_FILE), baseFiles[COLLECTION_FILE]);
+    inputFs.seed(path.join(root, 'collections/other.collection.yml'), 'id: other\n');
+    const result = await planBundleRelease({
+      repoRoot: root, collectionFile: COLLECTION_FILE, version: '1.0.0',
+      sources: createSources({ ...baseFiles, LICENSE: 'License\n' }),
+      evalInputs: { fs: inputFs, inputsFile }
+    });
+    expect(result.warnings.join('\n')).toContain('typo');
+    expect(result.warnings.join('\n')).not.toContain('other');
+  });
+
+  it('warns about incomplete discovery and unmatched ids when a collection file is malformed', async () => {
+    const inputFs = new InMemoryFileSystem();
+    const root = path.resolve('/virtual-repo');
+    const inputsFile = path.join(root, 'inputs.json');
+    inputFs.seed(inputsFile, JSON.stringify({ schemaVersion: 1, collections: { foo: {}, typo: {} } }));
+    inputFs.seed(path.join(root, COLLECTION_FILE), baseFiles[COLLECTION_FILE]);
+    inputFs.seed(path.join(root, 'collections/broken.collection.yml'), 'id: [');
+    const result = await planBundleRelease({
+      repoRoot: root, collectionFile: COLLECTION_FILE, version: '1.0.0',
+      sources: createSources({ ...baseFiles, LICENSE: 'License\n' }),
+      evalInputs: { fs: inputFs, inputsFile }
+    });
+    expect(result.warnings.join('\n')).toContain('collection ids could not be fully verified');
+    expect(result.warnings.join('\n')).toContain('typo');
+  });
+
+  it.each(['file', 'directory'])('warns when collection %s cannot be read', async (failure) => {
+    const inputFs = new InMemoryFileSystem();
+    const root = path.resolve('/virtual-repo');
+    const inputsFile = path.join(root, 'inputs.json');
+    const collectionFile = path.join(root, COLLECTION_FILE);
+    inputFs.seed(inputsFile, JSON.stringify({ schemaVersion: 1, collections: { foo: {}, typo: {} } }));
+    inputFs.seed(collectionFile, baseFiles[COLLECTION_FILE]);
+    if (failure === 'file') {
+      const readFile = inputFs.readFile.bind(inputFs);
+      inputFs.readFile = (file) => file === collectionFile ? Promise.reject(new Error('access denied')) : readFile(file);
+    } else {
+      inputFs.readDir = () => Promise.reject(new Error('access denied'));
+    }
+    const result = await planBundleRelease({
+      repoRoot: root, collectionFile: COLLECTION_FILE, version: '1.0.0',
+      sources: createSources({ ...baseFiles, LICENSE: 'License\n' }),
+      evalInputs: { fs: inputFs, inputsFile }
+    });
+    expect(result.warnings.join('\n')).toContain('collection ids could not be fully verified');
+    expect(result.warnings.join('\n')).toContain('typo');
+  });
+
   it('returns the governed plan without warnings when license evidence is committed', async () => {
     const result = await planBundleRelease({
       repoRoot: '/repo',
@@ -83,6 +146,62 @@ describe('planBundleRelease()', () => {
     });
     expect(result.warnings).toEqual([]);
     expect(result.plan.manifest.formatVersion).toBe(1);
+  });
+
+  it('attaches validated eval summaries to the planned manifest', async () => {
+    const sources = createSources({
+      'skills/demo/SKILL.md': '# Demo\n',
+      'evals/cases.json': JSON.stringify({ evals: [{ id: 'case-1', expectations: ['answer'] }] }),
+      [COLLECTION_FILE]: `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals:
+      path: evals/cases.json
+      framework: promptfoo
+`,
+      LICENSE: 'License\n'
+    });
+
+    const inputFs = new InMemoryFileSystem();
+    const inputsFile = path.resolve('/repo/ci/inputs.json');
+    inputFs.seed(inputsFile, JSON.stringify({ schemaVersion: 1, collections: { foo: { demo: { summary: 'summary.json' } } } }));
+    inputFs.seed(path.resolve('/repo/ci/summary.json'), JSON.stringify({
+      kind: 'skill',
+      framework: { name: 'promptfoo', version: '1.0.0' },
+      suite: {
+        evalCount: 1,
+        sha256: 'a'.repeat(64),
+        path: 'metadata/evals/demo/cases.json',
+        sourcePath: 'evals/cases.json'
+      },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: ['model-a'],
+        passRate: { withItem: 1, baseline: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: null
+      },
+      history: []
+    }));
+    const result = await planBundleRelease({
+      repoRoot: path.resolve('/repo'),
+      collectionFile: COLLECTION_FILE,
+      version: '1.0.0',
+      sources,
+      evalInputs: { fs: inputFs, inputsFile }
+    });
+
+    expect(result.plan.manifest).toMatchObject({
+      evals: { schemaVersion: 1, items: { demo: {
+        framework: { name: 'promptfoo' }, suite: { path: 'metadata/evals/demo/cases.json' }
+      } } }
+    });
   });
 
   it('falls back to the legacy plan with a warning when license evidence is missing', async () => {
@@ -110,6 +229,99 @@ describe('planBundleRelease()', () => {
       version: '1.0.0',
       sources
     })).rejects.toThrow('Collection item kind is not a canonical primitive kind: unknown-kind');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
+  it('does not hide a missing committed item behind a missing license', async () => {
+    const sources = createSources({ [COLLECTION_FILE]: baseFiles[COLLECTION_FILE] }, baseFiles);
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: prompts/hello.prompt.md');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
+  it('does not hide a missing committed readme behind a missing license', async () => {
+    const collection = `${baseFiles[COLLECTION_FILE]}readme:\n  path: README.md\n`;
+    const committed = { ...baseFiles, [COLLECTION_FILE]: collection };
+    const sources = createSources(committed, { ...committed, 'README.md': '# Readme\n' });
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: README.md');
+    expect(sources.workingTreeOpened).toBe(0);
+  });
+
+  it('falls back without reading uncommitted evaluation cases from the revision', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`;
+    const committed = { [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n' };
+    const sources = createSources(committed, { ...committed, 'evals/cases.json': '{"evals":[]}' });
+    const result = await planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    });
+    expect(result.warnings).toEqual([LEGACY_RELEASE_WARNING]);
+    expect(result.plan.evalsAssets?.map((asset) => asset.path)).toEqual(['foo.demo.cases.json']);
+    expect(sources.workingTreeOpened).toBe(1);
+  });
+
+  it('rejects a legacy cases asset that differs from the report asset only by case', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/EVAL-REPORT.HTML
+`;
+    const committed = { [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n' };
+    const sources = createSources(committed, { ...committed, 'evals/EVAL-REPORT.HTML': '{"evals":[]}' });
+    const inputFs = new InMemoryFileSystem();
+    const inputsFile = path.resolve('/repo/ci/inputs.json');
+    inputFs.seed(inputsFile, JSON.stringify({
+      schemaVersion: 1,
+      collections: { foo: { demo: { summary: 'summary.json', report: 'report.html' } } }
+    }));
+    inputFs.seed(path.resolve('/repo/ci/report.html'), `<html>${'x'.repeat(1024)}</html>`);
+    inputFs.seed(path.resolve('/repo/ci/summary.json'), JSON.stringify({
+      kind: 'skill',
+      framework: { name: 'skill-eval', version: '1.0.0' },
+      suite: { evalCount: 1, sha256: 'a'.repeat(64) },
+      latest: {
+        iteration: 1,
+        date: '2026-12-01T00:00:00Z',
+        evalsRun: 1,
+        harness: 'test',
+        models: ['model-a'],
+        passRate: { withItem: 1, baseline: null, previous: null },
+        blindComparison: null,
+        usage: { totalTokens: null, durationSeconds: null },
+        reportUrl: null
+      },
+      history: []
+    }));
+    await expect(planBundleRelease({
+      repoRoot: path.resolve('/repo'), collectionFile: COLLECTION_FILE, version: '1.0.0', sources,
+      evalInputs: { fs: inputFs, inputsFile }
+    })).rejects.toThrow(/collide/);
+  });
+
+  it('does not hide a missing committed item when evaluation cases are uncommitted', async () => {
+    const collection = `id: foo
+name: Foo
+items:
+  - path: skills/demo/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`;
+    const sources = createSources({ [COLLECTION_FILE]: collection }, {
+      [COLLECTION_FILE]: collection, 'skills/demo/SKILL.md': '# Demo\n', 'evals/cases.json': '{"evals":[]}'
+    });
+    await expect(planBundleRelease({
+      repoRoot: '/repo', collectionFile: COLLECTION_FILE, version: '1.0.0', sources
+    })).rejects.toThrow('missing: skills/demo/SKILL.md');
     expect(sources.workingTreeOpened).toBe(0);
   });
 

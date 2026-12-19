@@ -18,6 +18,15 @@ export type {
   BundleInfo,
 } from './types';
 
+export {
+  prepareReleaseEvalInputs,
+} from './evals';
+export type {
+  PrepareReleaseEvalInputsOptions,
+  PrepareReleaseEvalInputsResult,
+  PrepareReleaseEvalItem,
+} from './evals';
+
 // Validation exports
 export {
   VALIDATION_RULES,

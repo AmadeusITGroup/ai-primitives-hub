@@ -19,6 +19,10 @@ import {
   createApmReleaseManifest,
 } from '../../../src/domain/collection/apm-release-plan';
 import {
+  getInstallableBundleFiles,
+  validateManifest,
+} from '../../../src/domain/collection/manifest-validator';
+import {
   assertImmutableRevision,
   createLegacyReleaseManifestPlan,
   createReleaseManifestPlan,
@@ -45,6 +49,12 @@ const decode = (bytes: Uint8Array | undefined): string => new TextDecoder().deco
 
 const createTree = (files: Map<string, string>): ReleaseSourceTree => ({
   readFile: (repositoryPath) => {
+    const content = files.get(repositoryPath);
+    return content === undefined
+      ? Promise.reject(new Error(`missing: ${repositoryPath}`))
+      : Promise.resolve(encoder.encode(content));
+  },
+  readRegularFile: (repositoryPath) => {
     const content = files.get(repositoryPath);
     return content === undefined
       ? Promise.reject(new Error(`missing: ${repositoryPath}`))
@@ -331,6 +341,318 @@ items:
     expect(decode(snapshot?.bytes)).toContain('id: example');
   });
 
+  it.each([
+    ['evals/skills/example/evals.json', 'evals/skills/example/evals.json', 'skill-eval', '{"evals":[]}\n'],
+    ['evals/skills/example/config.yaml', '{ path: evals/skills/example/config.yaml, framework: custom }', 'custom', 'tests: []\n']
+  ])('packages committed evaluation cases as metadata: %s', async (sourcePath, declaration, framework, content) => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: ${declaration}
+`);
+    commit(sources, sourcePath, content);
+    sources.working.set(sourcePath, 'modified working copy');
+
+    const plan = await createReleaseManifestPlan(governedOptions, sources);
+    const archivePath = `metadata/evals/example/${sourcePath.split('/').at(-1)}`;
+    const manifest = plan.manifest as {
+      items: { evals: unknown }[];
+      files: { path: string; role: string; size: number; sha256: string }[];
+    };
+    expect(manifest.items[0].evals).toEqual({ path: archivePath, sourcePath, framework });
+    expect(plan.entries.find((entry) => entry.path === archivePath)).toMatchObject({
+      role: 'metadata', bytes: encoder.encode(content)
+    });
+    expect(plan.evalCaseFiles).toEqual([expect.objectContaining({
+      sourcePath,
+      framework,
+      bytes: encoder.encode(content)
+    })]);
+    expect(manifest.files.find((file) => file.path === archivePath)).toEqual({
+      path: archivePath,
+      role: 'metadata',
+      size: encoder.encode(content).byteLength,
+      sha256: `sha256:${createHash('sha256').update(content).digest('hex')}`
+    });
+    const archive = new Map(plan.entries.map((entry) => [entry.path, entry.bytes]));
+    archive.set('deployment-manifest.yml', encoder.encode(serializeReleaseManifest(plan.manifest)));
+    const validated = validateManifest(archive, {});
+    expect(getInstallableBundleFiles(archive, validated).has(archivePath)).toBe(false);
+  });
+
+  it('does not install a skill-local cases file or its fixtures', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: skills/example/evals/evals.json
+`);
+    commit(sources, 'skills/example/evals/evals.json', '{"evals":[]}\n');
+    commit(sources, 'skills/example/evals/files/input.txt', 'fixture');
+
+    const governed = await createReleaseManifestPlan(governedOptions, sources);
+    const legacy = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    expect(legacy.evalCaseFiles).toEqual([expect.objectContaining({
+      sourcePath: 'skills/example/evals/evals.json',
+      framework: 'skill-eval',
+      bytes: encoder.encode('{"evals":[]}\n')
+    })]);
+    for (const plan of [governed, legacy]) {
+      expect(plan.entries.some((entry) => entry.path === 'skills/example/evals/evals.json')).toBe(false);
+      expect(plan.entries.some((entry) => entry.path === 'skills/example/evals/files/input.txt')).toBe(false);
+      expect(plan.entries.some((entry) => entry.path === 'skills/example/references/reference.md')).toBe(true);
+    }
+  });
+
+  it('rejects cases declared inside another item directory', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: skills/other/evals.json
+  - path: skills/other/SKILL.md
+    kind: skill
+`);
+    commit(sources, 'skills/other/SKILL.md', '# Other');
+    commit(sources, 'skills/other/evals.json', '{"evals":[]}');
+    commit(sources, 'skills/other/files/needed.txt', 'needed');
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toThrow(/cases.*another item/i);
+    }
+  });
+
+  it('rejects fixture exclusion overlapping another item', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+  - path: evals/files/another.prompt.md
+    kind: prompt
+`);
+    commit(sources, 'evals/cases.json', '{"evals":[]}');
+    commit(sources, 'evals/files/another.prompt.md', '# Prompt');
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toThrow(/cases.*another item/i);
+    }
+  });
+
+  it.each([
+    ['own entry', 'skills/example/SKILL.md', ''],
+    ['aliased skill directory', 'skills/other/cases.yaml', '  - path: skills/other/SKILL.md\n    kind: skills\n'],
+    ['aliased plugin directory', 'plugins/other/cases.yaml', '  - path: plugins/other/plugin.json\n    kind: plugins\n']
+  ])('rejects cases overlapping %s in both planners', async (_label, casesPath, other) => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example\nname: Example\nitems:\n  - path: skills/example/SKILL.md\n    kind: skill\n    evals: { path: ${casesPath}, framework: custom }\n${other}`);
+    commit(sources, casesPath, 'cases');
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toMatchObject({
+        code: 'BUNDLE.INVALID_EVAL_CASES', message: expect.stringMatching(/cases.*conflict/i)
+      });
+    }
+  });
+
+  it('reports duplicate ids before colliding eval metadata paths', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: one/example/SKILL.md
+    kind: skill
+    evals: one/evals.json
+  - path: two/example/SKILL.md
+    kind: skill
+    evals: two/evals.json
+`);
+    for (const file of ['one/example/SKILL.md', 'two/example/SKILL.md', 'one/evals.json', 'two/evals.json']) {
+      commit(sources, file, file.endsWith('.json') ? '{"evals":[]}' : '# Skill');
+    }
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toThrow('duplicate item id: example');
+    }
+  });
+
+  it.each([false, true])('rejects eval and non-eval ID collisions in either order (eval first: %s)', async (evalFirst) => {
+    const sources = createSources();
+    const evaluated = '  - path: skills/example/SKILL.md\n    kind: skill\n    evals: evals/cases.json\n';
+    const ordinary = '  - path: prompts/example.md\n    kind: prompt\n';
+    commit(sources, COLLECTION_FILE, `id: example\nname: Example\nitems:\n${evalFirst ? evaluated + ordinary : ordinary + evaluated}`);
+    commit(sources, 'prompts/example.md', '# Prompt');
+    commit(sources, 'evals/cases.json', '{"evals":[]}');
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toThrow('duplicate item id: example');
+    }
+  });
+
+  it('uses the legacy alias item ID when checking eval collisions', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+  - path: legacy/other/example.md
+    kind: skills
+`);
+    commit(sources, 'legacy/other/example.md', '# Alias');
+    commit(sources, 'evals/cases.json', '{"evals":[]}');
+    await expect(createLegacyReleaseManifestPlan(governedOptions, sources)).rejects.toThrow('duplicate item id: example');
+  });
+
+  it('distinguishes governed and legacy IDs for directory aliases', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+  - path: legacy/example/SKILL.md
+    kind: skills
+`);
+    commit(sources, 'legacy/example/SKILL.md', '# Alias');
+    commit(sources, 'evals/cases.json', '{"evals":[]}');
+    await expect(createReleaseManifestPlan(governedOptions, sources)).rejects.toThrow('duplicate item id: example');
+    await expect(createLegacyReleaseManifestPlan(governedOptions, sources)).resolves.toBeDefined();
+  });
+
+  it('keeps duplicate item IDs in legacy collections without evals', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: first/example.prompt.md
+    kind: prompt
+  - path: second/example.prompt.md
+    kind: prompt
+`);
+    commit(sources, 'first/example.prompt.md', '# First');
+    commit(sources, 'second/example.prompt.md', '# Second');
+    const plan = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    expect(plan.entries.map((entry) => entry.path)).toEqual(['first/example.prompt.md', 'second/example.prompt.md']);
+    expect(plan.manifest.prompts).toHaveLength(2);
+  });
+
+  it('keeps duplicate non-eval IDs when another item declares evals', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: first/example.prompt.md
+    kind: prompt
+  - path: second/example.prompt.md
+    kind: prompt
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/cases.json
+`);
+    commit(sources, 'first/example.prompt.md', '# First');
+    commit(sources, 'second/example.prompt.md', '# Second');
+    commit(sources, 'evals/cases.json', '{"evals":[]}');
+    const plan = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    expect(plan.manifest.prompts).toHaveLength(3);
+    expect(plan.evalsAssets).toHaveLength(1);
+  });
+
+  it('rejects a skill entry inside its own excluded fixtures in both planners', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/evals/files/SKILL.md
+    kind: skill
+    evals: skills/example/evals/cases.json
+`);
+    commit(sources, 'skills/example/evals/files/SKILL.md', '# Example');
+    commit(sources, 'skills/example/evals/cases.json', '{"evals":[]}');
+    for (const plan of [createReleaseManifestPlan, createLegacyReleaseManifestPlan]) {
+      await expect(plan(governedOptions, sources)).rejects.toMatchObject({
+        code: 'BUNDLE.INVALID_EVAL_CASES', message: expect.stringMatching(/cases.*conflict/i)
+      });
+    }
+  });
+
+  it('reports a non-regular cases file as a structured eval error', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, 'id: example\nname: Example\nitems:\n  - path: skills/example/SKILL.md\n    kind: skill\n    evals: evals/example.json\n');
+    const openRevision = sources.openRevision.bind(sources);
+    sources.openRevision = async (...args) => ({
+      ...await openRevision(...args),
+      readRegularFile: () => Promise.reject(new Error('Expected a regular source file'))
+    });
+    await expect(createReleaseManifestPlan(governedOptions, sources)).rejects.toMatchObject({
+      code: 'BUNDLE.INVALID_EVAL_CASES',
+      message: expect.stringContaining('regular source file')
+    });
+  });
+
+  it.each([
+    ['skills/example/evals.json', 'skill-eval', '{"evals":[]}', 'skills/example/files/needed.txt'],
+    ['skills/example/cases.yaml', 'custom', 'tests: []', 'skills/example/files/needed.txt'],
+    ['skills/example/evals/cases.yaml', 'custom', 'tests: []', 'skills/example/evals/files/needed.txt']
+  ])('keeps skill assets alongside %s (%s)', async (casesPath, framework, content, assetPath) => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: { path: ${casesPath}, framework: ${framework} }
+`);
+    commit(sources, casesPath, content);
+    commit(sources, assetPath, 'needed');
+    const governed = await createReleaseManifestPlan(governedOptions, sources);
+    const legacy = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    for (const plan of [governed, legacy]) {
+      expect(plan.entries).toContainEqual(expect.objectContaining({ path: assetPath, role: 'installable' }));
+      expect(plan.entries.some((entry) => entry.path === casesPath)).toBe(false);
+    }
+  });
+
+  it('does not read evaluation fixtures while collecting installable files', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: skills/example/evals/evals.json
+`);
+    commit(sources, 'skills/example/evals/evals.json', '{"evals":[]}\n');
+    commit(sources, 'skills/example/evals/files/input.txt', 'fixture');
+    const openRevision = sources.openRevision.bind(sources);
+    sources.openRevision = async (root, revision) => {
+      const tree = await openRevision(root, revision);
+      return {
+        ...tree,
+        readFile: (file) => file.endsWith('/files/input.txt')
+          ? Promise.reject(new Error('fixture must not be read'))
+          : tree.readFile(file)
+      };
+    };
+
+    await expect(createReleaseManifestPlan(governedOptions, sources)).resolves.toBeDefined();
+  });
+
+  it('rejects invalid evaluation bytes at the release revision', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, 'id: example\nname: Example\nitems:\n  - path: skills/example/SKILL.md\n    kind: skill\n    evals: evals/example.json\n');
+    commit(sources, 'evals/example.json', '{"notEvals":[]}');
+
+    await expect(createReleaseManifestPlan(governedOptions, sources)).rejects.toThrow('evals array');
+    await expect(createLegacyReleaseManifestPlan(governedOptions, sources)).rejects.toThrow('evals array');
+  });
+
   it('rejects with the missing-license error that permits legacy fallback', async () => {
     const sources = createSources();
     sources.committed.delete('LICENSE');
@@ -498,6 +820,25 @@ describe('createLegacyReleaseManifestPlan()', () => {
     }, sources);
     expect(decode(plan.entries.find((entry) => entry.path === 'prompts/hello.prompt.md')?.bytes)).toBe('# Edited\n');
   });
+
+  it('exposes evaluation cases as a separate asset without adding them to the legacy archive', async () => {
+    const sources = createSources();
+    commit(sources, COLLECTION_FILE, `id: example
+name: Example
+items:
+  - path: skills/example/SKILL.md
+    kind: skill
+    evals: evals/example/evals.json
+`);
+    commit(sources, 'evals/example/evals.json', '{"evals":[]}\n');
+    const plan = await createLegacyReleaseManifestPlan(governedOptions, sources);
+    const manifest = plan.manifest as { prompts: { evals: unknown }[] };
+    const assets = (plan as typeof plan & { evalsAssets?: { path: string; bytes: Uint8Array }[] }).evalsAssets;
+
+    expect(manifest.prompts[0].evals).toEqual({ sourcePath: 'evals/example/evals.json', framework: 'skill-eval' });
+    expect(assets).toEqual([{ path: 'example.example.evals.json', bytes: encoder.encode('{"evals":[]}\n') }]);
+    expect(plan.entries.some((entry) => entry.path.includes('evals.json'))).toBe(false);
+  });
 });
 
 describe('isMissingSourceLicenseError()', () => {
@@ -543,6 +884,7 @@ describe('binary skill assets', () => {
   const BINARY = Uint8Array.of(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF, 0xFE, 0x80, 0xC3, 0x28);
 
   const withBinary = (tree: ReleaseSourceTree): ReleaseSourceTree => ({
+    readRegularFile: (repositoryPath) => tree.readRegularFile(repositoryPath),
     readFile: (repositoryPath) => (repositoryPath === BINARY_PATH
       ? Promise.resolve(BINARY.slice())
       : tree.readFile(repositoryPath)),
@@ -589,6 +931,7 @@ describe('archive entry modes', () => {
    * @param executable - Paths the tree reports as executable.
    */
   const withScript = (tree: ReleaseSourceTree, executable?: ReadonlySet<string>): ReleaseSourceTree => ({
+    readRegularFile: (repositoryPath) => tree.readRegularFile(repositoryPath),
     readFile: (repositoryPath) => (repositoryPath === SCRIPT_PATH
       ? Promise.resolve(encoder.encode(SCRIPT))
       : tree.readFile(repositoryPath)),
@@ -1128,6 +1471,7 @@ describe('characterisation: per-kind directory and id rules', () => {
       packageMetadata: { license: 'MIT' }
     }, sourcesForKind(declaredKind));
     const item = (plan.manifest.items as Record<string, unknown>[])[0];
+    expect(item.evals).toBeUndefined();
     const entries = plan.entries
       .filter((entry) => entry.role === 'installable')
       .map((entry): [string, number] => [entry.path, entry.mode]);

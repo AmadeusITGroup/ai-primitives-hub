@@ -1,0 +1,85 @@
+{
+  "summary": {
+    "kind": "skill",
+    "framework": { "name": "promptfoo", "version": "1" },
+    "suite": { "evalCount": 1, "sha256": "mismatch" },
+    "latest": {
+      "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1,
+      "harness": "test", "models": [],
+      "passRate": { "withItem": 1, "baseline": null, "previous": null },
+      "blindComparison": null, "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null
+    },
+    "history": []
+  },
+  "urlCases": [
+    { "name": "unicode path", "url": "https://example.com/café", "accept": false },
+    { "name": "internationalized host", "url": "https://exämple.com/", "accept": false },
+    { "name": "out of range port", "url": "https://example.com:65536/", "accept": false },
+    { "name": "encoded path", "url": "https://example.com/caf%C3%A9", "accept": true }
+  ],
+  "cases": [
+    { "name": "sha mismatch", "itemId": "skill-a", "entry": { "summary": "summary.json" }, "outcome": "accept", "message": "different cases file",
+      "expectedSummary": {
+        "schemaVersion": 1, "items": { "skill-a": {
+          "kind": "skill", "framework": { "name": "promptfoo", "version": "1" },
+          "suite": { "evalCount": 1, "sha256": "mismatch", "path": "metadata/evals/skill-a/cases.json", "sourcePath": "evals/cases.json" },
+          "latest": { "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1, "harness": "test", "models": [],
+            "passRate": { "withItem": 1, "baseline": null, "previous": null }, "blindComparison": null,
+            "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null },
+          "history": []
+        } }
+      }
+    },
+    { "name": "unknown item", "itemId": "missing", "entry": { "summary": "summary.json" }, "outcome": "reject", "message": "unknown item" },
+    { "name": "ambiguous input", "itemId": "skill-a", "entry": { "summary": "summary.json", "workspace": "workspace" }, "outcome": "reject", "message": "cannot combine summary and format inputs" },
+    { "name": "unsupported input key", "itemId": "skill-a", "entry": { "summary": "summary.json", "extra": true }, "outcome": "reject", "message": "Eval input for \"skill-a\" contains unsupported fields: extra" },
+    { "name": "small report", "itemId": "skill-a", "entry": { "summary": "summary.json", "report": "report.html" }, "report": "small", "outcome": "accept", "message": "smaller than 1 KB",
+      "expectedSummary": {
+        "schemaVersion": 1, "items": { "skill-a": {
+          "kind": "skill", "framework": { "name": "promptfoo", "version": "1" },
+          "suite": { "evalCount": 1, "sha256": "mismatch", "path": "metadata/evals/skill-a/cases.json", "sourcePath": "evals/cases.json" },
+          "latest": { "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1, "harness": "test", "models": [],
+            "passRate": { "withItem": 1, "baseline": null, "previous": null }, "blindComparison": null,
+            "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null },
+          "history": []
+        } }
+      }
+    },
+    { "name": "directory report", "itemId": "skill-a", "entry": { "summary": "summary.json", "report": "report.html" }, "report": "directory", "outcome": "accept", "message": "not a regular file",
+      "expectedSummary": {
+        "schemaVersion": 1, "items": { "skill-a": {
+          "kind": "skill", "framework": { "name": "promptfoo", "version": "1" },
+          "suite": { "evalCount": 1, "sha256": "mismatch", "path": "metadata/evals/skill-a/cases.json", "sourcePath": "evals/cases.json" },
+          "latest": { "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1, "harness": "test", "models": [],
+            "passRate": { "withItem": 1, "baseline": null, "previous": null }, "blindComparison": null,
+            "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null },
+          "history": []
+        } }
+      }
+    },
+    { "name": "unreadable report", "itemId": "skill-a", "entry": { "summary": "summary.json", "report": "report.html" }, "report": "unreadable", "outcome": "accept", "message": "could not be read",
+      "expectedSummary": {
+        "schemaVersion": 1, "items": { "skill-a": {
+          "kind": "skill", "framework": { "name": "promptfoo", "version": "1" },
+          "suite": { "evalCount": 1, "sha256": "mismatch", "path": "metadata/evals/skill-a/cases.json", "sourcePath": "evals/cases.json" },
+          "latest": { "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1, "harness": "test", "models": [],
+            "passRate": { "withItem": 1, "baseline": null, "previous": null }, "blindComparison": null,
+            "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null },
+          "history": []
+        } }
+      }
+    },
+    { "name": "report realpath failure", "itemId": "skill-a", "entry": { "summary": "summary.json", "report": "report.html" }, "report": "realpath-failure", "outcome": "accept", "message": "could not be resolved",
+      "expectedSummary": {
+        "schemaVersion": 1, "items": { "skill-a": {
+          "kind": "skill", "framework": { "name": "promptfoo", "version": "1" },
+          "suite": { "evalCount": 1, "sha256": "mismatch", "path": "metadata/evals/skill-a/cases.json", "sourcePath": "evals/cases.json" },
+          "latest": { "iteration": 1, "date": "2026-01-01T00:00:00Z", "evalsRun": 1, "harness": "test", "models": [],
+            "passRate": { "withItem": 1, "baseline": null, "previous": null }, "blindComparison": null,
+            "usage": { "totalTokens": null, "durationSeconds": null }, "reportUrl": null },
+          "history": []
+        } }
+      }
+    }
+  ]
+}
