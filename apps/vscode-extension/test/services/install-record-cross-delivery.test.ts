@@ -618,6 +618,7 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     // Installed before the shared user record: the update removes it and installs the new version, as on WSL.
     await installForProfile();
     const installed = (await manager.getStorage().getInstalledBundles('user')).find((entry) => entry.bundleId === PROFILE_ID);
+    assert.ok(installed, 'the profile install is stored');
     const files = {
       'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n`
         + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
