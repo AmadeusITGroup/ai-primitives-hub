@@ -262,6 +262,42 @@ describe('GitHubBundleResolver in a repository of many collections (#819)', () =
     expect(pinned?.ref.bundleVersion).toBe('1.2.0');
   });
 
+  it('reads the version after the bundle name, even when the version itself contains -v', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [ofCollection('foo-v2.0.0-rc', '1.0.0')]);
+
+    const pinned = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: '2.0.0-rc-v1.0.0' });
+
+    expect(pinned?.ref.bundleVersion).toBe('2.0.0-rc-v1.0.0');
+  });
+
+  it('reads a collection name that contains -v, such as node-v18', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [ofCollection('node-v18', '1.0.0'), ofCollection('node', '3.0.0')]);
+
+    const node18 = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-node-v18', bundleVersion: 'latest' });
+    const node = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-node', bundleVersion: 'latest' });
+
+    expect(node18?.ref.bundleVersion).toBe('1.0.0');
+    expect(node?.ref.bundleVersion).toBe('3.0.0');
+  });
+
+  it('does not fall back to a release tagged for another bundle without -v', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [release({ tag_name: 'other-1.0.0' })]);
+
+    const latest = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: 'latest' });
+    const pinned = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: '1.0.0' });
+
+    expect(latest).toBeNull();
+    expect(pinned).toBeNull();
+  });
+
+  it('takes a release tagged <bundle>-<version> without -v as the bundle\'s own', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [release({ tag_name: 'foo-1.1.0' }), release({ tag_name: 'foo-1.0.0' })]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: 'latest' });
+
+    expect(result?.ref.bundleVersion).toBe('1.1.0');
+  });
+
   it('stops when the pages of releases link back to one already read', async () => {
     const githubApi = new FakeGitHubApi()
       .seedPage(`/repos/${REPO}/releases`, firstPage, PAGE_2)
