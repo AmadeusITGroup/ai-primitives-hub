@@ -33,6 +33,10 @@ import {
 } from '@ai-primitives-hub/core';
 import * as yaml from 'js-yaml';
 import {
+  listAllGitHubReleases,
+  parseCollectionTag,
+} from '../http/github-releases';
+import {
   BaseSourceAdapter,
 } from './base-source-adapter';
 
@@ -324,7 +328,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
     let releases: GitHubRelease[];
     try {
       const cached = this.consumeCachedReleases();
-      releases = cached ?? await this.githubApi.getJson<GitHubRelease[]>(`/repos/${owner}/${repo}/releases`);
+      releases = cached ?? await listAllGitHubReleases<GitHubRelease>(this.githubApi, owner, repo);
     } catch (error) {
       throw new Error(`Failed to fetch bundles from GitHub: ${error instanceof Error ? error.message : error}`);
     }
@@ -359,7 +363,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
     let releases: GitHubRelease[];
     try {
       const cached = this.consumeCachedReleases();
-      releases = cached ?? await this.githubApi.getJson<GitHubRelease[]>(`/repos/${owner}/${repo}/releases`);
+      releases = cached ?? await listAllGitHubReleases<GitHubRelease>(this.githubApi, owner, repo);
     } catch (error) {
       throw new Error(`Failed to fetch bundles from GitHub: ${error instanceof Error ? error.message : error}`);
     }
@@ -373,9 +377,9 @@ export class GitHubAdapter extends BaseSourceAdapter {
     const needsManifest: GitHubRelease[] = [];
 
     for (const release of validReleases) {
-      const tagMatch = /^([a-zA-Z0-9._-]+)-v(\d+\.\d+\.\d+(?:-[a-zA-Z0-9._-]+)?)$/.exec(release.tag_name);
-      if (tagMatch) {
-        const [, collectionId, version] = tagMatch;
+      const tag = parseCollectionTag(release.tag_name);
+      if (tag) {
+        const { collectionId, version } = tag;
         catalog.push({
           id: generateGitHubReleaseBundleId(owner, repo, release.tag_name, collectionId, version),
           version
@@ -422,7 +426,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
     const { owner, repo } = this.parseGitHubUrl();
     try {
       const repoData = await this.githubApi.getJson<GitHubRepo>(`/repos/${owner}/${repo}`);
-      const releases = await this.githubApi.getJson<GitHubRelease[]>(`/repos/${owner}/${repo}/releases`);
+      const releases = await listAllGitHubReleases<GitHubRelease>(this.githubApi, owner, repo);
       return {
         name: repoData.name,
         description: repoData.description ?? '',
@@ -439,7 +443,7 @@ export class GitHubAdapter extends BaseSourceAdapter {
     try {
       const { owner, repo } = this.parseGitHubUrl();
       await this.githubApi.getJson(`/repos/${owner}/${repo}`);
-      const releases = await this.githubApi.getJson<GitHubRelease[]>(`/repos/${owner}/${repo}/releases`);
+      const releases = await listAllGitHubReleases<GitHubRelease>(this.githubApi, owner, repo);
       this.cachedReleases = { releases, fetchedAt: Date.now() };
       return {
         valid: true,
