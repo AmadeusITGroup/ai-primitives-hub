@@ -29,6 +29,10 @@ The `local-awesome-copilot` source includes the entire directory of each skill l
 
 Raw-byte packaging also applies to files included by `local`, `local-skills`, `local-apm`, and `apm` sources. This preserves binary assets without changing which files each source includes: APM sources recursively package `.apm/` contents and select supported prompt files elsewhere. Local skill installations that use symlinks continue to link directly to the source files.
 
+### GitHub release sources
+
+A `github` source reads every release of the repository, not only the 30 newest GitHub lists first. In a repository that publishes several collections, each release is tagged `<collection-id>-v<version>`, and a bundle is installed only from the releases of its own collection: `core` does not take a release of `core-extras`, and a pinned version that only another collection has is not found. A repository whose release tags name no collection, such as `v1.2.3`, is treated as one bundle, and its newest release is installed. When the collection has no release, the bundle is reported as not found (`update` skips it as having no installable release) instead of installing another collection's release.
+
 ### Skills sources in the CLI
 
 The CLI installs a skill from a `skills` or `local-skills` source by its folder name (`install my-skill --source <source-id>`) or by the bundle id the hub lists (`skills-<owner>-<repo>-<skill>` or `local-skills-<folder>-<skill>`); `profile install`, `profile activate` and record replay do the same. The whole skill folder, binary files included, is installed under the target's `skills/<skill>/` folder. A folder without `SKILL.md` is not a skill. A `skills` source is read from its `config.branch`, or from the repository's default branch when none is set.
