@@ -28,7 +28,9 @@ import {
   runCli,
 } from '../../src/framework';
 
-describe('released CLI scoped Hub governance', () => {
+// Several tests run Git commands on a fixture repository, which takes several
+// seconds on Windows runners: above Vitest's 5 s default.
+describe('released CLI scoped Hub governance', { timeout: 30_000 }, () => {
   let root: string;
   const fetch = vi.fn().mockRejectedValue(new Error('No network permitted'));
   const run = async (args: string[]) => {
@@ -46,7 +48,8 @@ describe('released CLI scoped Hub governance', () => {
     await writeFile(path.join(root, 'scope.json'), JSON.stringify({ schemaVersion: 1, sourceIds: ['a'], profileIds: [] }));
   });
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
+    // Windows can briefly keep a just-exited Git process's handles open.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   it('selects strict scope-file IDs and writes a scope-aware report', async () => {
     const result = await run(['--governance', '--scope-file', 'scope.json', '--report-path', 'report.md']);
