@@ -6,6 +6,7 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  GhCliTokenProvider,
   XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import nock from 'nock';
@@ -41,6 +42,8 @@ suite('createRegistryAdapter', () => {
   setup(() => {
     sandbox = sinon.createSandbox();
     getSessionStub = sandbox.stub(vscode.authentication, 'getSession').resolves(undefined);
+    // The next provider in the chain; the real one starts `gh auth token`.
+    sandbox.stub(GhCliTokenProvider.prototype, 'getToken').resolves(undefined);
     // Every GitHub-hosted adapter's first call goes through the token-provider
     // chain (reaching VS Code's auth session) before any HTTP request - but
     // still intercept the network so a real request is never attempted
