@@ -55,6 +55,9 @@ website/node_modules/
 # Generated skill references (copied from docs/ at build time)
 resources/skills/ai-primitives-hub/references
 apps/vscode-extension/resources/skills/ai-primitives-hub/references
+# Pre-rename locations, so leftover generated files in older checkouts stay ignored
+resources/skills/prompt-registry-helper/references
+apps/vscode-extension/resources/skills/prompt-registry-helper/references
 
 # Skill eval run output
 evals/skills/*/workspace/

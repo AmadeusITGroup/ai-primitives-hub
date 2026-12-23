@@ -106,7 +106,7 @@
       "id": 8,
       "name": "hub-not-showing-after-selection",
       "prompt": "[auto] I picked a hub on the welcome screen but nothing shows up in the Registry Explorer. What should I check?",
-      "expected_output": "Troubleshooting in priority order: check View → Output → AI Primitives Hub for hub sync errors (enable promptregistry.enableLogging if needed), verify the hub URL is reachable and the GitHub account has access, run 'AI Primitives Hub: Sync Hub', then 'AI Primitives Hub: Reset First Run (for Testing)' and reload. The complete reset is a last resort with a data-loss warning, if mentioned at all.",
+      "expected_output": "Troubleshooting in priority order: check View → Output → AI Primitives Hub for hub sync errors (unless LOG_LEVEL=NONE suppresses them), verify the hub URL is reachable and the GitHub account has access, run 'AI Primitives Hub: Sync Hub', then 'AI Primitives Hub: Reset First Run (for Testing)' and reload. The complete reset is a last resort with a data-loss warning, if mentioned at all.",
       "expectations": [
         "[auto] Starts with checking the AI Primitives Hub output logs for hub sync errors",
         "[auto] Recommends 'AI Primitives Hub: Sync Hub' before any reset",
@@ -251,9 +251,9 @@
       "id": 20,
       "name": "vendor-upstream-skill-git-submodule",
       "prompt": "[auto] Can I add a skill from an open-source GitHub repository to my collection as a Git submodule?",
-      "expected_output": "Yes, with conditions: bundle build reads submodule items from the pinned gitlink commit, CI must initialize submodules, and an upstream repository-root license outside the selected skill directory is not carried automatically. A license inside that directory ships with the skill; the collection repository's root license is handled separately. Because the content is third-party, its license and security must be reviewed first; the response recommends the ai-primitives-hub-third-party-primitives skill and cites the Bundle Build (CLI) docs.",
+      "expected_output": "Yes, with conditions: a governed bundle build reads submodule items from the pinned gitlink commit, CI must initialize submodules, and an upstream repository-root license outside the selected skill directory is not carried automatically. A license inside that directory ships with the skill; the collection repository's root license is handled separately. Because the content is third-party, its license and security must be reviewed first; the response recommends the ai-primitives-hub-third-party-primitives skill and cites the Bundle Build (CLI) docs.",
       "expectations": [
-        "[auto] Confirms submodule items are supported and that `bundle build` reads them from the commit the gitlink pins, not from the working tree",
+        "Confirms submodule items are supported and that a governed `bundle build` reads them from the commit the gitlink pins, not from the working tree",
         "[auto] Says CI must initialize submodules before building (for example `submodules: recursive` or `git submodule update --init --recursive`)",
         "[auto] Distinguishes upstream license files inside the selected skill directory (shipped with the skill) from files outside it (not included by the skill item), and notes the collection root license is handled separately",
         "[auto] Says a license review and security assessment are required before vendoring third-party content",

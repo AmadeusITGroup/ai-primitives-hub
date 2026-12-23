@@ -142,7 +142,8 @@ offer the same conversion for it, but do not require it. When you find them:
    cite the [chatmode-to-agent migration guide](https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/migration-guide.md#chatmode-to-agent).
 2. Offer a conversion and let the author choose per chatmode:
    - **Custom agent** (default): rename `<name>.chatmode.md` to
-     `<name>.agent.md`, move `chatmodes/` to `agents/`, and change the items to
+     `<name>.agent.md`, move the files from `chatmodes/` into `agents/` —
+     merging, not nesting, when `agents/` already exists — and change the items to
      `kind: agent` with the new path. Keep the body and **every frontmatter
      field** (`description`, `tools`, `model` and any others) unchanged; flag
      tool names that the current VS Code custom-agent documentation no longer

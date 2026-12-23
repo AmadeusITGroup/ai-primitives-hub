@@ -2,7 +2,7 @@
 
 ## Debug Mode
 
-Logging is on by default. If the output is empty, check that `"promptregistry.enableLogging"` is not set to `false`.
+Logging is on by default. If the output is empty, check whether the `LOG_LEVEL` environment variable is set for the VS Code process — `LOG_LEVEL=NONE` suppresses all output. It is read when the extension starts, so restart VS Code after changing or unsetting it.
 
 View logs: `View → Output → AI Primitives Hub`
 
@@ -160,6 +160,15 @@ If all other troubleshooting steps fail, you can completely reset the extension:
      - **Windows**: `%APPDATA%\Code\User\globalStorage\amadeusitgroup.prompt-registry\`
    - Restart VS Code
    - Reinstall the AI Primitives Hub extension
+
+   Before deleting the directory, uninstall your user-scope bundles from the
+   Marketplace and save any edits you made to their files. The user install
+   record is per machine at `~/.config/ai-primitives-hub/ai-primitives-hub.user.lock.json`
+   (`$XDG_CONFIG_HOME/ai-primitives-hub/` when set), outside this directory, and
+   the extension shares it with the CLI. If the bundles stay recorded, deleting
+   the directory leaves their Copilot files pointing at missing content and the
+   Marketplace still shows them as installed. Delete that record file only if
+   you also want to drop the CLI's user installs.
 
 2. **Reset First Run Command** (alternative):
    - Run: `AI Primitives Hub: Reset First Run (for Testing)`

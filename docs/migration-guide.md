@@ -58,11 +58,19 @@ items:
 
 ### Step 3: Move Files to Agents Directory
 
-If you have a `chatmodes/` directory, rename it to `agents/`:
+If you have a `chatmodes/` directory, move its files into `agents/` rather than
+renaming the directory — plain `mv chatmodes agents` nests `chatmodes/` inside
+`agents/` when that directory already exists, so the files no longer match the
+`agents/my-mode.agent.md` paths from step 2:
 
 ```bash
-mv chatmodes agents
+mkdir -p agents
+mv chatmodes/* agents/
+rmdir chatmodes
 ```
+
+Check for duplicate file names first: `mv` silently overwrites a same-named
+file already in `agents/`, so reconcile or rename duplicates before merging.
 
 ### Step 4: Update File References
 

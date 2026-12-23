@@ -100,6 +100,8 @@ Authentication tries in order:
 To verify access, open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or
 `Cmd+Shift+P` on macOS), run **AI Primitives Hub: Sync Source** on the private
 source, and check `View → Output → AI Primitives Hub` for access errors.
+The picker lists only enabled sources — enable the source first if it is
+disabled.
 
 ## See Also
 
