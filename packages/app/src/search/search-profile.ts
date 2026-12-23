@@ -11,6 +11,7 @@ import {
 } from '@ai-primitives-hub/infra';
 import type {
   EmbeddingProvider,
+  RankingVersion,
 } from '@ai-primitives-hub/infra';
 
 export interface SearchProfile {
@@ -18,6 +19,12 @@ export interface SearchProfile {
   ranking: 'bm25' | 'hybrid' | 'multi';
   embeddingProvider?: string;
   embeddingStrategy?: 'single' | 'dual';
+  /**
+   * Keyword ranking version the index is built and searched with. Indexes
+   * record it, so a profile with a newer version needs a rebuilt index.
+   * Default: 1.
+   */
+  rankingVersion?: RankingVersion;
   /**
    * Default relevance floors applied to queries run under this profile, so the
    * CLI and the extension share one cut instead of each layer inventing its own.
@@ -50,6 +57,30 @@ export const SEARCH_PROFILES = {
     ranking: 'multi',
     embeddingProvider: 'ternlight-mini',
     embeddingStrategy: 'dual',
+    relevance: { minScore: 0.3, minRelativeScore: 0.4 }
+  },
+  // Version 2 of keyword ranking (#787). The v1 profiles keep their ranking.
+  'bm25-v2': {
+    id: 'bm25-v2',
+    ranking: 'bm25',
+    embeddingProvider: undefined,
+    embeddingStrategy: undefined,
+    rankingVersion: 2
+  },
+  'ternlight-single-v2': {
+    id: 'ternlight-single-v2',
+    ranking: 'hybrid',
+    embeddingProvider: 'ternlight-mini',
+    embeddingStrategy: 'single',
+    rankingVersion: 2,
+    relevance: { minScore: 0.3, minRelativeScore: 0.4 }
+  },
+  'ternlight-dual-v2': {
+    id: 'ternlight-dual-v2',
+    ranking: 'multi',
+    embeddingProvider: 'ternlight-mini',
+    embeddingStrategy: 'dual',
+    rankingVersion: 2,
     relevance: { minScore: 0.3, minRelativeScore: 0.4 }
   }
 } as const satisfies Record<string, SearchProfile>;

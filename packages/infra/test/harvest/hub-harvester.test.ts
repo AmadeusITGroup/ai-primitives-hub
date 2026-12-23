@@ -231,6 +231,36 @@ describe('hub-harvester', () => {
     ]);
   });
 
+  it('harvests an unchanged source again when its snapshot comes from an older extraction', async () => {
+    const promptBytes = Buffer.from('---\ntitle: Hello\n---\n# Hello\n\nBody text.\n', 'utf8');
+    const promptSha = computeGitBlobSha(promptBytes);
+    const fake = new FakeGitHubApi();
+    seedRepo(fake, 'o', 'r', 'fixed-sha', [{ path: 'prompts/a.prompt.md', sha: promptSha, size: promptBytes.length }], new Map([[promptSha, promptBytes]]));
+    const mkHarv = (): HubHarvester => new HubHarvester({
+      sources: [spec('src-1', 'o', 'r')],
+      client: fake,
+      cache: new BlobCache(path.join(tmp, 'blobs')),
+      progressFile: path.join(tmp, 'progress.jsonl'),
+      concurrency: 1
+    });
+    expect((await mkHarv().run()).done).toBe(1);
+    // A snapshot written before primitives kept their body text.
+    const snapshotFile = path.join(tmp, 'primitives-snapshot.json');
+    const old = JSON.parse(fs.readFileSync(snapshotFile, 'utf8')) as { primitivesBySource: Record<string, Record<string, unknown>[]> };
+    for (const primitives of Object.values(old.primitivesBySource)) {
+      for (const primitive of primitives) {
+        delete primitive.bodyText;
+      }
+    }
+    fs.writeFileSync(snapshotFile, JSON.stringify({ primitivesBySource: old.primitivesBySource }));
+
+    const second = await mkHarv().run();
+
+    expect(second.done).toBe(1);
+    expect(second.skip).toBe(0);
+    expect(second.index.stats().primitives).toBe(1);
+  });
+
   it('retains the last successful source snapshot when a warm run fails', async () => {
     const promptBytes = Buffer.from('---\ntitle: Hello\n---\n# Hello\n', 'utf8');
     const promptSha = computeGitBlobSha(promptBytes);
@@ -368,6 +398,49 @@ items:
     expect(r.error).toBe(0);
     expect(r.primitives).toBeGreaterThanOrEqual(2);
     expect(r.index.stats().primitives).toBe(2);
+  });
+
+  it('warns when an awesome-copilot source has no collections', async () => {
+    const skillBytes = Buffer.from('---\nname: s\ndescription: d\n---\n', 'utf8');
+    const skillSha = computeGitBlobSha(skillBytes);
+    const client = new FakeGitHubApi();
+    seedRepo(client, 'github', 'awesome-copilot', 'plugins-sha', [
+      { path: 'skills/s/SKILL.md', sha: skillSha, size: skillBytes.length }
+    ], new Map([[skillSha, skillBytes]]));
+    const logs: string[] = [];
+    const h = new HubHarvester({
+      sources: [{
+        id: 'ac', name: 'awesome-copilot', type: 'awesome-copilot',
+        url: 'https://github.com/github/awesome-copilot',
+        owner: 'github', repo: 'awesome-copilot', branch: 'main'
+      }],
+      client,
+      cache: new BlobCache(path.join(tmp, 'blobs')),
+      progressFile: path.join(tmp, 'progress.jsonl'),
+      onLog: (msg) => logs.push(msg)
+    });
+    const r = await h.run();
+    expect(r.index.stats().primitives).toBe(0);
+    expect(logs.filter((msg) => msg.startsWith('warning: source ac (awesome-copilot) has no collections/*.collection.yml at plugins-sha'))).toHaveLength(1);
+  });
+
+  it('builds the index with the requested keyword ranking version', async () => {
+    const skillBytes = Buffer.from('---\nname: s\ndescription: d\n---\n', 'utf8');
+    const skillSha = computeGitBlobSha(skillBytes);
+    const client = new FakeGitHubApi();
+    seedRepo(client, 'o', 'r', 'sha1', [
+      { path: 'skills/s/SKILL.md', sha: skillSha, size: skillBytes.length }
+    ], new Map([[skillSha, skillBytes]]));
+    const h = new HubHarvester({
+      sources: [{ id: 'src', name: 'src', type: 'github', url: 'https://github.com/o/r', owner: 'o', repo: 'r', branch: 'main' }],
+      client,
+      cache: new BlobCache(path.join(tmp, 'blobs')),
+      progressFile: path.join(tmp, 'progress.jsonl'),
+      searchProfileId: 'bm25-v2',
+      rankingVersion: 2
+    });
+    const r = await h.run();
+    expect(r.index.getMetadata()).toMatchObject({ searchProfileId: 'bm25-v2', rankingVersion: 2 });
   });
 
   it('extracts mcp-server primitives from a plugin with mcp.items', async () => {

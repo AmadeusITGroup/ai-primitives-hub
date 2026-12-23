@@ -48,6 +48,15 @@ describe('PrimitiveIndex embeddings', () => {
     expect(withEmbedding.length).toBe(json.primitives.length);
   });
 
+  it('reports the metadata toJSON writes, without the primitives', async () => {
+    const idx = await buildEmbeddedIndex();
+    const { primitives, shortlists, ...written } = idx.toJSON() as Record<string, unknown>;
+    expect(primitives).toBeDefined();
+    expect(shortlists).toBeDefined();
+    expect(idx.getMetadata()).toEqual(written);
+    expect(idx.getMetadata()).not.toHaveProperty('primitives');
+  });
+
   it('buildFromPrimitives without embeddings does not store embeddings', async () => {
     const provider = new FakeBundleProvider(createFixtureBundles());
     const prims = await harvest(provider);

@@ -26,6 +26,10 @@ import {
   type OutputFormat,
   RegistryError,
 } from '../framework';
+import {
+  profileId,
+  validateProfile,
+} from './search-profile-flag';
 
 /**
  * Index build command class.
@@ -46,6 +50,8 @@ export class IndexBuildCommand extends Command {
         --source-id <id>          Source ID for the index
         --embed                   Embed primitive text using the local ternlight model
         --embed-strategy <name>   Embedding strategy: single (default) or dual
+        --profile <id>            Search profile to build for, such as ternlight-dual-v2;
+                                  sets the embedding and keyword ranking, replacing --embed
         --force                   Force full recomputation without reusing existing embeddings
         -o, --output <format>     Output format (text, json, yaml, ndjson)
 
@@ -53,6 +59,7 @@ export class IndexBuildCommand extends Command {
         ai-primitives-hub index build
         ai-primitives-hub index build --embed
         ai-primitives-hub index build --embed --embed-strategy dual
+        ai-primitives-hub index build --profile ternlight-dual-v2
         ai-primitives-hub index build --root ./bundles
         ai-primitives-hub index build --root ./bundles --out /tmp/index.json
         ai-primitives-hub index build --root ./bundles --source-id my-source
@@ -64,6 +71,7 @@ export class IndexBuildCommand extends Command {
   public sourceId = Option.String('--source-id');
   public embed = Option.Boolean('--embed', false);
   public embedStrategy = Option.String('--embed-strategy');
+  public profile = Option.String('--profile');
   public force = Option.Boolean('--force', false);
   public output = Option.String('-o,--output');
   public commandContext!: { ctx: Context };
@@ -73,6 +81,10 @@ export class IndexBuildCommand extends Command {
 
     const fmt = (this.output ?? 'text') as OutputFormat;
     const root = this.root ?? ctx.cwd();
+    const profileError = validateProfile('index build', this.profile);
+    if (profileError) {
+      return failWith(ctx, fmt, 'index.build', profileError);
+    }
 
     try {
       const outFile = this.out ?? defaultIndexFile(ctx.env);
@@ -88,6 +100,7 @@ export class IndexBuildCommand extends Command {
         hubId: this.sourceId,
         embed: this.embed,
         embedStrategy: this.embedStrategy as 'single' | 'dual' | undefined,
+        profile: profileId(this.profile),
         onLog: (msg): void => {
           ctx.stderr.write(`[index build] ${msg}\n`);
         }

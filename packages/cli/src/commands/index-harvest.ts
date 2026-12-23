@@ -33,6 +33,10 @@ import {
   type OutputFormat,
   RegistryError,
 } from '../framework';
+import {
+  profileId,
+  validateProfile,
+} from './search-profile-flag';
 
 /**
  * Populate hub source fields on `cmd` from the currently active hub
@@ -140,6 +144,8 @@ export class IndexHarvestCommand extends Command {
       Options:
         --embed              Embed primitive text using the local ternlight model
         --embed-strategy     Embedding strategy: single (default) or dual
+        --profile <id>       Search profile to build for, such as ternlight-dual-v2;
+                             sets the embedding and keyword ranking, replacing --embed
         --github-app-id      GitHub App ID for automatic source-aware setup
         --github-app-key-file
                              PEM path for automatic source-aware setup
@@ -148,6 +154,7 @@ export class IndexHarvestCommand extends Command {
         ai-primitives-hub index harvest --hub-repo OWNER/REPO
         ai-primitives-hub index harvest --hub-repo OWNER/REPO --embed
         ai-primitives-hub index harvest --hub-repo OWNER/REPO --embed --embed-strategy dual
+        ai-primitives-hub index harvest --hub-repo OWNER/REPO --profile ternlight-dual-v2
         ai-primitives-hub index harvest --hub-config-file hub-config.yml
         ai-primitives-hub index harvest --no-hub-config --extra-source 'local:/path/to/bundles'
     `
@@ -170,6 +177,7 @@ export class IndexHarvestCommand extends Command {
   public dryRun = Option.Boolean('--dry-run');
   public embed = Option.Boolean('--embed', false);
   public embedStrategy = Option.String('--embed-strategy');
+  public profile = Option.String('--profile');
   public githubAppId = Option.String('--github-app-id');
   public githubAppClientId = Option.String('--github-app-client-id');
   public githubAppKeyFile = Option.String('--github-app-key-file');
@@ -198,6 +206,15 @@ export class IndexHarvestCommand extends Command {
         hint: 'Run `ai-primitives-hub hub add <ref>` and `hub use <id>` to configure an active hub, or pass --hub-repo directly.'
       }));
     }
+
+    const profileError = validateProfile('index harvest', this.profile);
+    if (profileError) {
+      return failWith(ctx, fmt, 'index.harvest', profileError);
+    }
+    const explicitProfileId = profileId(this.profile);
+    const profile = explicitProfileId === undefined
+      ? undefined
+      : getSearchProfile(explicitProfileId);
 
     const explicitToken = this.tokenEnv === undefined
       ? undefined
@@ -228,13 +245,22 @@ export class IndexHarvestCommand extends Command {
       onLog: (msg): void => {
         ctx.stderr.write(`[index harvest] ${msg}\n`);
       },
-      embeddings: this.embed
-        ? createEmbeddingProvider(getSearchProfile(this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1'))
-        : undefined,
-      embeddingStrategy: this.embedStrategy as 'single' | 'dual' | undefined,
-      searchProfileId: this.embed
-        ? (this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
-        : 'bm25-v1',
+      ...(profile
+        ? {
+          embeddings: createEmbeddingProvider(profile),
+          embeddingStrategy: profile.embeddingStrategy,
+          searchProfileId: profile.id,
+          rankingVersion: profile.rankingVersion
+        }
+        : {
+          embeddings: this.embed
+            ? createEmbeddingProvider(getSearchProfile(this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1'))
+            : undefined,
+          embeddingStrategy: this.embedStrategy as 'single' | 'dual' | undefined,
+          searchProfileId: this.embed
+            ? (this.embedStrategy === 'dual' ? 'ternlight-dual-v1' : 'ternlight-single-v1')
+            : 'bm25-v1'
+        }),
       githubAppId: this.githubAppId,
       githubAppClientId: this.githubAppClientId,
       githubAppKeyFile: this.githubAppKeyFile,

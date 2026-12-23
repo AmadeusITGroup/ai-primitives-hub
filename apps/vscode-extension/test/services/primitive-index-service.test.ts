@@ -42,6 +42,22 @@ suite('PrimitiveIndexService', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  test('builds and searches with ternlight-single-v2 by default', async () => {
+    const indexPath = path.join(tempDir, 'default-profile.json');
+    const service = new PrimitiveIndexService(context, {
+      indexPath,
+      providerFactory: () => new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' })
+    });
+
+    await service.rebuild();
+    const result = await service.search({ q: 'diagnostic prompt', limit: 5 });
+
+    assert.strictEqual(service.getProfile(), 'ternlight-single-v2');
+    assert.strictEqual(result.searchProfileId, 'ternlight-single-v2');
+    assert.strictEqual(result.embeddingUsed, true);
+    assert.strictEqual(result.hits[0]?.primitive.title, 'Hello Prompt');
+  });
+
   test('uses the app search use cases with one configured profile', async () => {
     const indexPath = path.join(tempDir, 'index.json');
     const service = new PrimitiveIndexService(context, {
@@ -233,6 +249,52 @@ suite('PrimitiveIndexService', () => {
 
     assert.strictEqual(result.hits.length, 1);
     assert.strictEqual(result.hits[0]?.primitive.title, 'Hello Prompt');
+    assert.strictEqual(result.indexSnapshot, 'previous');
+  });
+
+  test('reports the index its own last build wrote as current, though search looks it up under another key', async () => {
+    // Builds key the index by the remote revision, searches by the cached catalog: two paths.
+    const pathOf = (key: { sourceRevision?: string }): string => path.join(tempDir, 'keyed', key.sourceRevision ?? 'none', 'primitive-index.v2.json');
+    const service = new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexStore: {
+        getIndexPath: pathOf,
+        findLatestIndexPath: async () => pathOf({ sourceRevision: 'remote-sha' })
+      },
+      indexKeyProvider: async () => ({ hubId: 'hub', sourceRevision: 'remote-sha', searchProfileId: 'bm25-v1' }),
+      searchIndexKeyProvider: async () => ({ hubId: 'hub', sourceRevision: 'catalog-hash', searchProfileId: 'bm25-v1' }),
+      providerFactory: () => new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' })
+    });
+    await service.rebuild();
+
+    const result = await service.search({ q: 'hello', limit: 5 });
+
+    assert.strictEqual(result.hits.length, 1);
+    assert.strictEqual(result.indexSnapshot, 'current');
+  });
+
+  test('reports searches of the current index and whether an index is being prepared', async () => {
+    let releaseReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      releaseReady = resolve;
+    });
+    const service = new PrimitiveIndexService(context, {
+      profile: 'bm25-v1',
+      indexPath: path.join(tempDir, 'state-index.json'),
+      initializationReady: ready,
+      providerFactory: () => new LocalFolderBundleProvider({ root: tempDir, sourceId: 'local' })
+    });
+    assert.strictEqual(service.isIndexBuilding(), true, 'initial source sync still running');
+    releaseReady();
+    await ready;
+    await Promise.resolve();
+    assert.strictEqual(service.isIndexBuilding(), false);
+
+    const build = service.rebuild();
+    assert.strictEqual(service.isIndexBuilding(), true, 'a build is in progress');
+    await build;
+    assert.strictEqual(service.isIndexBuilding(), false);
+    assert.strictEqual((await service.search({ q: 'hello', limit: 5 })).indexSnapshot, 'current');
   });
 
   test('waits for initial source sync and recovers an empty persisted index', async () => {

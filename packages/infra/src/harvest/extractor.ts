@@ -235,6 +235,18 @@ function cleanBodyText(body: string): string {
     .trim();
 }
 
+/**
+ * The whole body as plain text for keyword ranking version 2. Unlike the
+ * preview it keeps the text of inline code, which is often the identifier a
+ * user searches for, such as `flamegraph`. Fenced code blocks are still left
+ * out: their tokens would mostly add noise to the body terms.
+ * @param body - Full file body.
+ * @returns The body text.
+ */
+function bodyTextOf(body: string): string {
+  return cleanBodyText(body.replaceAll(/```[\s\S]*?```/g, ' ').replaceAll(/`([^`]+)`/g, '$1'));
+}
+
 function firstWords(text: string, maxWords: number): string {
   const words = text.split(/\s+/).filter((w) => w.length > 0);
   return words.slice(0, maxWords).join(' ');
@@ -325,6 +337,8 @@ export function extractFromFile(
   const title = extractTitle(fm, hint, parsed.body, file.path);
   const description = extractDescription(fm, hint);
   const tags = extractTags(ctx.manifest, hint, fm);
+  const ownTags = new Set(extractTags({ ...ctx.manifest, tags: [] }, hint, fm));
+  const bundleTags = tags.filter((t) => !ownTags.has(t));
   const authors = extractAuthors(fm, ctx.manifest);
   const applyTo = typeof fm.applyTo === 'string' ? fm.applyTo : undefined;
   const tools = asStringArray(fm.tools);
@@ -338,12 +352,14 @@ export function extractFromFile(
     title: title.trim(),
     description: description.trim(),
     tags,
+    bundleTags: bundleTags.length > 0 ? bundleTags : undefined,
     authors: authors.length > 0 ? authors : undefined,
     applyTo,
     tools: tools.length > 0 ? tools : undefined,
     model,
     bodyPreview: buildBodyPreview(parsed.body),
     bodySummary: buildBodySummary(parsed.body),
+    bodyText: bodyTextOf(parsed.body),
     contentHash: hashContent(file.content)
   };
 }
@@ -425,6 +441,16 @@ function extractAuthors(fm: Frontmatter, manifest: BundleManifest): string[] {
 }
 
 /**
+ * The bundle tags of an MCP server primitive: the manifest's tags except `mcp`.
+ * @param tags - Manifest tags.
+ * @returns The tags, or `undefined` when there are none.
+ */
+const bundleTagsOf = (tags: readonly string[] | undefined): string[] | undefined => {
+  const own = uniqueStrings((tags ?? []).filter((tag) => tag !== 'mcp'));
+  return own.length > 0 ? own : undefined;
+};
+
+/**
  * Synthesise MCP-server primitives from the manifest's `mcp.items`.
  * @param ctx - Bundle context (ref + manifest).
  * @returns Array of MCP server primitives.
@@ -455,6 +481,8 @@ export function extractMcpPrimitives(ctx: ExtractContext): Primitive[] {
       title: key,
       description,
       tags: uniqueStrings([...(ctx.manifest.tags ?? []), 'mcp']),
+      // As for files: the manifest's tags are the bundle's, `mcp` is the server's own.
+      ...(bundleTagsOf(ctx.manifest.tags) === undefined ? {} : { bundleTags: bundleTagsOf(ctx.manifest.tags) }),
       bodyPreview: preview,
       bodySummary: preview,
       contentHash: hashContent(JSON.stringify(cfg))

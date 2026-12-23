@@ -165,6 +165,20 @@ describe('index commands', () => {
       expect(forcedRun.stderr).toContain('computed 1 embeddings');
     });
 
+    it('builds for a search profile with --profile', async () => {
+      const out = path.join(workspace, 'bm25-v2.json');
+      const result = await run(['index', 'build', '--root', bundleDir, '--out', out, '--profile', 'bm25-v2', '-o', 'json']);
+      expect(result.exitCode).toBe(0);
+      const content = JSON.parse(await readFile(out, 'utf8')) as { searchProfileId?: string; rankingVersion?: number };
+      expect(content).toMatchObject({ searchProfileId: 'bm25-v2', rankingVersion: 2 });
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const result = await run(['index', 'build', '--root', bundleDir, '--out', path.join(workspace, 'x.json'), '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
+    });
+
     it('uses the current directory as the default --root and writes to the XDG cache', async () => {
       const result = await run(['index', 'build', '-o', 'json']);
       expect(result.exitCode).toBe(0);
@@ -196,6 +210,24 @@ describe('index commands', () => {
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ hits: { primitive: { id: string } }[] }>(result.stdout);
       expect(envelope.data.hits.length).toBeGreaterThan(0);
+    });
+
+    it('searches an index built for a v2 profile, with or without --profile', async () => {
+      const out = path.join(workspace, 'search-bm25-v2.json');
+      expect((await run(['index', 'build', '--root', bundleDir, '--out', out, '--profile', 'bm25-v2', '-o', 'json'])).exitCode).toBe(0);
+      for (const extra of [[], ['--profile', 'bm25-v2']]) {
+        const result = await run(['index', 'search', '--query', 'hello', '--index', out, ...extra, '-o', 'json']);
+        expect(result.exitCode).toBe(0);
+        const envelope = parseJson<{ searchProfileId: string; hits: unknown[] }>(result.stdout);
+        expect(envelope.data.searchProfileId).toBe('bm25-v2');
+        expect(envelope.data.hits.length).toBeGreaterThan(0);
+      }
+    });
+
+    it('fails when --profile needs a different keyword ranking than the index', async () => {
+      const result = await run(['index', 'search', '--query', 'hello', '--index', indexFile, '--profile', 'bm25-v2', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('PROFILE_MISMATCH');
     });
 
     it('returns zero hits for a non-matching query', async () => {
@@ -401,6 +433,25 @@ describe('index commands', () => {
       const result = await run(['index', 'eval', '--index', indexFile, '-o', 'json']);
       expect(result.exitCode).toBe(1);
     });
+
+    it('reports the search profile the queries ran with', async () => {
+      const goldFile = path.join(workspace, 'gold-profile.json');
+      await writeFile(goldFile, JSON.stringify({
+        cases: [{ id: 'case-1', query: { q: 'hello' }, mustMatch: [{ bundleId: 'local-foo' }] }]
+      }));
+      const result = await run(['index', 'eval', '--gold', goldFile, '--index', indexFile, '--profile', 'bm25-v1', '-o', 'json']);
+      expect(result.exitCode).toBe(0);
+      const envelope = parseJson<{ searchProfileId: string }>(result.stdout);
+      expect(envelope.data.searchProfileId).toBe('bm25-v1');
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const goldFile = path.join(workspace, 'gold-unknown-profile.json');
+      await writeFile(goldFile, JSON.stringify({ cases: [] }));
+      const result = await run(['index', 'eval', '--gold', goldFile, '--index', indexFile, '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
+    });
   });
 
   describe('index bench', () => {
@@ -413,6 +464,14 @@ describe('index commands', () => {
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ perCase: unknown[] }>(result.stdout);
       expect(envelope.data.perCase.length).toBe(1);
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const goldFile = path.join(workspace, 'gold-bench-unknown-profile.json');
+      await writeFile(goldFile, JSON.stringify({ cases: [] }));
+      const result = await run(['index', 'bench', '--gold', goldFile, '--index', indexFile, '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
     });
   });
 
@@ -443,6 +502,26 @@ describe('index commands', () => {
       expect(result.exitCode).toBe(0);
       const envelope = parseJson<{ totals: { done: number; error: number } }>(result.stdout);
       expect(envelope.data.totals).toMatchObject({ done: 0, error: 0 });
+    });
+
+    it('builds the harvested index for --profile', async () => {
+      const out = path.join(workspace, 'profile-harvest-index.json');
+      const result = await run([
+        'index', 'harvest', '--no-hub-config', '--profile', 'bm25-v2',
+        '--out-file', out,
+        '--progress-file', path.join(workspace, 'profile-harvest-progress.jsonl'),
+        '--cache-dir', path.join(workspace, 'profile-harvest-cache'),
+        '-o', 'json'
+      ]);
+      expect(result.exitCode).toBe(0);
+      const content = JSON.parse(await readFile(out, 'utf8')) as { searchProfileId?: string; rankingVersion?: number };
+      expect(content).toMatchObject({ searchProfileId: 'bm25-v2', rankingVersion: 2 });
+    });
+
+    it('rejects an unknown --profile', async () => {
+      const result = await run(['index', 'harvest', '--no-hub-config', '--profile', 'nope', '-o', 'json']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('USAGE.INVALID_FLAG');
     });
 
     it('accepts App bootstrap inputs for an empty offline scope', async () => {
