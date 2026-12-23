@@ -1,0 +1,7 @@
+id: review-kit
+name: Review Kit
+description: Code review plugin for the platform team
+version: 0.1.0
+items:
+  - path: plugins/review-kit
+    kind: plugin

@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
   - name: 💬 GitHub Discussions
-    url: https://github.com/AmadeusITGroup/prompt-registry/discussions
+    url: https://github.com/AmadeusITGroup/ai-primitives-hub/discussions
     about: Ask questions, share ideas, or discuss the project
   - name: 📚 Documentation
-    url: https://github.com/AmadeusITGroup/prompt-registry#readme
+    url: https://github.com/AmadeusITGroup/ai-primitives-hub#readme
     about: Read the project documentation
   - name: 🔒 Security Issue
-    url: https://github.com/AmadeusITGroup/prompt-registry/security/advisories/new
+    url: https://github.com/AmadeusITGroup/ai-primitives-hub/security/advisories/new
     about: Report a security vulnerability privately

@@ -1,0 +1,9 @@
+{
+  "name": "team-ai-collections",
+  "version": "1.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "devDependencies": {
+    "@ai-primitives-hub/cli": "^0.2.3"
+  }
+}

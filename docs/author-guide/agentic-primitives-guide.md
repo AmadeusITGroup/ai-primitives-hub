@@ -196,25 +196,26 @@ Automatically generates comprehensive API documentation from source code.
 
 **Structure:**
 ```yaml
-name: react-starter-kit
+id: react-starter-kit
+name: React Starter Kit
 description: Essential prompts and tools for React development
 version: 1.0.0
 author: Team Name
 
 items:
-  - type: prompt
+  - kind: prompt
     path: prompts/component-review.prompt.md
-    name: Component Review
+    title: Component Review
     description: Review React components for best practices
-  
-  - type: instruction
+
+  - kind: instruction
     path: instructions/react-standards.instructions.md
-    name: React Standards
+    title: React Standards
     description: Team coding standards for React
-  
-  - type: agent
+
+  - kind: agent
     path: agents/react-architect.agent.md
-    name: React Architect
+    title: React Architect
     description: Expert React architect for guidance
 
 tags:
@@ -222,9 +223,9 @@ tags:
   - frontend
   - javascript
   - development
-
-category: Development
 ```
+
+See the [collection schema](./collection-schema.md) for every supported field.
 
 ## Best Practices
 

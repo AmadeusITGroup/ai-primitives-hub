@@ -46,7 +46,7 @@ description: What this collection does
 tags: [productivity, coding]
 items:
   - path: prompts/task-helper.prompt.md
-    kind: prompt                     # prompt | instruction | chat-mode | agent
+    kind: prompt                     # see Item Kinds in collection-schema.md
   - path: instructions/standards.instructions.md
     kind: instruction
 ```
@@ -132,7 +132,7 @@ If you pick **Agent Skill** and the workspace already contains a `collections/` 
 1. Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or `Cmd+Shift+P`
    on macOS), run **AI Primitives Hub: Add Source**, and choose
    `local-awesome-copilot`.
-2. Enter path to your collection directory
+2. Enter the path to the project folder that contains `collections/`
 3. Bundles appear in Registry Explorer
 
 ## Validating

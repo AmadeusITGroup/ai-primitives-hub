@@ -26,7 +26,7 @@ If you're contributing a collection to a source you don't own:
 2. **Clone** your fork and open it in VS Code with AI Primitives Hub installed
 3. **Create a new collection**: open the Command Palette (`Ctrl+Shift+P` on
    Windows/Linux or `Cmd+Shift+P` on macOS) and run
-   **AI Primitives Hub: Create Collection**
+   **AI Primitives Hub: Create New Collection**
 4. Fill in the collection metadata (id, name, description, version, author, tags) and link your primitives — see [Collection Schema](./collection-schema.md)
 5. **Validate**: open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or
    `Cmd+Shift+P` on macOS) and run

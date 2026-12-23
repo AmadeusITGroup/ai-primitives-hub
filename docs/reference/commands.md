@@ -462,7 +462,7 @@ This is useful when bundle files have been manually deleted but the install reco
 | Command | Title | Description |
 |---------|-------|-------------|
 | `promptRegistry.scaffoldProject` | Scaffold Project | Create a new project from a template |
-| `promptRegistry.addResource` | Add Resource | Add a prompt, instruction, agent, or skill |
+| `promptRegistry.addResource` | Add Resource (Prompt/Instruction/Agent/Skill) | Add a prompt, instruction, agent, or skill |
 
 ### Cross-Platform Path Handling
 
@@ -487,7 +487,7 @@ The scaffold command normalizes path separators to forward slashes before checki
 | Command | Title | Description |
 |---------|-------|-------------|
 | `promptregistry.openItemRepository` | Open Repository | Open an item's repository in a browser |
-| `promptRegistry.resetFirstRun` | Reset First Run | Reset first-run state to re-trigger hub selection dialog |
+| `promptRegistry.resetFirstRun` | Reset First Run (for Testing) | Reset first-run state to re-trigger hub selection dialog |
 
 ## See Also
 
