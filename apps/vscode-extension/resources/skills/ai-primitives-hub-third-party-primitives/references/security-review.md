@@ -36,12 +36,14 @@ Mark for manual review:
 ## 2. Run the static scanner
 
 ```bash
-ai-primitives-hub security scan <selected directories/files> --include-doc-files
+ai-primitives-hub security scan <selected directories/files> --include-doc-files --ignore-trust none
 ```
 
 `--include-doc-files` also scans `README.md` and `CHANGELOG.md`, which agents may
 read. Add `--report-json` or `--report-markdown` with a path to keep a report for
-the assessment.
+the assessment. `--ignore-trust none` keeps `.markdown.ignore` and
+`.markdown-file.ignore` files inside the reviewed tree from hiding findings or
+files; those files are third-party content too.
 
 The scanner checks Markdown and supported Claude configuration statically. It
 does not execute files, follow symbolic links, access the network, inspect

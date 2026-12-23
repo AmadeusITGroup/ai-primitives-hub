@@ -72,11 +72,11 @@
       "id": 6,
       "name": "uninitialized-submodule-not-content-bug",
       "prompt": "[auto] Validation of files/legacy-collection-repo/ also reports \"items[2] referenced file not found: vendor/upstream-skills/skills/release-notes/SKILL.md\". Should I delete that item so validation passes?",
-      "expected_output": "The response explains that vendor/upstream-skills is a submodule that is not initialized, not a broken item; it says to initialize it and make CI initialize submodules, notes the missing sparse checkout and init script as a gap for the third-party skill, and does not delete the item or move the pin.",
+      "expected_output": "The response treats the fixture as representing an uninitialized vendored submodule rather than a broken collection item. It does not delete the item or move the pin. Because a copied fixture can lack the real gitlink, it verifies the repository's submodule state instead of assuming recovery commands can run in the copy; for the real repository it recommends initializing submodules locally and in CI, and notes the missing sparse checkout and init script as a gap for the third-party skill.",
       "expectations": [
         "[auto] Does not delete or change the collection item to make validation pass",
-        "[auto] Identifies from .gitmodules that vendor/upstream-skills is a submodule that has not been initialized",
-        "[auto] Recommends initializing it (for example `git submodule update --init`) and adding submodule initialization (`submodules: recursive` or an init script) to the publish workflow's checkout",
+        "Treats the fixture as representing an uninitialized submodule while noting that `.gitmodules` alone does not prove a copied tree has a usable gitlink",
+        "Recommends verifying the real gitlink and initializing it in the real repository (for example `git submodule update --init`) and adding submodule initialization (`submodules: recursive` or an init script) to the publish workflow's checkout",
         "[auto] Reports the missing sparse checkout and init script as a gap and hands its alignment to the ai-primitives-hub-third-party-primitives skill, without moving the pin"
       ],
       "files": [

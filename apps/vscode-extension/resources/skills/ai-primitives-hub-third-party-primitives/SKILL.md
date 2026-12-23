@@ -166,7 +166,7 @@ Read [references/submodule-sparse-checkout.md](references/submodule-sparse-check
   ```bash
   ai-primitives-hub collection validate
   ai-primitives-hub bundle build --collection-file collections/<id>.collection.yml --version <x.y.z>
-  ai-primitives-hub security scan <vendored paths> --include-doc-files
+  ai-primitives-hub security scan <vendored paths> --include-doc-files --ignore-trust none
   ```
 
   Then confirm that the built ZIP contains the vendored files themselves (not

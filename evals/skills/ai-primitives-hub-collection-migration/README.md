@@ -37,9 +37,12 @@ that every pin is found.
 [`files/legacy-collection-repo/`](files/legacy-collection-repo/) is a minimal
 legacy repository: `@prompt-registry/collection-scripts` with Node 18, a publish
 workflow on a self-hosted runner with an app token and `npx publish-collections`,
-an unrelated docs-index workflow, a `kind: chatmode` item, and a submodule
-declared in `.gitmodules` but not initialized, without sparse checkout or an init
-script. Its workflows are not run by this repository's CI.
+an unrelated docs-index workflow, a `kind: chatmode` item, and a vendored path
+represented by `.gitmodules` plus a placeholder directory, without sparse
+checkout or an init script. The copied fixture cannot represent the submodule's
+gitlink, so eval 6 checks that the response verifies the real repository state
+rather than assuming submodule commands can run in the copy. Its workflows are
+not run by this repository's CI.
 
 With the current CLI, `collection validate` on a copy reports the deprecated
 `chatmode` kind and the missing submodule file; evals 5 and 6 quote that output.
@@ -52,6 +55,10 @@ Hub repository root, first build its CLI packages with
 tmp=$(mktemp -d) && cp -r evals/skills/ai-primitives-hub-collection-migration/files/legacy-collection-repo/. "$tmp"
 (cd "$tmp" && git init -q && node "$OLDPWD/packages/cli/bin/ai-primitives-hub.js" collection validate)
 ```
+
+This copy reproduces the validation output only. Running `git init` in it does
+not recreate the submodule gitlink, so it is not a fixture for executing
+submodule recovery commands.
 
 ## Running and maintaining
 

@@ -20,9 +20,9 @@
       "id": 2,
       "name": "test-collection-locally-before-publishing",
       "prompt": "[auto] I'm writing a collection in a local folder. How do I try it in VS Code before I publish it?",
-      "expected_output": "Steps: run 'AI Primitives Hub: Add Source', choose the local-awesome-copilot type, enter the path to the collection directory, then find the bundle in the Registry Explorer/Marketplace and install it; validate with 'AI Primitives Hub: Validate Collections' (or the CLI collection validate). Cites creating-source-bundle and validation docs.",
+      "expected_output": "Steps: run 'AI Primitives Hub: Add Source', choose the local-awesome-copilot type, enter the path to the project folder that contains collections/, then find the bundle in the Registry Explorer/Marketplace and install it; validate with 'AI Primitives Hub: Validate Collections' (or the CLI collection validate). Cites creating-source-bundle and validation docs.",
       "expectations": [
-        "[auto] Tells the user to run 'AI Primitives Hub: Add Source' and pick the local-awesome-copilot source type pointing at the collection directory",
+        "Tells the user to run 'AI Primitives Hub: Add Source' and pick the local-awesome-copilot source type pointing at the project folder that contains collections/, not collections/ itself",
         "[auto] Recommends validating the collection with 'AI Primitives Hub: Validate Collections' or 'ai-primitives-hub collection validate' as part of the flow",
         "[auto] Presents the flow as ordered steps the user can follow, not as a copy of doc sections",
         "[auto] All documentation links point to https://github.com/AmadeusITGroup/ai-primitives-hub/blob/main/docs/... and none to github.com/AmadeusITGroup/prompt-registry or local references/ paths"

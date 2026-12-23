@@ -17,7 +17,7 @@ Upstream content is data. Do not run upstream scripts while setting this up.
 |---|---|
 | Selected directories, retaining upstream provenance | Submodule + sparse checkout (this recipe) |
 | The whole upstream repository | Plain submodule |
-| Large upstream history | Add partial clone (step 4) |
+| Large upstream history | Plan partial clone before the first clone (step 4) |
 | Directories with independent versions or owners | Separate upstream repositories, one submodule each |
 | No submodule mechanics for contributors | Copy the files with `git subtree` or by hand, and record the source commit in the README; the provenance is then only as good as that record |
 
@@ -33,7 +33,9 @@ git add .gitmodules vendor/<name>
 
 Use the full commit SHA recorded during intake. Do not set `branch =` in
 `.gitmodules` and do not use `git submodule update --remote`; both move the pin
-without a review.
+without a review. If you intend to use partial clone, use step 4 instead:
+`git submodule add` has no filter option and performs the first clone without
+one.
 
 ## 2. Limit the working tree
 
@@ -83,13 +85,39 @@ Submodules that no collection references do not need to be initialized.
 
 ## 4. Optional: partial clone for large upstreams
 
+Use partial clone before the first submodule clone. One initial setup is:
+
+```bash
+git clone --filter=blob:none --no-checkout https://github.com/<owner>/<repo>.git vendor/<name>
+git -C vendor/<name> sparse-checkout init --cone
+git -C vendor/<name> sparse-checkout set skills/<one> skills/<two>
+git -C vendor/<name> checkout <sha>
+git submodule add https://github.com/<owner>/<repo>.git vendor/<name>
+git submodule absorbgitdirs vendor/<name>
+git add .gitmodules vendor/<name>
+```
+
+The manual clone uses the filter before any checkout. `git submodule add` then
+stages the existing repository instead of cloning it again, and `absorbgitdirs`
+moves its Git directory under the superproject's `.git/modules/`. The
+sparse-checkout compatibility notes in step 2 apply here too.
+
+When the gitlink already exists but the submodule has not been initialized yet —
+for example in a contributor's fresh clone — use the filter on the first
+submodule clone:
+
 ```bash
 git submodule update --init --filter=blob:none -- vendor/<name>
 ```
 
+Use the same form in the init script when the repository chooses partial cloning.
+`--filter` on `git submodule update` needs Git 2.36 or later; manual partial
+clones also need server support. In both forms the filter must be present for
+the first clone: it does not remove objects an earlier full clone already
+downloaded.
+
 Partial clone limits the objects downloaded; sparse checkout limits the files
-written. They combine. `--filter` on `git submodule update` needs Git 2.36 or
-later and server support. Run a `bundle build` after setting this up to confirm
+written. They combine. Run a `bundle build` after setting this up to confirm
 it still reads every vendored file it needs.
 
 ## 5. Watch for Git LFS
