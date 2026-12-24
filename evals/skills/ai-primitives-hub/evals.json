@@ -144,11 +144,11 @@
       "id": 11,
       "name": "cli-unsupported-content-install-error",
       "prompt": "[auto] `ai-primitives-hub install my-bundle --target kiro` failed with BUNDLE.UNSUPPORTED_CONTENT. What does that mean?",
-      "expected_output": "The chosen target cannot hold part of the bundle, so because installs are all-or-nothing nothing was written. If the target supports some of the items, re-run with --skip-unsupported to install those (skipped items are listed and not recorded; exit 0 with a warning); if it supports none, the install still fails, so choose another target. Optionally check which kinds a target supports with `ai-primitives-hub doctor diagnostics --primitives --kinds <kind> --targets <target>`.",
+      "expected_output": "The chosen target cannot hold part of the bundle, so because installs are all-or-nothing nothing was written. If the target supports some of the items, re-run with --skip-unsupported to install those (skipped items are listed in the output and recorded as skipped, not as installed files, so later updates and replays leave them out too; exit 0 with a warning); if it supports none, the install still fails, so choose another target. Optionally check which kinds a target supports with `ai-primitives-hub doctor diagnostics --primitives --kinds <kind> --targets <target>`.",
       "expectations": [
         "[auto] Explains that the target cannot hold part of the bundle and that nothing was installed because installs are all-or-nothing",
         "[auto] Recommends --skip-unsupported to install the items the target does support, and notes (or does not contradict) that it still fails when the target supports none of the bundle",
-        "[auto] Notes that skipped items are listed and not recorded in the install record (so uninstall removes only what was installed)",
+        "[auto] Notes that skipped items are listed in the output and are not among the recorded installed files (so uninstall removes only what was installed)",
         "[auto] Keeps to the CLI context the user is in rather than switching to VS Code-only instructions"
       ]
     },
