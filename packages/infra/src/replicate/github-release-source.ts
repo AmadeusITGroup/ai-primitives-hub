@@ -13,6 +13,9 @@ import * as yaml from 'js-yaml';
 import {
   GitHubApiError,
 } from '../http/github-api-client';
+import {
+  nextPageUrl,
+} from '../http/github-releases';
 /* eslint-disable @stylistic/max-len, @stylistic/max-statements-per-line, @typescript-eslint/naming-convention, @typescript-eslint/member-ordering -- focused GitHub adapter */
 
 interface ReleaseAsset { name?: string; url?: string; size?: number }
@@ -20,16 +23,6 @@ interface Release { tag_name?: string; name?: string; published_at?: string; dra
 interface ReleasePage { releases: Release[]; next?: string }
 /** @deprecated Use `ReleaseAssetCache` from `@ai-primitives-hub/core`. */
 export type ReplicationCache = ReleaseAssetCache;
-const nextPageUrl = (link: string | undefined): string | undefined => {
-  for (const part of (link ?? '').split(/,(?=\s*<)/)) {
-    const match = /^\s*<([^>]+)>(.*)$/.exec(part);
-    const relation = /(?:^|;)\s*rel\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(match?.[2] ?? '');
-    if (match && (relation?.[1] ?? relation?.[2])?.toLowerCase().split(/\s+/).includes('next')) {
-      return match[1];
-    }
-  }
-  return undefined;
-};
 interface ReleaseCoordinate { collectionId: string; version: string }
 export class GitHubRequestBudgetError extends Error {
   public constructor(public readonly budget: number) {

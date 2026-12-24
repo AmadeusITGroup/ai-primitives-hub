@@ -36,6 +36,12 @@ import {
   type Installable,
   parseBundleId,
 } from '@ai-primitives-hub/core';
+import {
+  listAllGitHubReleases,
+} from '../http/github-releases';
+
+/** A tag that is a version alone, `1.2.3` or `v1.2.3` with an optional prerelease; the version is group 1. */
+const VERSION_TAG = /^v?(\d+\.\d+\.\d+(?:-[a-zA-Z0-9._-]+)?)$/;
 
 /**
  * Minimal shape of GitHub's `/releases` API response (subset we use).
@@ -87,24 +93,56 @@ export class GitHubBundleResolver implements BundleResolver {
   }
 
   /**
+   * The version in a release tag of the bundle's own: `<bundle>-v<version>`,
+   * `<bundle>-<version>`, or either with the bundle's full id
+   * (`<owner>-<repo>-<bundle>-v<version>`). The tag must start with the
+   * bundle name and continue with a version, so `core` does not take the
+   * releases of `core-extras`, and a name that contains `-v`, such as
+   * `node-v18`, is read correctly.
+   * @param release - Release.
+   * @param bundleName - Bundle name, without the repository prefix.
+   * @returns The version, or `undefined` when the tag does not name this bundle.
+   */
+  private ownVersion(release: GitHubRelease, bundleName: string): string | undefined {
+    const tag = release.tag_name.toLowerCase();
+    for (const prefix of [bundleName, `${this.opts.repoSlug.replace('/', '-')}-${bundleName}`]) {
+      const start = `${prefix.toLowerCase()}-`;
+      const version = tag.startsWith(start) ? VERSION_TAG.exec(release.tag_name.slice(start.length))?.[1] : undefined;
+      if (version !== undefined) {
+        return version;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The releases a bundle may come from: its own releases, or, when it has
+   * none, the releases tagged with a version alone (such as `v1.2.3` in a
+   * repository that publishes one bundle). Never another collection's
+   * releases: installing one would fail on its manifest id.
+   * @param releases - All releases.
+   * @param bundleName - Bundle name.
+   * @returns The candidate releases, newest first.
+   */
+  private candidateReleases(releases: GitHubRelease[], bundleName: string): GitHubRelease[] {
+    const published = releases.filter((r) => r.draft !== true);
+    const own = published.filter((r) => this.ownVersion(r, bundleName) !== undefined);
+    return own.length > 0 ? own : published.filter((r) => VERSION_TAG.test(r.tag_name));
+  }
+
+  /**
    * Find the latest release for a specific bundle.
    * @param releases All releases.
    * @param bundleName Bundle name to match.
-   * @returns Latest release or undefined.
+   * @returns Latest release, or undefined when the repository has no release of the bundle.
    */
-  private findLatestRelease(releases: GitHubRelease[], bundleName: string | null): GitHubRelease | undefined {
-    const matchingReleases = releases.filter((r) =>
-      r.draft !== true && r.prerelease !== true && (bundleName === null || r.tag_name.startsWith(bundleName))
-    );
+  private findLatestRelease(releases: GitHubRelease[], bundleName: string): GitHubRelease | undefined {
+    const matchingReleases = this.candidateReleases(releases, bundleName).filter((r) => r.prerelease !== true);
     if (matchingReleases.length === 0) {
-      const allReleases = releases.filter((r) => r.draft !== true && r.prerelease !== true);
-      if (allReleases.length === 0) {
-        return undefined;
-      }
-      return allReleases[0];
+      return undefined;
     }
     const withVersions = matchingReleases
-      .map((r) => ({ release: r, version: extractSemver(r.tag_name) }))
+      .map((r) => ({ release: r, version: this.ownVersion(r, bundleName) ?? extractSemver(r.tag_name) }))
       .filter((item) => item.version !== null) as { release: GitHubRelease; version: string }[];
     if (withVersions.length === 0) {
       return matchingReleases[0];
@@ -125,32 +163,19 @@ export class GitHubBundleResolver implements BundleResolver {
   }
 
   /**
-   * Find a release with a specific version.
+   * Find a release with a specific version, among the bundle's candidate
+   * releases only: a release of another collection with the same version
+   * is never taken.
    * @param releases All releases.
    * @param bundleName Bundle name to match.
    * @param wantVersion Version to find.
    * @returns Release or undefined.
    */
-  private findSpecificRelease(releases: GitHubRelease[], bundleName: string | null, wantVersion: string): GitHubRelease | undefined {
-    // First try to find a release that matches both bundle name and version
-    const match = releases.find((r) => (bundleName === null || r.tag_name.startsWith(bundleName)) && extractSemver(r.tag_name) === wantVersion);
-    if (match !== undefined) {
-      return match;
-    }
-    // Fallback: try to find any release with the matching version (ignoring bundle name prefix)
-    // This handles cases where the primitive index bundle ID doesn't match the actual release tag name
-    const versionMatch = releases.find((r) => extractSemver(r.tag_name) === wantVersion);
-    if (versionMatch !== undefined) {
-      return versionMatch;
-    }
-    // Second fallback: try to find a release where the tag starts with the version (handles prereleases like v0.0.0-prerelease.1)
-    const prefixMatch = releases.find((r) => (bundleName === null || r.tag_name.startsWith(bundleName)) && r.tag_name.startsWith(`v${wantVersion}`));
-    if (prefixMatch !== undefined) {
-      return prefixMatch;
-    }
-    // Third fallback: try to find any release where the tag starts with the version (ignoring bundle name)
-    const versionPrefixMatch = releases.find((r) => r.tag_name.startsWith(`v${wantVersion}`));
-    return versionPrefixMatch;
+  private findSpecificRelease(releases: GitHubRelease[], bundleName: string, wantVersion: string): GitHubRelease | undefined {
+    const candidates = this.candidateReleases(releases, bundleName);
+    return candidates.find((r) => (this.ownVersion(r, bundleName) ?? extractSemver(r.tag_name)) === wantVersion)
+      // A prerelease tag that starts with the version, such as `v0.0.0-prerelease.1`.
+      ?? candidates.find((r) => r.tag_name.startsWith(`v${wantVersion}`));
   }
 
   /**
@@ -193,7 +218,7 @@ export class GitHubBundleResolver implements BundleResolver {
       return null;
     }
     const sourceId = generateSourceId('github', `https://github.com/${this.opts.repoSlug}`);
-    const tag = extractSemver(release.tag_name) ?? release.tag_name.replace(/^v/, '');
+    const tag = this.ownVersion(release, bundleName) ?? extractSemver(release.tag_name) ?? release.tag_name.replace(/^v/, '');
     return {
       ref: {
         sourceId,
@@ -218,7 +243,7 @@ export class GitHubBundleResolver implements BundleResolver {
   }
 
   /**
-   * GET /repos/{owner}/{repo}/releases via the injected `GitHubApi`.
+   * Every page of GET /repos/{owner}/{repo}/releases via the injected `GitHubApi`.
    * Cached per resolver instance. A 404 (repo not found/inaccessible) is
    * treated as an empty release list rather than a thrown error, so
    * `resolve()` can return `null` instead of surfacing a raw HTTP error.
@@ -229,8 +254,9 @@ export class GitHubBundleResolver implements BundleResolver {
       return this.cachedReleases;
     }
     let releases: GitHubRelease[];
+    const [owner, repo] = this.opts.repoSlug.split('/');
     try {
-      releases = await this.opts.githubApi.getJson<GitHubRelease[]>(`/repos/${this.opts.repoSlug}/releases`);
+      releases = await listAllGitHubReleases<GitHubRelease>(this.opts.githubApi, owner, repo);
     } catch (error) {
       if (error instanceof Error && error.message.includes('404')) {
         this.cachedReleases = [];

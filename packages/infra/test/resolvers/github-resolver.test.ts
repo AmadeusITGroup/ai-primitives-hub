@@ -162,7 +162,7 @@ describe('GitHubBundleResolver', () => {
     const resolver = new GitHubBundleResolver({ repoSlug: 'owner/repo', githubApi });
 
     await resolver.resolve({ bundleId: 'owner-repo-mybundle', bundleVersion: 'latest' });
-    expect(githubApi.calls).toEqual([{ method: 'getJson', pathOrUrl: RELEASES_PATH }]);
+    expect(githubApi.calls).toEqual([{ method: 'getJsonWithHeaders', pathOrUrl: RELEASES_PATH }]);
   });
 
   it('treats a 404 releases response as an empty release list', async () => {
@@ -176,7 +176,7 @@ describe('GitHubBundleResolver', () => {
 
   it('throws on non-2xx, non-404 API errors', async () => {
     const githubApi = {
-      getJson: async (): Promise<never> => {
+      getJsonWithHeaders: async (): Promise<never> => {
         throw new Error('GitHub API error: 500 (url)');
       }
     };
@@ -193,6 +193,117 @@ describe('GitHubBundleResolver', () => {
 
     await resolver.resolve({ bundleId: 'owner-repo-mybundle', bundleVersion: 'latest' });
     await resolver.resolve({ bundleId: 'owner-repo-mybundle', bundleVersion: 'latest' });
-    expect(githubApi.countOf('getJson')).toBe(1);
+    expect(githubApi.countOf('getJsonWithHeaders')).toBe(1);
+  });
+});
+
+describe('GitHubBundleResolver in a repository of many collections (#819)', () => {
+  const REPO = 'example-org/example-collections';
+  const PAGE_2 = 'https://api.github.com/repositories/1/releases?page=2';
+  const ofCollection = (collectionId: string, version: string): Record<string, unknown> => release({
+    tag_name: `${collectionId}-v${version}`,
+    assets: [{ name: `${collectionId}.bundle.zip`, browser_download_url: `https://x/${collectionId}-${version}`, url: `https://api/${collectionId}-${version}` }]
+  });
+  // 30 newer releases of other collections fill the first page.
+  const firstPage = Array.from({ length: 30 }, (_, index) => ofCollection(`collection-${String(index).padStart(2, '0')}`, '1.2.2'));
+  const resolverOf = (githubApi: FakeGitHubApi): GitHubBundleResolver => new GitHubBundleResolver({ repoSlug: REPO, githubApi });
+
+  it('finds a collection whose newest release is on a later page of releases', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedPage(`/repos/${REPO}/releases`, firstPage, PAGE_2)
+      .seedPage(PAGE_2, [ofCollection('collection-a', '1.0.1'), ofCollection('collection-a', '1.0.0')]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-collection-a', bundleVersion: 'latest' });
+
+    expect(result?.ref.bundleVersion).toBe('1.0.1');
+    expect(result?.downloadUrl).toBe('https://api/collection-a-1.0.1');
+  });
+
+  it('finds nothing, rather than another collection\'s release, when the collection has no release', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [ofCollection('collection-z', '1.2.2')]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-collection-a', bundleVersion: 'latest' });
+
+    expect(result).toBeNull();
+  });
+
+  it('does not take another collection\'s release of a pinned version', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [
+      ofCollection('collection-z', '1.0.2'),
+      ofCollection('collection-a', '1.0.1')
+    ]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-collection-a', bundleVersion: '1.0.2' });
+
+    expect(result).toBeNull();
+  });
+
+  it('does not take the releases of a longer collection id that starts with the bundle name', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [
+      ofCollection('core-extras', '2.0.0'),
+      ofCollection('core', '1.0.0')
+    ]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-core', bundleVersion: 'latest' });
+
+    expect(result?.ref.bundleVersion).toBe('1.0.0');
+  });
+
+  it('still resolves the newest plain v<version> release of a repository that publishes one bundle', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(RELEASES_PATH, [
+      release({ tag_name: 'v1.3.0' }),
+      release({ tag_name: 'v1.2.0' })
+    ]);
+
+    const latest = await new GitHubBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'owner-repo-mybundle', bundleVersion: 'latest' });
+    const pinned = await new GitHubBundleResolver({ repoSlug: 'owner/repo', githubApi }).resolve({ bundleId: 'owner-repo-mybundle', bundleVersion: '1.2.0' });
+
+    expect(latest?.ref.bundleVersion).toBe('1.3.0');
+    expect(pinned?.ref.bundleVersion).toBe('1.2.0');
+  });
+
+  it('reads the version after the bundle name, even when the version itself contains -v', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [ofCollection('foo-v2.0.0-rc', '1.0.0')]);
+
+    const pinned = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: '2.0.0-rc-v1.0.0' });
+
+    expect(pinned?.ref.bundleVersion).toBe('2.0.0-rc-v1.0.0');
+  });
+
+  it('reads a collection name that contains -v, such as node-v18', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [ofCollection('node-v18', '1.0.0'), ofCollection('node', '3.0.0')]);
+
+    const node18 = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-node-v18', bundleVersion: 'latest' });
+    const node = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-node', bundleVersion: 'latest' });
+
+    expect(node18?.ref.bundleVersion).toBe('1.0.0');
+    expect(node?.ref.bundleVersion).toBe('3.0.0');
+  });
+
+  it('does not fall back to a release tagged for another bundle without -v', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [release({ tag_name: 'other-1.0.0' })]);
+
+    const latest = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: 'latest' });
+    const pinned = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: '1.0.0' });
+
+    expect(latest).toBeNull();
+    expect(pinned).toBeNull();
+  });
+
+  it('takes a release tagged <bundle>-<version> without -v as the bundle\'s own', async () => {
+    const githubApi = new FakeGitHubApi().seedJson(`/repos/${REPO}/releases`, [release({ tag_name: 'foo-1.1.0' }), release({ tag_name: 'foo-1.0.0' })]);
+
+    const result = await resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-foo', bundleVersion: 'latest' });
+
+    expect(result?.ref.bundleVersion).toBe('1.1.0');
+  });
+
+  it('stops when the pages of releases link back to one already read', async () => {
+    const githubApi = new FakeGitHubApi()
+      .seedPage(`/repos/${REPO}/releases`, firstPage, PAGE_2)
+      .seedPage(PAGE_2, [], PAGE_2);
+
+    await expect(resolverOf(githubApi).resolve({ bundleId: 'example-org-example-collections-collection-a', bundleVersion: 'latest' }))
+      .rejects.toThrow('GitHub releases pagination repeated');
   });
 });

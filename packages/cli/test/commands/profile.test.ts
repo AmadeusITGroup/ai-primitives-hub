@@ -575,7 +575,8 @@ describe('profile activate with a GitHub hub source and {owner}-{repo}-{manifest
 
   const env = (): Record<string, string> => workspaceEnv(workspace);
 
-  // Fake GitHub: one release of the `sample-skills` bundle (manifest id `sample-skills`).
+  // Fake GitHub: a release of the `sample-skills` bundle (manifest id `sample-skills`), and a release
+  // tagged for `other-bundle` whose archive is that same `sample-skills` bundle.
   const bundleZip = buildZip([...createLegacyReleaseArchive({ id: 'sample-skills', version: '1.8.1' })]
     .map(([filePath, bytes]) => ({ path: filePath, bytes })));
   const http: HttpClient = {
@@ -583,10 +584,10 @@ describe('profile activate with a GitHub hub source and {owner}-{repo}-{manifest
       if (request.url === 'https://api.github.com/repos/acme-org/sample-skills/releases') {
         return {
           statusCode: 200,
-          body: new TextEncoder().encode(JSON.stringify([{
-            tag_name: 'sample-skills-v1.8.1',
-            assets: [{ name: 'bundle.zip', url: 'https://api.github.com/assets/sample' }]
-          }])),
+          body: new TextEncoder().encode(JSON.stringify([
+            { tag_name: 'sample-skills-v1.8.1', assets: [{ name: 'bundle.zip', url: 'https://api.github.com/assets/sample' }] },
+            { tag_name: 'other-bundle-v1.0.0', assets: [{ name: 'bundle.zip', url: 'https://api.github.com/assets/sample' }] }
+          ])),
           finalUrl: request.url,
           headers: {}
         };
@@ -645,6 +646,14 @@ profiles:
     description: Hub id naming another bundle of the same repo
     bundles:
       - id: acme-org-sample-skills-other-bundle
+        version: latest
+        source: sample-collections
+        required: true
+  - id: missing-bundle
+    name: Missing bundle
+    description: Hub id naming a collection the repo has no release of
+    bundles:
+      - id: acme-org-sample-skills-missing-bundle
         version: latest
         source: sample-collections
         required: true
@@ -1346,6 +1355,14 @@ profiles:
 
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('manifest id \\"sample-skills\\" does not match expected');
+  });
+
+  it('fails on a collection the repository has no release of, without trying another collection\'s release (#819)', async () => {
+    const result = await run(['profile', 'activate', 'missing-bundle', '--target', 'copilot', '-o', 'json']);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('required bundles were not installed: acme-org-sample-skills-missing-bundle');
+    expect(result.stdout).not.toContain('manifest id');
   });
 });
 

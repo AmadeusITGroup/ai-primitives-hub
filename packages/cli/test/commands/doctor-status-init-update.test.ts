@@ -519,6 +519,10 @@ profiles: []
         if (release === 'no-release') {
           return json(request, []);
         }
+        if (release === 'mislabeled') {
+          // A release tagged for local-foo whose archive is other-bar.
+          return json(request, [{ tag_name: 'local-foo-v2.0.0', assets: [{ name: 'bundle.zip', url: 'https://api.github.com/assets/other-bar' }] }]);
+        }
         if (release !== undefined && releaseZips.has(release)) {
           return json(request, [{ tag_name: `${release}-v2.0.0`, assets: [{ name: 'bundle.zip', url: `https://api.github.com/assets/${release}` }] }]);
         }
@@ -941,8 +945,18 @@ profiles: []
       expect(await versions()).toEqual({ vscode: '1.0.0' });
     });
 
-    it('refuses a release archive of another bundle and leaves the record unchanged', async () => {
+    it('skips, rather than install another collection\'s release, when the source has no release of the bundle (#819)', async () => {
       await installAt100([['repo-vscode', 'vscode']], { type: 'github', url: 'https://github.com/acme-org/other-bar' });
+
+      const result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);
+
+      const { data } = parseJson<UpdateData>(result.stdout);
+      expect(data.skipped).toEqual([{ bundleId: 'local-foo', tool: 'vscode', reason: expect.stringContaining('no installable release') }]);
+      expect(await versions()).toEqual({ vscode: '1.0.0' });
+    });
+
+    it('refuses a release archive of another bundle and leaves the record unchanged', async () => {
+      await installAt100([['repo-vscode', 'vscode']], { type: 'github', url: 'https://github.com/acme-org/mislabeled' });
       const before = await readFile(recordPath(), 'utf8');
 
       const result = await runRecord(['update', '--no-hub-sync', '-o', 'json']);

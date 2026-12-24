@@ -14,6 +14,7 @@ export class FakeGitHubApi implements GitHubApi {
   private readonly textByPath = new Map<string, string>();
   private readonly bytesByPath = new Map<string, Uint8Array>();
   private readonly etagByPath = new Map<string, string>();
+  private readonly headersByPath = new Map<string, Record<string, string>>();
 
   /**
    * Seed a JSON response, optionally tagged with an ETag so
@@ -27,6 +28,21 @@ export class FakeGitHubApi implements GitHubApi {
     this.jsonByPath.set(pathOrUrl, value);
     if (etag !== undefined) {
       this.etagByPath.set(pathOrUrl, etag);
+    }
+    return this;
+  }
+
+  /**
+   * Seed one page of a paginated JSON list, with the `Link` header that
+   * points to the next page.
+   * @param pathOrUrl
+   * @param value
+   * @param next - URL of the next page; none on the last page.
+   */
+  public seedPage(pathOrUrl: string, value: unknown, next?: string): this {
+    this.jsonByPath.set(pathOrUrl, value);
+    if (next !== undefined) {
+      this.headersByPath.set(pathOrUrl, { link: `<${next}>; rel="next", <${next}>; rel="last"` });
     }
     return this;
   }
@@ -49,7 +65,7 @@ export class FakeGitHubApi implements GitHubApi {
   }
 
   public async getJsonWithHeaders<T>(pathOrUrl: string): Promise<{ value: T; headers: Record<string, string> }> {
-    return { value: await this.getJson<T>(pathOrUrl), headers: {} };
+    return { value: await this.getJson<T>(pathOrUrl), headers: this.headersByPath.get(pathOrUrl) ?? {} };
   }
 
   public getText(pathOrUrl: string): Promise<string> {

@@ -452,6 +452,25 @@ describe('GitHubAdapter', () => {
   });
 
   describe('fetchCatalog', () => {
+    it('lists the collections of every page of releases, not only the 30 newest (#819)', async () => {
+      const page2 = 'https://api.github.com/repositories/1/releases?page=2';
+      const ofCollection = (collectionId: string): ReturnType<typeof makeRelease> => makeRelease({
+        tag_name: `${collectionId}-v1.0.0`,
+        assets: [
+          { name: 'deployment-manifest.yml', browser_download_url: '', url: MANIFEST_ASSET_URL, size: 128 },
+          { name: `${collectionId}.bundle.zip`, browser_download_url: '', url: BUNDLE_ASSET_URL, size: 4096 }
+        ]
+      });
+      const api = new FakeGitHubApi()
+        .seedPage(RELEASES_PATH, Array.from({ length: 30 }, (_, index) => ofCollection(`collection-${String(index).padStart(2, '0')}`)), page2)
+        .seedPage(page2, [ofCollection('collection-a')]);
+
+      const catalog = await new GitHubAdapter(makeSource(), api).fetchCatalog();
+
+      expect(catalog).toHaveLength(31);
+      expect(catalog).toContainEqual({ id: 'owner-repo-collection-a-1.0.0', version: '1.0.0' });
+    });
+
     it('derives catalog entries from <collectionId>-v<semver> tags without downloading manifests and reuses cached releases from validate()', async () => {
       const api = new FakeGitHubApi()
         .seedJson(REPO_PATH, { name: 'repo' })
@@ -478,8 +497,9 @@ describe('GitHubAdapter', () => {
         }
       ]);
       expect(recordingApi.countOf('getText')).toBe(0);
-      // Only 2 getJson calls total (/repos/owner/repo and /repos/owner/repo/releases during validate)
-      expect(recordingApi.countOf('getJson')).toBe(2);
+      // Only 2 calls in total, both during validate: /repos/owner/repo and the one page of /repos/owner/repo/releases
+      expect(recordingApi.countOf('getJson')).toBe(1);
+      expect(recordingApi.countOf('getJsonWithHeaders')).toBe(1);
     });
   });
 });
