@@ -201,6 +201,15 @@ jobs:
       - name: Run linting
         run: pnpm --filter "!prompt-registry-docs" lint
 
+      # The tests create thousands of small files in the temp directory. On
+      # Windows runners that is on C:, which is several times slower than D:.
+      - name: Move the temp directory to D (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       # Only core/infra/app/cli vitest suites. Must not be a recursive run:
       # the extension's `test` script is `test:all` (unit + integration).
       - name: Run packages unit tests

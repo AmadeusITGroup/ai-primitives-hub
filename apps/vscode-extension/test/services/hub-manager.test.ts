@@ -1386,8 +1386,12 @@ suite('HubManager HTTP Redirect Handling', () => {
   let storage: HubStorage;
   let mockValidator: any;
   let tempDir: string;
+  let ghTokenStub: sinon.SinonStub;
 
   setup(() => {
+    // The real provider starts `gh auth token`.
+    ghTokenStub = sinon.stub(GhCliTokenProvider.prototype, 'getToken').resolves(undefined);
+
     // Create temp directory
     tempDir = path.join(__dirname, '..', '..', 'test-temp-hubmanager-redirect');
 
@@ -1407,6 +1411,7 @@ suite('HubManager HTTP Redirect Handling', () => {
   });
 
   teardown(() => {
+    ghTokenStub.restore();
     nock.cleanAll();
     if (fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true });

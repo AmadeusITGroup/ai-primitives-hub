@@ -113,7 +113,8 @@ interface JsonEnvelope<T> {
 describe('doctor/status/init/update commands', () => {
   let workspace: string;
 
-  const run = makeRun(() => workspace, COMMAND_CLASSES, { AI_PRIMITIVES_HUB_SKIP_NETWORK: '1' });
+  // With a token set, doctor does not start `gh auth token`.
+  const run = makeRun(() => workspace, COMMAND_CLASSES, { AI_PRIMITIVES_HUB_SKIP_NETWORK: '1', GITHUB_TOKEN: 'test-token' });
 
   const parseJson = <T>(stdout: string): JsonEnvelope<T> => JSON.parse(stdout) as JsonEnvelope<T>;
 

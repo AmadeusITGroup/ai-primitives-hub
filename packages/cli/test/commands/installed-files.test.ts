@@ -53,7 +53,11 @@ interface DoctorEnvelope {
 
 describe('installed files in status and doctor', () => {
   let workspace = '';
-  const run = makeRun(() => workspace, [DoctorCommand, InstallCommand, StatusCommand, TargetAddCommand]);
+  // The token keeps doctor from starting `gh auth token`; the other variable skips its `gh` and GitHub API checks.
+  const run = makeRun(() => workspace, [DoctorCommand, InstallCommand, StatusCommand, TargetAddCommand], {
+    AI_PRIMITIVES_HUB_SKIP_NETWORK: '1',
+    GITHUB_TOKEN: 'test-token'
+  });
   const installedFilesCheck = async (): Promise<{ status: string; detail: string } | undefined> =>
     (JSON.parse((await run(['doctor', '-o', 'json'])).stdout) as DoctorEnvelope).data.checks.find((check) => check.name === 'installed-files');
 
