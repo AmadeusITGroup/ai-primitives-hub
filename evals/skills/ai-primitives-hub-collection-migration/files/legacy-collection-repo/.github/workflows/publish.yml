@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 26
       - run: npm ci
       - run: npx validate-collections
       - name: Publish affected collections
