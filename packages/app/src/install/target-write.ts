@@ -16,6 +16,7 @@ import {
   type InstallDestinationWritePolicy,
   stripTypeSuffix,
   type Target,
+  type TargetWriteCollision,
   type TargetWritePlan,
   type TargetWriter,
   type TargetWriteResult,
@@ -64,6 +65,33 @@ export class TargetWriteRejectedError extends Error {
     this.name = 'TargetWriteRejectedError';
   }
 }
+
+/**
+ * Raised when two manifest items of a bundle would be written to the same
+ * file (#779), so one would silently replace the other. A manifest error,
+ * reported as `BUNDLE.MANIFEST_INVALID`.
+ */
+export class TargetWriteCollisionError extends Error {
+  public readonly code = 'BUNDLE.MANIFEST_INVALID';
+  public readonly hint = 'Give the items ids that name different files, or remove one of them.';
+
+  public constructor(public readonly collisions: readonly TargetWriteCollision[]) {
+    super(collisions.map((collision) =>
+      `items "${collision.withFile}" and "${collision.file}" would both be installed as ${collision.destination}`).join('; '));
+    this.name = 'TargetWriteCollisionError';
+  }
+}
+
+/**
+ * Throw when a write plan left items out because another item takes their destination.
+ * @param plan Item write plan.
+ * @throws {TargetWriteCollisionError} When the plan lists collisions.
+ */
+export const assertNoCollisions = (plan: TargetWritePlan): void => {
+  if (plan.collisions !== undefined && plan.collisions.length > 0) {
+    throw new TargetWriteCollisionError(plan.collisions);
+  }
+};
 
 /**
  * Raised when an install would replace a destination it does not safely own.
@@ -265,6 +293,7 @@ export async function writeBundleSafely(
   }
 
   const itemPlan = await writer.preflightManifestItems(target, installableFiles, items, conflictPolicy);
+  assertNoCollisions(itemPlan);
   assertNoDestinationConflicts(itemPlan);
   if (itemPlan.skipped.length > 0) {
     throw new TargetWriteRejectedError(itemPlan.skipped);

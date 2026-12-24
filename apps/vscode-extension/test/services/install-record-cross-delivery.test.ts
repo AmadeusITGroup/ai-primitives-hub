@@ -140,12 +140,15 @@ const createFixture = (): { tempRoot: string; root: string; bundleDir: string } 
   return { tempRoot, root, bundleDir };
 };
 
-/** Zip the fixture bundle folder, as a source adapter hands it to the installer. */
-const bundleZip = (): Buffer => {
+/**
+ * Zip the fixture bundle folder, as a source adapter hands it to the installer.
+ * @param files - Bundle files; the fixture bundle's by default.
+ */
+const bundleZip = (files: Record<string, string> = BUNDLE_FILES): Buffer => {
   // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
   const AdmZip = require('adm-zip');
   const zip = new AdmZip();
-  for (const [relative, content] of Object.entries(BUNDLE_FILES)) {
+  for (const [relative, content] of Object.entries(files)) {
     zip.addFile(relative, Buffer.from(content));
   }
   return zip.toBuffer();
@@ -405,6 +408,54 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
   });
 
+  test('two skills in folders of one name fail a user-scope install before anything is written (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: review, file: skills/one/review/SKILL.md, type: skill }\n'
+        + '  - { id: review-two, file: skills/two/review/SKILL.md, type: skill }\n',
+      'skills/one/review/SKILL.md': '---\nname: review\n---\n# One\n',
+      'skills/two/review/SKILL.md': '---\nname: review\n---\n# Two\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('items "skills/one/review/SKILL.md" and "skills/two/review/SKILL.md" would both be installed as')
+    );
+    assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
+  });
+
+  test('a listed skill whose folder is missing does not block a skill of the same name (#779)', async () => {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    zip.addFile('deployment-manifest.yml', Buffer.from(`id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+      + '  - { id: review, file: skills/one/review/SKILL.md, type: skill }\n'
+      + '  - { id: review-two, file: skills/two/review/SKILL.md, type: skill }\n'));
+    zip.addFile('skills/two/review/SKILL.md', Buffer.from('---\nname: review\n---\n# Two\n'));
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), zip.toBuffer(), { scope: 'user' }, 'local');
+
+    assert.strictEqual(fs.readFileSync(userFile('.copilot/skills/review/SKILL.md'), 'utf8'), '---\nname: review\n---\n# Two\n');
+  });
+
+  test('Merge… at user scope keeps the file, records it as declined, and opens it next to the bundle\'s version (#761)', async () => {
+    const own = userFile('.copilot/prompts/hello.prompt.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '# Mine\n');
+    (vscode.window.showWarningMessage as unknown as sinon.SinonStub).resolves('Merge…' as any);
+    const execute = sandbox.stub(vscode.commands, 'executeCommand').resolves(undefined);
+
+    await manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(), { scope: 'user' }, 'local');
+
+    assert.strictEqual(fs.readFileSync(own, 'utf8'), '# Mine\n');
+    const entry = readRecordView(manager.getStorage().getPaths().userRecord).bundles[BUNDLE_ID].tools.vscode;
+    assert.deepStrictEqual(entry.declined, [{ path: '.copilot/prompts/hello.prompt.md' }]);
+    const diff = execute.getCalls().find((call) => call.args[0] === 'vscode.diff');
+    assert.ok(diff, 'a diff is opened');
+    assert.strictEqual(fs.readFileSync((diff.args[1] as vscode.Uri).fsPath, 'utf8'), BUNDLE_FILES['prompts/hello.prompt.md']);
+    assert.strictEqual(path.resolve((diff.args[2] as vscode.Uri).fsPath), path.resolve(own));
+  });
+
   test('a file in the way at user scope is replaced when the user replaces it', async () => {
     const own = userFile('.copilot/prompts/hello.prompt.md');
     fs.mkdirSync(path.dirname(own), { recursive: true });
@@ -492,6 +543,39 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     assert.strictEqual(fs.readFileSync(userFile('.copilot/prompts/hello.prompt.md'), 'utf8'), '# Hello Prompt\n');
   });
 
+  test('two prompts that would be one file at user scope fail the install before anything is written (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: hello, file: prompts/first.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/second.md, type: prompt }\n',
+      'prompts/first.md': '# First\n',
+      'prompts/second.md': '# Second\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('items "prompts/first.md" and "prompts/second.md" would both be installed as')
+        && error.message.includes('hello.prompt.md')
+    );
+    assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
+    assert.strictEqual(fs.existsSync(manager.getStorage().getPaths().userRecord), false, 'no user record is written');
+  });
+
+  test('two prompts of one file that would be one file at user scope fail the install too, as the shared writer refuses them (#779)', async () => {
+    const files = {
+      'deployment-manifest.yml': `id: ${BUNDLE_ID}\nversion: 1.4.2\nname: Cross Delivery Bundle\nprompts:\n`
+        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
+      'prompts/shared.md': '# Shared\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().installFromBuffer(fixtureBundle(bundleDir), bundleZip(files), { scope: 'user' }, 'local'),
+      (error: Error) => error.message.includes('would both be installed as') && error.message.includes('hello.prompt.md')
+    );
+    assert.strictEqual(fs.existsSync(userFile('.copilot/prompts/hello.prompt.md')), false);
+  });
+
   /** A bundle this profile installed at user scope before the shared user record. */
   const PROFILE_ID = 'profile-bundle';
   /** The home-relative file this profile synced for {@link PROFILE_ID}. */
@@ -510,6 +594,57 @@ suite('Cross-delivery: the shared user record, CLI and extension', function () {
     userFile: userFile(PROFILE_FILE),
     // A copy matching the bundle's content (the symlink fallback), so the file is inside home.
     copy: true
+  });
+
+  /**
+   * An archive of {@link PROFILE_ID} at 1.0.0 with the given files.
+   * @param files
+   */
+  const profileZip = (files: Record<string, string>): Buffer => {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- matches library export name
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+    for (const [relative, content] of Object.entries(files)) {
+      zip.addFile(relative, Buffer.from(content));
+    }
+    return zip.toBuffer();
+  };
+  const profileBundle = (id = PROFILE_ID): ReturnType<typeof testBundle> => testBundle({
+    id, name: 'Profile', version: '1.0.0', sourceId: `local-${path.basename(bundleDir)}`,
+    manifestUrl: pathToFileURL(path.join(bundleDir, 'deployment-manifest.yml')).href, downloadUrl: pathToFileURL(bundleDir).href
+  });
+
+  test('an update the user record does not hold refuses two items on one file and leaves the installed version as it was', async () => {
+    // Installed before the shared user record: the update removes it and installs the new version, as on WSL.
+    await installForProfile();
+    const installed = (await manager.getStorage().getInstalledBundles('user')).find((entry) => entry.bundleId === PROFILE_ID);
+    assert.ok(installed, 'the profile install is stored');
+    const files = {
+      'deployment-manifest.yml': `id: ${PROFILE_ID}\nversion: 1.0.0\nname: Profile\nprompts:\n`
+        + '  - { id: hello, file: prompts/shared.md, type: prompt }\n'
+        + '  - { id: hello.prompt, file: prompts/shared.md, type: prompt }\n',
+      'prompts/shared.md': '# Shared\n'
+    };
+
+    await assert.rejects(
+      manager.getBundleInstaller().update(installed, profileBundle(), profileZip(files), 'local'),
+      (error: Error) => error.message.includes('would both be installed as')
+    );
+
+    assert.strictEqual(fs.readFileSync(userFile(PROFILE_FILE), 'utf8'), '# Profile hello\n');
+    const stored = (await manager.getStorage().getInstalledBundles('user')).find((entry) => entry.bundleId === PROFILE_ID);
+    assert.strictEqual(stored?.version, '0.9.0');
+  });
+
+  test('a prompt without a type is a prompt whatever the bundle is called, as in the CLI', async () => {
+    const files = {
+      'deployment-manifest.yml': 'id: agents\nversion: 1.0.0\nname: Agents\nprompts:\n  - { id: notes, file: prompts/notes.md }\n',
+      'prompts/notes.md': '# Notes\n'
+    };
+
+    await manager.getBundleInstaller().installFromBuffer(profileBundle('agents'), profileZip(files), { scope: 'user' }, 'local');
+
+    assert.ok(isOnDisk(userFile('.copilot/prompts/notes.prompt.md')), 'installed as a prompt');
   });
 
   test('a file kept when the shared record first installs a profile\'s bundle is not deleted with the profile\'s copy', async () => {

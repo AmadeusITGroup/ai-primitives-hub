@@ -29,6 +29,7 @@ import {
   type LockfileBundleEntry,
   type LockfileSourceEntry,
   type MigrationReport,
+  nothingPlacedWarning,
   planBundleWrite,
   planRecordEntries,
   readLockfile,
@@ -37,6 +38,7 @@ import {
   resolveInstallSource,
   resolveUserConfigPaths,
   type SkippedBundleContent,
+  TargetWriteCollisionError,
   TargetWriteConflictError,
   type TargetWriter,
   TargetWriteRejectedError,
@@ -134,6 +136,8 @@ import {
   prepareRecordSelection,
   prepareUninstallForTarget,
   readTargetsSafely,
+  recordedSkips,
+  recordedSkipsOf,
   recordHubOf,
   recordOutputFields,
   recordPlannedInstall,
@@ -432,6 +436,7 @@ const renderWouldReplace = (overwritten: ReturnType<typeof overwrittenOutput> | 
  * @param manifest Validated manifest.
  * @param bundleId Id the install would record.
  * @returns The files the install would write, the content it would skip, and the files `--force` would replace.
+ * @throws {TargetWriteCollisionError} Two items would be one file and `--skip-unsupported` is not set.
  * @throws {TargetWriteConflictError} A file is in the way and `--force` is not set.
  * @throws {TargetWriteRejectedError} The target cannot hold some content and `--skip-unsupported` is not set, or none of it.
  */
@@ -451,15 +456,30 @@ async function planDryRunInstall(
   const writer = createWriterFactory(ctx, opts)(target);
   const skipUnsupported = opts.skipUnsupported === true;
   const plan = await planBundleWrite(writer, target, files, manifest, { skipUnsupported, conflictPolicy });
-  // Without --skip-unsupported, fail on what the install checks first.
-  if (!skipUnsupported && plan.firstStop === 'unsupported') {
+  // The choices the install applies: files the user kept in place (unless --force), and items skipped before.
+  const declined = new Set((force ? [] : await declinedDestinations(recorded, bundleId, manifest.version, target.type))
+    .map((file) => path.resolve(file.path)));
+  const skippedBefore = new Set(await recordedSkips(recorded, bundleId, manifest.version, target.type));
+  // In the order the install checks them: two items on one file, then, stage by stage, files in the way and content the target cannot hold.
+  if (!skipUnsupported && plan.collisions.length > 0) {
+    throw new TargetWriteCollisionError(plan.collisions);
+  }
+  if (!skipUnsupported && declined.size === 0 && skippedBefore.size === 0 && plan.firstStop === 'unsupported') {
     throw new TargetWriteRejectedError(plan.skipped);
   }
-  if (plan.conflicts.length > 0) {
-    throw new TargetWriteConflictError(plan.conflicts);
+  const conflicts = plan.conflicts.filter((conflict) => !declined.has(path.resolve(conflict.path)));
+  if (conflicts.length > 0) {
+    throw new TargetWriteConflictError(conflicts);
   }
-  const planned = plan.destinations ?? [];
-  if (plan.skipped.length > 0 && (!skipUnsupported || planned.length === 0)) {
+  const planned = (plan.destinations ?? []).filter((destination) => !declined.has(path.resolve(destination)));
+  if (!skipUnsupported) {
+    const unexpected = plan.skipped.filter((bundlePath) => !skippedBefore.has(bundlePath));
+    if (unexpected.length > 0) {
+      throw new TargetWriteRejectedError(unexpected);
+    }
+  }
+  // Nothing the target can hold is refused; files that are all declined are not.
+  if (plan.skipped.length > 0 && (plan.destinations ?? []).length === 0) {
     throw new TargetWriteRejectedError(plan.skipped);
   }
   return { files: planned, skipped: unsupportedContent(target, plan.skipped), overwritten: overwrittenOutput(plan.overwritten) };
@@ -482,10 +502,14 @@ const skippedWarnings = (skipped: readonly SkippedBundleContent[]): string[] | u
  * Hint for a failed install: how to get past a destination conflict, otherwise the given hint.
  * @param code - The error code.
  * @param otherwise - Hint for any other failure.
+ * @param cause
  */
-const installFailureHint = (code: string, otherwise: string): string => (code === 'BUNDLE.DESTINATION_CONFLICT'
-  ? DESTINATION_CONFLICT_HINT
-  : otherwise);
+const installFailureHint = (code: string, otherwise: string, cause?: unknown): string => {
+  if (cause instanceof TargetWriteCollisionError) {
+    return cause.hint;
+  }
+  return code === 'BUNDLE.DESTINATION_CONFLICT' ? DESTINATION_CONFLICT_HINT : otherwise;
+};
 
 /** A bundle a lockfile replay did not install, why, and what to do. */
 interface LockfileReplayFailure {
@@ -1285,6 +1309,8 @@ async function performLocalInstall(
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
     const declinedFiles = opts.force === true ? [] : await declinedDestinations(prepared, manifest.id, manifest.version, effectiveTarget.type);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(prepared, manifest.id, manifest.version, effectiveTarget.type);
     const mcp = bundleMcpOf(manifest, ctx.env);
     await checkRepositoryInstallMcp(prepared, { bundleId: manifest.id, version: manifest.version, tool: effectiveTarget.type, mcp });
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
@@ -1294,7 +1320,9 @@ async function performLocalInstall(
       effectiveTarget,
       files,
       manifest,
-      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
 
     const localSourceId = `local-${path.basename(opts.from as string)}`;
@@ -1311,7 +1339,8 @@ async function performLocalInstall(
       bundle: { name: manifest.id, files },
       mcp,
       overwritten: result.overwritten,
-      declined: declinedFiles.filter((file) => declined.includes(file.path))
+      declined: declinedFiles.filter((file) => declined.includes(file.path)),
+      skipped: recordedSkipsOf(skipped)
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
@@ -1337,12 +1366,16 @@ async function performLocalInstall(
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
     }, rollbackWritten);
+    const nothingPlaced = nothingPlacedWarning(manifest, effectiveTarget.name, { written: result.written, skipped, declined }, mcp.servers !== undefined);
+    if (nothingPlaced !== undefined) {
+      warnings.push(nothingPlaced);
+    }
 
     formatOutput({
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined && nothingPlaced === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: manifest.id, version: manifest.version },
@@ -1372,7 +1405,7 @@ async function performLocalInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.'),
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics.', cause),
       context: { from: opts.from, ...conflictingFilesContext(cause) },
       cause: cause instanceof Error ? cause : undefined
     });
@@ -1623,9 +1656,11 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
       const declinedFiles = opts.force === true
         ? []
         : await declinedDestinations({ service, locations: selection.locations }, bundleId, manifest.version, item.tool);
-      const { result, declined } = await writeBundleForInstall(writer, target, files, manifest, {
+      const { result, declined, skipped } = await writeBundleForInstall(writer, target, files, manifest, {
         conflictPolicy,
-        declinedPaths: declinedFiles.map((file) => file.path)
+        declinedPaths: declinedFiles.map((file) => file.path),
+        // Items the user skipped at install are left out again (#772).
+        recordedSkips: await recordedSkips({ service, locations: selection.locations }, bundleId, manifest.version, item.tool)
       });
       keptDeclined.push(...declined);
       written = [...result.written];
@@ -1637,7 +1672,7 @@ async function performRecordReplay(run: RecordReplayRun): Promise<number> {
           }
           await writer.rollback(target, result.written, result.rollbackSnapshots);
           rollbackCompleted = true;
-        }, result.overwritten
+        }, result.overwritten, recordedSkipsOf(skipped)
       ));
       data.replayed.push({ bundleId, tool, version: manifest.version, target: target.name });
       if (result.overwritten !== undefined) {
@@ -1882,6 +1917,8 @@ async function performRemoteInstall(
       ));
     // Files the user kept in place are left alone, unless --force replaces them.
     const declinedFiles = opts.force === true ? [] : await declinedDestinations(prepared, lockKey, manifest.version, effectiveTarget.type);
+    // Items the user skipped before are left out again, without the flag (#772).
+    const skippedBefore = await recordedSkips(prepared, lockKey, manifest.version, effectiveTarget.type);
     const writerFactory = createWriterFactory(ctx, opts, prepared?.exclusion);
     const writer = writerFactory(effectiveTarget);
     const { installableFiles: targetFiles, result, skipped, declined } = await writeBundleForInstall(
@@ -1889,7 +1926,9 @@ async function performRemoteInstall(
       effectiveTarget,
       files,
       manifest,
-      { skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path) }
+      {
+        skipUnsupported: opts.skipUnsupported === true, conflictPolicy, declinedPaths: declinedFiles.map((file) => file.path), recordedSkips: skippedBefore
+      }
     );
     // The old lockfile never kept a branch.
     const { branch: _branch, ...sourceDetails } = toLockfileSourceEntry(recordSource);
@@ -1906,7 +1945,8 @@ async function performRemoteInstall(
       bundle: { name: manifest.id, files },
       mcp,
       overwritten: result.overwritten,
-      declined: declinedFiles.filter((file) => declined.includes(file.path))
+      declined: declinedFiles.filter((file) => declined.includes(file.path)),
+      skipped: recordedSkipsOf(skipped)
     }, async () => {
       const legacyLockPath = lockfilePathForTarget(ctx, effectiveTarget);
       const existing = await readLockfile(legacyLockPath, ctx.fs) ?? emptyLockfile('ai-primitives-hub-cli');
@@ -1930,6 +1970,12 @@ async function performRemoteInstall(
       await removeSupersededFiles(writer, effectiveTarget, previousFiles, entry.files);
       return legacyLockPath;
     }, rollbackWritten);
+    const nothingPlaced = nothingPlacedWarning(
+      { id: lockKey, version: manifest.version }, effectiveTarget.name, { written: result.written, skipped, declined }, mcp.servers !== undefined
+    );
+    if (nothingPlaced !== undefined) {
+      warnings.push(nothingPlaced);
+    }
 
     if (opts.onInstalled !== undefined) {
       opts.onInstalled({ version: manifest.version, warnings, ...(result.overwritten === undefined ? {} : { overwritten: result.overwritten }) });
@@ -1939,7 +1985,7 @@ async function performRemoteInstall(
       ctx,
       command: 'install',
       output: fmt,
-      status: skipped.length === 0 && result.overwritten === undefined ? 'ok' : 'warning',
+      status: skipped.length === 0 && result.overwritten === undefined && nothingPlaced === undefined ? 'ok' : 'warning',
       data: {
         target: effectiveTarget.name,
         bundle: { id: lockKey, version: manifest.version },
@@ -1971,7 +2017,7 @@ async function performRemoteInstall(
     throw new RegistryError({
       code,
       message: `install: ${(cause as Error).message}`,
-      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.'),
+      hint: installFailureHint(code, 'Run `ai-primitives-hub doctor` for environment diagnostics, or use `--from <localDir>` to install a pre-built bundle.', cause),
       context: {
         mode: 'imperative-remote',
         bundle: opts.bundle,

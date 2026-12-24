@@ -26,6 +26,7 @@ import {
 } from '../../../core/test/fixtures/release-archives';
 import {
   manifestPlacementItems,
+  TargetWriteCollisionError,
   TargetWriteRejectedError,
   writeBundleSafely,
   writeTargetSafely,
@@ -549,9 +550,12 @@ describe('writeBundleSafely', () => {
 
     const error = await writeBundleSafely(writer, target, files, manifest).catch((e: unknown) => e);
 
-    expect(error).toBeInstanceOf(TargetWriteRejectedError);
-    expect((error as TargetWriteRejectedError).code).toBe('BUNDLE.UNSUPPORTED_CONTENT');
-    expect((error as TargetWriteRejectedError).skipped).toEqual(['instructions/alpha.instructions.md']);
+    // A manifest error naming both items, not content the target cannot hold (#779).
+    expect(error).toBeInstanceOf(TargetWriteCollisionError);
+    expect((error as TargetWriteCollisionError).code).toBe('BUNDLE.MANIFEST_INVALID');
+    expect((error as TargetWriteCollisionError).collisions).toEqual([
+      { file: 'instructions/alpha.instructions.md', withFile: 'instructions/alpha.md', destination: 'steering/alpha.instructions.md' }
+    ]);
     expect(await fs.exists(localPath('/home/u', '.kiro', 'steering', 'alpha.instructions.md'))).toBe(false);
   });
 
