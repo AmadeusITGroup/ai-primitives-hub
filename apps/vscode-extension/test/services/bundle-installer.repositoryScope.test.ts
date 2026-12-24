@@ -505,8 +505,8 @@ mcpServers:
     };
 
     const writtenServerNames = (): string[] => {
-      const config = JSON.parse(fs.readFileSync(path.join(tempDir, '.vscode', 'mcp.json'), 'utf8')) as { servers: Record<string, unknown> };
-      return Object.keys(config.servers);
+      const config = JSON.parse(fs.readFileSync(path.join(tempDir, '.mcp.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
+      return Object.keys(config.mcpServers);
     };
 
     test('names servers after the repository in the deployment manifest, not the source they came from', async () => {

@@ -131,7 +131,7 @@ suite('McpServerManager — host and scope behaviour', () => {
         'exclude must not contain backslashes; git treats them as escapes');
     });
 
-    test('VS Code: excludes .vscode/mcp.json with forward slashes', async () => {
+    test('VS Code: excludes root .mcp.json', async () => {
       // VS Code is the fallback host, so this is the path most users hit.
       await setHost('Visual Studio Code', 'vscode');
 
@@ -142,8 +142,8 @@ suite('McpServerManager — host and scope behaviour', () => {
       const exclude = await fs.promises.readFile(
         path.join(tmpRoot, '.git', 'info', 'exclude'), 'utf8'
       );
-      assert.ok(exclude.includes('.vscode/mcp.json'),
-        `exclude should contain a forward-slash path, got: ${exclude}`);
+      assert.ok(exclude.split(/\r?\n/).includes('.mcp.json'),
+        `exclude should contain the root MCP file, got: ${exclude}`);
       assert.ok(!exclude.includes('\\'),
         'exclude must not contain backslashes; git treats them as escapes');
     });

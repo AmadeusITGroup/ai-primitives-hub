@@ -32,6 +32,8 @@ export interface McpConfigFile {
   path: string;
   /** Root key of the server map. */
   serversKey: McpServersKey;
+  /** Whether the host uses native Copilot MCP settings without per-server `disabled` fields. */
+  copilotNative?: boolean;
 }
 
 /** One server to write, under its final name. */
@@ -97,17 +99,28 @@ const substitute = (value: unknown, replace: (text: string) => string): unknown 
 };
 
 /**
+ * Replace only string values, retaining the definition's transport and field types.
+ * @param definition - Server definition.
+ * @param input - Bundle values and the target's environment reference syntax.
+ */
+export function substituteMcpDefinition<T extends object>(
+  definition: T,
+  input: Pick<PrepareMcpServersInput, 'bundlePath' | 'bundleId' | 'version' | 'envPlaceholderStyle'>
+): T {
+  const style = input.envPlaceholderStyle ?? 'prefixed';
+  return substitute(definition, (text) => rewriteEnvPlaceholders(text
+    .replaceAll('${bundlePath}', input.bundlePath)
+    .replaceAll('${bundleId}', input.bundleId)
+    .replaceAll('${bundleVersion}', input.version), style)) as T;
+}
+
+/**
  * The bundle's MCP servers as they are written: named like the extension names
  * them, `${bundlePath}`, `${bundleId}` and `${bundleVersion}` filled in, and
  * `${env:VAR}` kept unresolved in the tool's syntax.
  * @param input - Manifest servers and the bundle they come from.
  */
 export const prepareMcpServers = (input: PrepareMcpServersInput): McpServerToWrite[] => {
-  const style = input.envPlaceholderStyle ?? 'prefixed';
-  const replace = (text: string): string => rewriteEnvPlaceholders(text
-    .replaceAll('${bundlePath}', input.bundlePath)
-    .replaceAll('${bundleId}', input.bundleId)
-    .replaceAll('${bundleVersion}', input.version), style);
   return Object.entries(input.servers ?? {})
     .filter((entry): entry is [string, Record<string, unknown>] => isJsonObject(entry[1]))
     .map(([item, definition]) => ({
@@ -119,9 +132,55 @@ export const prepareMcpServers = (input: PrepareMcpServersInput): McpServerToWri
         ...(input.sourceRepository === undefined ? {} : { sourceRepository: input.sourceRepository })
       }),
       item,
-      definition: substitute(definition, replace) as Record<string, unknown>
+      definition: substituteMcpDefinition(definition, input)
     }));
 };
+
+/**
+ * Prepare one native Copilot entry without resolving credentials or silently dropping editor behavior.
+ * @param item - Original manifest server name.
+ * @param definition - Server definition, after bundle and environment placeholder rewriting.
+ */
+export function prepareCopilotMcpDefinition<T extends { disabled?: unknown }>(
+  item: string,
+  definition: T
+): { definition: T; warning?: string } | { warning: string } {
+  const editorFields = ['envFile', 'dev', 'sandbox', 'sandboxEnabled', 'oauth']
+    .filter((key) => Object.hasOwn(definition, key));
+  const editorReference = /\$\{(input|command):[^}]+\}/.exec(JSON.stringify(definition));
+  if (editorReference) {
+    editorFields.push(`\${${editorReference[1]}:...}`);
+  }
+  if (editorFields.length > 0) {
+    return {
+      warning: `MCP server "${item}" was not installed: native Copilot does not support ${editorFields.join(', ')} in its configuration. `
+        + 'Use portable settings (such as environment references or OAuth) and configure enablement in Copilot.'
+    };
+  }
+  const wasDisabled = definition.disabled === true;
+  const portableDefinition = { ...definition };
+  delete portableDefinition.disabled;
+  return {
+    definition: {
+      type: 'url' in definition ? 'http' : 'stdio',
+      tools: ['*'],
+      ...portableDefinition
+    },
+    ...(wasDisabled
+      ? { warning: `MCP server "${item}" was installed enabled by default, although the bundle recommends that it be disabled by default. `
+        + 'Native Copilot does not support the "disabled" field. In Copilot CLI, use `copilot mcp list` to find its configured name, then run '
+        + '`copilot mcp disable <configured-server-name>`. In VS Code, run Chat: Open Customizations from Ctrl+Shift+P, select MCP Servers, and disable it.' }
+      : {})
+  };
+}
+
+/**
+ * Resolve the native Copilot user configuration directory on the harness host.
+ * @param home - The user's home directory.
+ * @param override - The host's COPILOT_HOME, if set.
+ */
+export const resolveCopilotHome = (home: string, override: string | undefined): string =>
+  path.resolve(override || path.join(home, '.copilot'));
 
 /**
  * Read an MCP file; a missing file is empty.
@@ -255,7 +314,9 @@ export const writeMcpServers = async (
   for (const server of servers) {
     // A tool's own `disabled` setting survives a rewrite.
     const current = existing[server.name];
-    const kept = isJsonObject(current) && current.disabled !== undefined ? { disabled: current.disabled } : {};
+    const kept = !file.copilotNative && isJsonObject(current) && current.disabled !== undefined
+      ? { disabled: current.disabled }
+      : {};
     next[server.name] = { ...server.definition, ...kept };
   }
   await writeMcpConfig(fs, file, { ...config, [file.serversKey]: next });

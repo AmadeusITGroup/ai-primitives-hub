@@ -357,34 +357,34 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
   });
 
   suite('MCP servers', () => {
-    const MCP_FILE = '.vscode/mcp.json';
+    const MCP_FILE = '.mcp.json';
     const SERVER = 'ai-primitives-hub:record-bundle:db';
     const WITH_SERVER: BundleVersion = { ...V1, mcpServers: '  db:\n    command: db-server\n' };
-    const readMcp = (): { servers: Record<string, unknown> } => JSON.parse(read(MCP_FILE)) as { servers: Record<string, unknown> };
+    const DB_CONFIG = { type: 'stdio', command: 'db-server', tools: ['*'] };
+    const readMcp = (): { mcpServers: Record<string, unknown> } => JSON.parse(read(MCP_FILE)) as { mcpServers: Record<string, unknown> };
 
     test('install records the server it wrote in the MCP file, and uninstall removes it through the record, keeping the user\'s own', async () => {
-      fs.mkdirSync(abs('.vscode'), { recursive: true });
-      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ servers: { mine: { command: 'my-server' } } }));
+      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ mcpServers: { mine: { command: 'my-server' } } }));
 
       await install(WITH_SERVER);
 
-      assert.deepStrictEqual(toolsOf().vscode.mcpServers, [{ config: MCP_FILE, name: SERVER, item: 'db', checksum: mcpServerChecksumOf({ command: 'db-server' }) }]);
-      assert.deepStrictEqual(Object.keys(readMcp().servers).toSorted(), [SERVER, 'mine']);
+      assert.deepStrictEqual(toolsOf().vscode.mcpServers, [{ config: MCP_FILE, name: SERVER, item: 'db', checksum: mcpServerChecksumOf(DB_CONFIG) }]);
+      assert.deepStrictEqual(Object.keys(readMcp().mcpServers).toSorted(), [SERVER, 'mine']);
 
       await manager.uninstallBundle(BUNDLE_ID, 'repository');
 
-      assert.deepStrictEqual(readMcp().servers, { mine: { command: 'my-server' } });
+      assert.deepStrictEqual(readMcp().mcpServers, { mine: { command: 'my-server' } });
     });
 
     test('uninstall keeps a server the user changed since the install', async () => {
       await install(WITH_SERVER);
       const edited = readMcp();
-      edited.servers[SERVER] = { command: 'db-server', args: ['--verbose'] };
+      edited.mcpServers[SERVER] = { command: 'db-server', args: ['--verbose'] };
       fs.writeFileSync(abs(MCP_FILE), JSON.stringify(edited));
 
       await manager.uninstallBundle(BUNDLE_ID, 'repository');
 
-      assert.deepStrictEqual(readMcp().servers, { [SERVER]: { command: 'db-server', args: ['--verbose'] } });
+      assert.deepStrictEqual(readMcp().mcpServers, { [SERVER]: { command: 'db-server', args: ['--verbose'] } });
     });
 
     test('an update to a version without the server removes it and records none', async () => {
@@ -393,26 +393,24 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
       await update(V2);
 
       assert.strictEqual(toolsOf().vscode.mcpServers, undefined);
-      assert.ok(!fs.existsSync(abs(MCP_FILE)) || !Object.hasOwn(readMcp().servers, SERVER), 'the dropped server is gone');
+      assert.ok(!fs.existsSync(abs(MCP_FILE)) || !Object.hasOwn(readMcp().mcpServers, SERVER), 'the dropped server is gone');
     });
 
-    const TRACKING_FILE = '.vscode/prompt-registry-mcp-tracking.json';
+    const TRACKING_FILE = 'prompt-registry-mcp-tracking.json';
 
     test('install keeps no backup copy of the MCP file and removes one an earlier release left', async () => {
-      fs.mkdirSync(abs('.vscode'), { recursive: true });
-      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ servers: { mine: { command: 'my-server' } } }));
+      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ mcpServers: { mine: { command: 'my-server' } } }));
       fs.writeFileSync(abs(`${MCP_FILE}.backup`), 'old copy');
 
       await install(WITH_SERVER);
       await manager.uninstallBundle(BUNDLE_ID, 'repository');
 
-      assert.deepStrictEqual(fs.readdirSync(abs('.vscode')), ['mcp.json']);
-      assert.deepStrictEqual(readMcp().servers, { mine: { command: 'my-server' } });
+      assert.ok(!fs.existsSync(abs(`${MCP_FILE}.backup`)));
+      assert.deepStrictEqual(readMcp().mcpServers, { mine: { command: 'my-server' } });
     });
 
     test('a server already in the file exactly as the install writes it, from a failed earlier install, is taken over and recorded', async () => {
-      fs.mkdirSync(abs('.vscode'), { recursive: true });
-      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ servers: { [SERVER]: { command: 'db-server' } } }));
+      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ mcpServers: { [SERVER]: DB_CONFIG } }));
 
       await install(WITH_SERVER);
 
@@ -421,12 +419,11 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
     });
 
     test('a server of that name with another definition, that no entry records, is a conflict and is left as it is', async () => {
-      fs.mkdirSync(abs('.vscode'), { recursive: true });
-      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ servers: { [SERVER]: { command: 'hand-written' } } }));
+      fs.writeFileSync(abs(MCP_FILE), JSON.stringify({ mcpServers: { [SERVER]: { command: 'hand-written' } } }));
 
       await install(WITH_SERVER);
 
-      assert.deepStrictEqual(readMcp().servers, { [SERVER]: { command: 'hand-written' } });
+      assert.deepStrictEqual(readMcp().mcpServers, { [SERVER]: { command: 'hand-written' } });
       assert.deepStrictEqual(toolsOf().vscode.mcpServers, undefined);
     });
 
@@ -435,14 +432,13 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
       await install(WITH_SERVER);
 
       assert.ok(!fs.existsSync(abs(TRACKING_FILE)), 'the record is the only store');
-      assert.deepStrictEqual(readMcp().servers, { [SERVER]: { command: 'db-server' } });
+      assert.deepStrictEqual(readMcp().mcpServers, { [SERVER]: DB_CONFIG });
       assert.strictEqual(toolsOf().vscode.mcpServers?.length, 1);
     });
 
     const writeOlderInstall = (bundleIds: string[]): void => {
-      fs.mkdirSync(abs('.vscode'), { recursive: true });
       fs.writeFileSync(abs(MCP_FILE), JSON.stringify({
-        servers: Object.fromEntries(bundleIds.map((bundleId) => [`ai-primitives-hub:${bundleId}:db`, { command: 'db-server' }]))
+        mcpServers: Object.fromEntries(bundleIds.map((bundleId) => [`ai-primitives-hub:${bundleId}:db`, DB_CONFIG]))
       }));
       fs.writeFileSync(abs(TRACKING_FILE), JSON.stringify({
         managedServers: Object.fromEntries(bundleIds.map((bundleId) => [`ai-primitives-hub:${bundleId}:db`, {
@@ -471,7 +467,7 @@ suite('ExtensionRecordAdapter: repository installs through the extension', funct
 
       const tracking = JSON.parse(read(TRACKING_FILE)) as { managedServers: Record<string, unknown> };
       assert.deepStrictEqual(Object.keys(tracking.managedServers), ['ai-primitives-hub:gone-bundle:db']);
-      assert.deepStrictEqual(Object.keys(readMcp().servers), ['ai-primitives-hub:gone-bundle:db']);
+      assert.deepStrictEqual(Object.keys(readMcp().mcpServers), ['ai-primitives-hub:gone-bundle:db']);
     });
   });
 
