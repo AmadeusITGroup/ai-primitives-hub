@@ -67,6 +67,7 @@ import {
   HubSyncCommand,
   HubUseCommand,
   HubValidateCommand,
+  HubValidateSourcesCommand,
 } from './hub';
 import {
   HubReplicateCommand,
@@ -202,6 +203,7 @@ export const ALL_COMMAND_CLASSES: CommandClass[] = [
   HubSyncCommand,
   HubRefreshCommand,
   HubValidateCommand,
+  HubValidateSourcesCommand,
   HubReplicateCommand,
   SourceAddCommand,
   SourceListCommand,
