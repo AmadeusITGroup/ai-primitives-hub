@@ -149,6 +149,17 @@ suite('Other-tool guard (install-record items)', () => {
     assert.ok(showWarning.notCalled, 'no refusal');
   });
 
+  test('an unscoped uninstall uses the sole repository installation scope', async () => {
+    writeInstallRecord(root, RECORD_FILE, {
+      [CLI_BUNDLE]: { vscode: { version: '1.0.0', installedAt: '2026-10-28T10:00:00.000Z', file: '.github/prompts/cli.prompt.md' } }
+    });
+
+    await manager.uninstallBundle(CLI_BUNDLE);
+
+    assert.strictEqual(installer.uninstall.callCount, 1);
+    assert.strictEqual(installer.uninstall.firstCall.args[0].scope, 'repository');
+  });
+
   test('the same id at user scope is uninstalled', async () => {
     const userItem = { bundleId: CLI_BUNDLE, version: '1.0.0', scope: 'user', installPath: '/mock/user/x' } as InstalledBundle;
     storage.getInstalledBundles.resolves([userItem]);

@@ -218,6 +218,7 @@ export interface BundleUpdate {
   bundleId: string;
   currentVersion: string;
   latestVersion: string;
+  scope?: InstallationScope;
   changelog?: string;
 }
 

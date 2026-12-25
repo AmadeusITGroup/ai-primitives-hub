@@ -39,6 +39,12 @@ indexing; they remain available to the regular bundle catalog.
 - **Check for updates:** Right-click a bundle and select **Check for Updates**.
 - **Update all:** Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux or
   `Cmd+Shift+P` on macOS) and run **AI Primitives Hub: Update All Bundles**.
+- If the same bundle is installed in more than one scope, choose which
+  installation to update. The Marketplace and bundle commands show the same
+  choice when updating or uninstalling by bundle ID.
+- Installing a specific version reuses the existing installation's scope; if
+  the bundle is installed in multiple scopes, choose which installation to
+  target.
 
 Auto-update settings in `File → Preferences → Settings → AI Primitives Hub`:
 
@@ -50,7 +56,8 @@ Auto-update settings in `File → Preferences → Settings → AI Primitives Hub
 
 ## Uninstalling
 
-Marketplace → Installed checkbox → Click bundle → Uninstall
+Marketplace → Installed checkbox → Click bundle → Uninstall. If the bundle is
+installed in multiple scopes, choose which installation to remove.
 
 ## See Also
 

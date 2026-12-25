@@ -99,6 +99,7 @@ export class UpdateCheckerCore {
           bundleId: update.bundleId,
           currentVersion: update.currentVersion,
           latestVersion: update.latestVersion,
+          ...(update.scope ? { scope: update.scope } : {}),
           releaseNotes: update.changelog,
           releaseDate: bundleDetails.lastUpdated,
           downloadUrl: bundleDetails.downloadUrl,

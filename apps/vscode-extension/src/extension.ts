@@ -5,6 +5,9 @@ import {
 import {
   buildInstalledBundleLookupKeys,
 } from '@ai-primitives-hub/core';
+import type {
+  InstallationScope,
+} from '@ai-primitives-hub/core';
 import {
   AppStoragePrimitiveIndexStore,
   XdgAppStorage,
@@ -499,6 +502,13 @@ export class PromptRegistryExtension {
     return undefined;
   }
 
+  private extractInstallationScope(arg?: any): InstallationScope | undefined {
+    const scope = arg?.data?.scope ?? arg?.scope;
+    return scope === 'user' || scope === 'workspace' || scope === 'repository'
+      ? scope
+      : undefined;
+  }
+
   /**
    * Initialize telemetry service and subscribe to events.
    */
@@ -689,13 +699,15 @@ export class PromptRegistryExtension {
       vscode.commands.registerCommand('promptRegistry.searchPrimitives', () => this.primitiveSearchCommand.search()),
       vscode.commands.registerCommand('promptRegistry.rebuildPrimitiveIndex', () => this.primitiveSearchCommand.rebuild()),
       vscode.commands.registerCommand('promptRegistry.installBundle', (bundleId?) => this.bundleCommands!.installBundle(bundleId)),
-      vscode.commands.registerCommand('promptRegistry.uninstallBundle', (arg?) => this.bundleCommands!.uninstallBundle(this.extractBundleId(arg))),
-      vscode.commands.registerCommand('promptRegistry.updateBundle', (arg?) => this.bundleCommands!.updateBundle(this.extractBundleId(arg))),
+      vscode.commands.registerCommand('promptRegistry.uninstallBundle', (arg?) =>
+        this.bundleCommands!.uninstallBundle(this.extractBundleId(arg), this.extractInstallationScope(arg))),
+      vscode.commands.registerCommand('promptRegistry.updateBundle', (arg?) =>
+        this.bundleCommands!.updateBundle(this.extractBundleId(arg), this.extractInstallationScope(arg))),
       vscode.commands.registerCommand('promptRegistry.checkBundleUpdates', (arg?) => {
         const bundleId = this.extractBundleId(arg);
         if (bundleId) {
           // Check single bundle update - show dialog instead of directly updating
-          void this.bundleCommands!.checkSingleBundleUpdate(bundleId);
+          void this.bundleCommands!.checkSingleBundleUpdate(bundleId, this.extractInstallationScope(arg));
         } else {
           // Check all bundles
           void this.bundleCommands!.checkAllUpdates();
@@ -989,7 +1001,8 @@ export class PromptRegistryExtension {
       this.autoUpdateService = new AutoUpdateService(
         // Bundle operations
         {
-          updateBundle: (bundleId: string, version?: string) => this.registryManager.updateBundle(bundleId, version),
+          updateBundle: (bundleId: string, version?: string, scope?: InstallationScope) =>
+            this.registryManager.updateBundle(bundleId, version, scope),
           listInstalledBundles: () => this.registryManager.listInstalledBundles(),
           getBundleDetails: (bundleId: string) => this.registryManager.getBundleDetails(bundleId)
         },

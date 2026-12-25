@@ -13,6 +13,25 @@
 import type {
   BundleUpdate,
 } from '../bundle/types';
+import type {
+  InstallationScope,
+} from '../install/types';
+
+function isInstallationScope(value: unknown): value is InstallationScope {
+  return value === 'user' || value === 'workspace' || value === 'repository';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isBundleUpdate(value: unknown): value is BundleUpdate {
+  return isRecord(value)
+    && typeof value.bundleId === 'string'
+    && typeof value.currentVersion === 'string'
+    && typeof value.latestVersion === 'string'
+    && (value.scope === undefined || isInstallationScope(value.scope));
+}
 
 /**
  * Type guard for a `BundleUpdate[]`.
@@ -23,12 +42,7 @@ export function isBundleUpdateArray(value: unknown): value is BundleUpdate[] {
     return false;
   }
 
-  return value.every((item) =>
-    typeof item === 'object'
-    && item !== null
-    && typeof item.bundleId === 'string'
-    && typeof item.currentVersion === 'string'
-    && typeof item.latestVersion === 'string');
+  return value.every((item) => isBundleUpdate(item));
 }
 
 /**
@@ -41,8 +55,7 @@ export function isSourceArray(value: unknown): value is { id: string; type: stri
   }
 
   return value.every((item) =>
-    typeof item === 'object'
-    && item !== null
+    isRecord(item)
     && typeof item.id === 'string'
     && typeof item.type === 'string'
     && typeof item.name === 'string');

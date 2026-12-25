@@ -47,23 +47,33 @@ function log(onLog: OnLogEvent | undefined, level: LogEvent['level'], message: s
  * @param version - Optional specific version to update to; defaults to latest.
  * @param ports - Injected read/write access to installed bundles, sources, adapters, and the installer.
  * @param onLog - Optional sink for diagnostic log events.
+ * @param scope - Optional installation scope. Required when the bundle is installed in multiple scopes.
  * @returns The resulting installation record.
  */
 export async function updateRegistryBundle(
   bundleId: string,
   version: string | undefined,
   ports: UpdateRegistryBundlePorts,
-  onLog?: OnLogEvent
+  onLog?: OnLogEvent,
+  scope?: InstallationScope
 ): Promise<InstalledBundle> {
   log(onLog, 'info', `Updating bundle: ${bundleId} to version: ${version || 'latest'}`);
 
   // Get current installation - use listInstalledBundles to include repository-scoped bundles
   const allInstalled = await ports.listInstalledBundles();
-  const current = allInstalled.find((b) => b.bundleId === bundleId);
+  const matches = allInstalled.filter((b) => b.bundleId === bundleId && (!scope || b.scope === scope));
 
-  if (!current) {
+  if (matches.length === 0) {
+    if (scope) {
+      throw new Error(`Bundle '${bundleId}' is not installed in the '${scope}' scope`);
+    }
     throw new Error(`Bundle '${bundleId}' is not installed`);
   }
+  if (!scope && matches.length > 1) {
+    const scopes = [...new Set(matches.map((installation) => installation.scope))].join(', ');
+    throw new Error(`Multiple installations found for bundle '${bundleId}' in scopes: ${scopes}; specify a scope to update it`);
+  }
+  const current = matches[0];
 
   // For repository-scoped bundles, check for local modifications before updating
   await ports.checkLocalModifications?.(bundleId, current);
