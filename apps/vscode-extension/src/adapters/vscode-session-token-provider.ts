@@ -144,7 +144,7 @@ export class VsCodeSessionTokenProvider implements TokenProvider {
         : (cancelled
           ? new GitHubSessionError('CANCELLED', 'GitHub sign-in was cancelled or access was declined.')
           : new GitHubSessionError('FAILED', 'VS Code could not obtain a GitHub session. Check GitHub Authentication output and your VPN/proxy connection.'));
-      if (failure.code === 'CANCELLED') {
+      if (failure.code === 'CANCELLED' && generation === cacheGeneration) {
         rememberGitHubSignInDeclined();
       }
       // Do not log provider error bodies: they can contain tokens or callback URLs.

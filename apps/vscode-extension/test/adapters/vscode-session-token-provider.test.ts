@@ -9,8 +9,15 @@ import {
   VsCodeSessionTokenProvider,
 } from '../../src/adapters/vscode-session-token-provider';
 import {
+  claimGitHubSignInOffer,
+  initializeGitHubSignInPreference,
+} from '../../src/utils/github-sign-in-preference';
+import {
   Logger,
 } from '../../src/utils/logger';
+import {
+  createMemoryMemento,
+} from '../helpers/github-sign-in-test-helpers';
 
 suite('VsCodeSessionTokenProvider', () => {
   let sandbox: sinon.SinonSandbox;
@@ -285,6 +292,26 @@ suite('VsCodeSessionTokenProvider', () => {
     await new VsCodeSessionTokenProvider().getToken('github.com');
     assert.ok(JSON.stringify(warn.args).includes('outcome=FAILED'));
     assert.ok(!JSON.stringify(warn.args).includes('secret'));
+  });
+
+  test('a sign-in cancelled after a newer one succeeded does not count as a refusal', async () => {
+    const globalState = createMemoryMemento();
+    initializeGitHubSignInPreference(globalState);
+    try {
+      let cancel!: (error: Error) => void;
+      getSessionStub.onFirstCall().returns(new Promise((_resolve, reject) => {
+        cancel = reject;
+      }));
+      getSessionStub.onSecondCall().resolves({ accessToken: 'new' });
+      const old = new VsCodeSessionTokenProvider().getToken('github.com');
+      await VsCodeSessionTokenProvider.forceAuthentication();
+      cancel(new Error('User did not consent to login.'));
+      await old;
+
+      assert.strictEqual(claimGitHubSignInOffer(), true);
+    } finally {
+      initializeGitHubSignInPreference(undefined);
+    }
   });
 
   test('an old session completing after reset cannot overwrite the new cached token', async () => {
