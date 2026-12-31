@@ -258,6 +258,20 @@ to choose another account.
 If the first-run picker is dismissed, setup remains incomplete and can be
 resumed later.
 
+## Background Work Never Opens the Sign-In Dialog
+
+Startup sync, update checks and indexing run without the user asking for them,
+so they only look the VS Code session up silently, then try the `gh` CLI, then
+continue without credentials. If a `github`, `awesome-copilot` or `apm` source
+found none, one notification offers **Sign in** or **Not now**. **Not now**, or
+cancelling the dialog, is kept in `globalState` and applies to all sources and
+later windows until a GitHub session is found. Closing the notification only
+applies to the current window.
+
+The dialog itself opens only for explicit actions: that notification, adding a
+source, importing a GitHub Hub, Hub and collection editor commands that need
+GitHub, and **Force GitHub Authentication**.
+
 ## Security Rules
 
 - Do not commit tokens to Hub or collection repositories.

@@ -36,6 +36,14 @@ View logs: `View → Output → AI Primitives Hub`
 4. Run `AI Primitives Hub: Sync Source` on the failing source and check the logs for the access error
 5. Force refresh authentication: `AI Primitives Hub: Force GitHub Authentication`
 
+### Private Sources Do Not Load After Choosing "Not now"
+
+When no GitHub credentials are found, AI Primitives Hub offers sign-in once. After
+**Not now**, or after cancelling the sign-in dialog, it does not ask again and
+syncs without credentials: private sources fail with 404, and public ones may
+reach the rate limit. To sign in later, run
+**AI Primitives Hub: Force GitHub Authentication**, then sync the sources again.
+
 ### GitHub Sign-in Stalls or Source Access Fails
 
 Sign-in, network connectivity, and repository authorization are separate steps.
