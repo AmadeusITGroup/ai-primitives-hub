@@ -6,6 +6,7 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  GhCliTokenProvider,
   XdgAppStorage,
 } from '@ai-primitives-hub/infra';
 import nock from 'nock';
@@ -41,6 +42,8 @@ suite('createRegistryAdapter', () => {
   setup(() => {
     sandbox = sinon.createSandbox();
     getSessionStub = sandbox.stub(vscode.authentication, 'getSession').resolves(undefined);
+    // The next provider in the chain; the real one starts `gh auth token`.
+    sandbox.stub(GhCliTokenProvider.prototype, 'getToken').resolves(undefined);
     // Every GitHub-hosted adapter's first call goes through the token-provider
     // chain (reaching VS Code's auth session) before any HTTP request - but
     // still intercept the network so a real request is never attempted
@@ -99,14 +102,38 @@ suite('createRegistryAdapter', () => {
     );
   });
 
-  test('requests createIfNone: true for a non-skills GitHub-hosted source', async () => {
-    const adapter = createRegistryAdapter(makeSource({ type: 'github', url: 'https://github.com/owner/repo' }));
+  const ghToken = (): sinon.SinonStub => (GhCliTokenProvider.prototype as unknown as { getToken: sinon.SinonStub }).getToken;
+  const signInOptions = (): unknown[] => getSessionStub.getCalls().map((call) => call.args[2]);
 
-    // Any fetch triggers the token-provider chain, which reaches VS Code's
-    // auth session as the first fallback step.
-    await adapter.validate().catch(() => undefined);
+  const assertSilentLookup = async (type: RegistrySource['type']): Promise<void> => {
+    await createRegistryAdapter(makeSource({ type, url: 'https://github.com/owner/repo' })).validate();
 
-    assert.ok(getSessionStub.calledWith('github', ['repo'], { createIfNone: true }));
+    assert.ok(getSessionStub.called);
+    assert.ok(signInOptions().every((options) => (options as { silent?: boolean }).silent === true));
+  };
+
+  for (const type of ['github', 'awesome-copilot'] as const) {
+    test(`only looks a session up silently for a ${type} source`, () => assertSilentLookup(type));
+  }
+
+  test('an interactive adapter asks once after every other credential, however many requests it makes', async () => {
+    getSessionStub.withArgs('github', ['repo'], { createIfNone: true }).rejects(new Error('User did not consent to login.'));
+    const adapter = createRegistryAdapter(makeSource({ type: 'github', url: 'https://github.com/owner/repo' }), undefined, { interactive: true });
+
+    await adapter.validate();
+    await adapter.validate();
+
+    assert.strictEqual(signInOptions().filter((options) => (options as { createIfNone?: boolean }).createIfNone).length, 1);
+    assert.ok(ghToken().firstCall.calledBefore(getSessionStub.getCalls().find((call) => call.args[2].createIfNone)!));
+  });
+
+  test('an interactive adapter does not ask when gh is signed in', async () => {
+    ghToken().resolves('gho_from_gh');
+    const adapter = createRegistryAdapter(makeSource({ type: 'github', url: 'https://github.com/owner/repo' }), undefined, { interactive: true });
+
+    await adapter.validate();
+
+    assert.ok(signInOptions().every((options) => (options as { silent?: boolean }).silent === true));
   });
 
   // test/unit.setup.js points the cache folder at a run-wide temp folder and

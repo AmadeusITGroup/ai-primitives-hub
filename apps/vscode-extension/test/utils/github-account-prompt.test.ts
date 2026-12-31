@@ -15,8 +15,15 @@ import {
 import {
   ensureGitHubAccountSelection,
   offerGitHubAccountSelection,
+  offerGitHubSignInForSources,
   promptGitHubAccountSelection,
 } from '../../src/utils/github-account-prompt';
+import {
+  initializeGitHubSignInPreference,
+} from '../../src/utils/github-sign-in-preference';
+import {
+  createMemoryMemento,
+} from '../helpers/github-sign-in-test-helpers';
 
 suite('promptGitHubAccountSelection', () => {
   let sandbox: sinon.SinonSandbox;
@@ -145,5 +152,84 @@ suite('promptGitHubAccountSelection', () => {
     await assert.rejects(() => ensureGitHubAccountSelection(), /GitHub sign-in is required/);
     assert.ok(showMessageStub.calledOnce);
     assert.deepStrictEqual(showMessageStub.firstCall.args.slice(1), ['Cancel import', 'Sign in']);
+  });
+});
+
+suite('offerGitHubSignInForSources', () => {
+  const session = { accessToken: 'gho_test', account: { id: 'id-1', label: 'alice' }, id: 'session-1', scopes: ['repo'] };
+  let sandbox: sinon.SinonSandbox;
+  let getSessionStub: sinon.SinonStub;
+  let showMessageStub: sinon.SinonStub;
+  let showErrorStub: sinon.SinonStub;
+  let executeCommandStub: sinon.SinonStub;
+  let globalState: vscode.Memento;
+
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  /** Offer sign-in as a newly loaded window would. */
+  const offerInNewWindow = async (): Promise<number> => {
+    showMessageStub.resetHistory();
+    initializeGitHubSignInPreference(globalState);
+    offerGitHubSignInForSources();
+    await settle();
+    return showMessageStub.callCount;
+  };
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    VsCodeSessionTokenProvider.clearCache();
+    getSessionStub = sandbox.stub(vscode.authentication, 'getSession').resolves(undefined);
+    showMessageStub = sandbox.stub(vscode.window, 'showInformationMessage');
+    showErrorStub = sandbox.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+    executeCommandStub = sandbox.stub(vscode.commands, 'executeCommand').resolves(undefined);
+    globalState = createMemoryMemento();
+  });
+
+  teardown(() => {
+    initializeGitHubSignInPreference(undefined);
+    VsCodeSessionTokenProvider.clearCache();
+    sandbox.restore();
+  });
+
+  test('signs in and syncs the sources again when the user accepts', async () => {
+    getSessionStub.resolves(session as any);
+    showMessageStub.resolves('Sign in');
+
+    await offerInNewWindow();
+
+    assert.ok(getSessionStub.calledOnceWithExactly('github', ['repo'], { clearSessionPreference: true, createIfNone: true }));
+    assert.ok(executeCommandStub.calledOnceWithExactly('promptRegistry.syncAllSources'));
+  });
+
+  test('reports a sign-in that failed, but not one the user cancelled', async () => {
+    showMessageStub.resolves('Sign in');
+    getSessionStub.rejects(new Error('User did not consent to login.'));
+    await offerInNewWindow();
+    assert.strictEqual(showErrorStub.callCount, 0);
+
+    globalState = createMemoryMemento();
+    getSessionStub.rejects(new Error('network down'));
+    await offerInNewWindow();
+    assert.strictEqual(showErrorStub.callCount, 1);
+    assert.strictEqual(executeCommandStub.called, false);
+  });
+
+  test('an explicit sign-in still works after "Not now", and allows a later offer', async () => {
+    showMessageStub.resolves('Not now');
+    assert.strictEqual(await offerInNewWindow(), 1);
+    assert.strictEqual(await offerInNewWindow(), 0);
+
+    getSessionStub.resolves(session as any);
+    await VsCodeSessionTokenProvider.forceAuthentication();
+    assert.strictEqual(await new VsCodeSessionTokenProvider(false).getToken('github.com'), 'gho_test');
+
+    assert.strictEqual(await offerInNewWindow(), 1);
+  });
+
+  test('is not shown to a user who continued without GitHub in the first-run setup', async () => {
+    initializeGitHubSignInPreference(globalState);
+    showMessageStub.resolves('Continue without GitHub');
+    await offerGitHubAccountSelection();
+
+    assert.strictEqual(await offerInNewWindow(), 0);
   });
 });

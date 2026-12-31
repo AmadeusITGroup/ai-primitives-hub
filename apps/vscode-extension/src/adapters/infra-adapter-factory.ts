@@ -7,9 +7,11 @@
  * the `gh` CLI) - so `RegistryManager` can build `infra`'s `SourceAdapter`s
  * instead of maintaining eight parallel `src/adapters/*` implementations.
  *
- * GitHub release, Awesome Copilot, and APM sources can prompt for a VS Code
- * GitHub session. Other source types use a silent session lookup because they
- * do not require GitHub authentication; Skills keeps its existing silent policy.
+ * Adapters look the VS Code session up silently, because most of their work
+ * (startup sync, update checks) runs without the user asking for it. When
+ * GitHub release, Awesome Copilot and APM sources find no credentials at all,
+ * a notification offers sign-in once. Only an adapter built with
+ * `interactive` opens the sign-in dialog itself.
  * @module adapters/infra-adapter-factory
  */
 import * as path from 'node:path';
@@ -28,6 +30,7 @@ import type {
 import {
   FileReplicationCache,
   GhCliTokenProvider,
+  isGitHubHost,
   NodeFileSystem,
   NodeHttpClient,
   NodeProcessRunner,
@@ -43,6 +46,9 @@ import type {
   RegistrySource,
 } from '../types/registry';
 import {
+  offerGitHubSignInForSources,
+} from '../utils/github-account-prompt';
+import {
   IRepositoryAdapter,
 } from './repository-adapter';
 import {
@@ -53,6 +59,28 @@ class VaultTokenProvider implements TokenProvider {
   public constructor(private readonly vault: SourceTokenVault, private readonly sourceId: string) {}
   public async getToken(_host: string): Promise<string | undefined> {
     return await this.vault.get(this.sourceId);
+  }
+}
+
+/** Last in the chain: reached only when no other provider has a token. */
+class SignInOfferTokenProvider implements TokenProvider {
+  public getToken(host: string): Promise<undefined> {
+    if (isGitHubHost(host)) {
+      offerGitHubSignInForSources();
+    }
+    return Promise.resolve(undefined);
+  }
+}
+
+/** Opens the sign-in dialog at most once, however many requests one user action makes. */
+class AskOnceTokenProvider implements TokenProvider {
+  private answer: Promise<string | undefined> | undefined;
+  public getToken(host: string): Promise<string | undefined> {
+    if (!isGitHubHost(host)) {
+      return Promise.resolve(undefined);
+    }
+    this.answer ??= new VsCodeSessionTokenProvider(true).getToken(host);
+    return this.answer;
   }
 }
 
@@ -98,15 +126,6 @@ const ghCliTokenProvider = new GhCliTokenProvider();
 // new window does not request them from the API again.
 const releaseAssetCache = new FileReplicationCache(path.join(new XdgAppStorage().getPaths().cache, 'github-release-assets'));
 
-const promptingDeps: SourceAdapterFactoryDeps = {
-  fs,
-  clock,
-  httpClient,
-  processRunner,
-  releaseAssetCache,
-  fallbackTokenProviders: [new VsCodeSessionTokenProvider(true), ghCliTokenProvider]
-};
-
 const silentDeps: SourceAdapterFactoryDeps = {
   fs,
   clock,
@@ -115,16 +134,22 @@ const silentDeps: SourceAdapterFactoryDeps = {
   releaseAssetCache,
   fallbackTokenProviders: [new VsCodeSessionTokenProvider(false), ghCliTokenProvider]
 };
-const githubPromptingSourceTypes = new Set<RegistrySource['type']>(['github', 'awesome-copilot', 'apm']);
+const githubSignInSourceTypes = new Set<RegistrySource['type']>(['github', 'awesome-copilot', 'apm']);
+
+export interface RegistryAdapterOptions {
+  /** The user asked for this work and is waiting for it, so a missing GitHub session may open the sign-in dialog. */
+  interactive?: boolean;
+}
 
 /**
  * Build the `infra`-backed adapter for a `RegistrySource`, matching the
  * shape of the extension's own `IRepositoryAdapter`.
  * @param source - The source to build an adapter for.
  * @param vault
+ * @param options - How the adapter may authenticate.
  */
-export function createRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault): IRepositoryAdapter {
-  return createCoreRegistryAdapter(source, vault) as IRepositoryAdapter;
+export function createRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault, options?: RegistryAdapterOptions): IRepositoryAdapter {
+  return createCoreRegistryAdapter(source, vault, options) as IRepositoryAdapter;
 }
 
 /**
@@ -132,9 +157,18 @@ export function createRegistryAdapter(source: RegistrySource, vault?: SourceToke
  * ports directly, such as primitive indexing.
  * @param source - The source to build an adapter for.
  * @param vault
+ * @param options - How the adapter may authenticate.
  */
-export function createCoreRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault): SourceAdapter {
-  const baseDeps = githubPromptingSourceTypes.has(source.type) ? promptingDeps : silentDeps;
+export function createCoreRegistryAdapter(source: RegistrySource, vault?: SourceTokenVault, options: RegistryAdapterOptions = {}): SourceAdapter {
+  const baseDeps = githubSignInSourceTypes.has(source.type)
+    ? {
+      ...silentDeps,
+      fallbackTokenProviders: [
+        ...silentDeps.fallbackTokenProviders,
+        options.interactive ? new AskOnceTokenProvider() : new SignInOfferTokenProvider()
+      ]
+    }
+    : silentDeps;
   const deps: SourceAdapterFactoryDeps = vault === undefined
     ? baseDeps
     : {

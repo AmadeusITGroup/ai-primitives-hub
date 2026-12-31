@@ -467,7 +467,7 @@ export class RegistryManager {
           const enrichedSource = await this.enrichSourceWithVaultToken(source);
           const tokenProviders = [
             ...(enrichedSource.token ? [new StaticTokenProvider(enrichedSource.token)] : []),
-            new VsCodeSessionTokenProvider(true),
+            new VsCodeSessionTokenProvider(false),
             new GhCliTokenProvider()
           ];
           const nativeProvider = createRegistrySourceBundleProvider({
@@ -1121,6 +1121,9 @@ export class RegistryManager {
     if (adapter && adapter instanceof InfraGitHubAdapter) {
       adapter.clearManifestCache();
       this.logger.debug(`Cleared manifest cache for source: ${sourceId}`);
+    } else {
+      // The next sync builds a new adapter, so a result cached before sign-in is not reused.
+      this.adapters.delete(sourceId);
     }
   }
 
@@ -1337,7 +1340,7 @@ export class RegistryManager {
           const enrichedSource = await this.enrichSourceWithVaultToken(source);
           const tokenProviders = [
             ...(enrichedSource.token ? [new StaticTokenProvider(enrichedSource.token)] : []),
-            new VsCodeSessionTokenProvider(true),
+            new VsCodeSessionTokenProvider(false),
             new GhCliTokenProvider()
           ];
           const nativeProvider = createRegistrySourceBundleProvider({
@@ -1460,7 +1463,7 @@ export class RegistryManager {
   }
 
   /**
-   * Validate a source
+   * Validate a source the user is adding. May open the GitHub sign-in dialog.
    * @param source
    */
   public async validateSource(source: RegistrySource): Promise<ValidationResult> {
@@ -1468,7 +1471,7 @@ export class RegistryManager {
     const validationVault = token ? this.tokenVault.withToken(source.id, token) : this.tokenVault;
     const sourceWithoutToken = { ...source, token: undefined };
     const enrichedSource = this.enrichSourceWithGlobalToken({ ...sourceWithoutToken, token });
-    const adapter = createRegistryAdapter(enrichedSource, validationVault);
+    const adapter = createRegistryAdapter(enrichedSource, validationVault, { interactive: true });
     const validation = await adapter.validate();
     return { ...validation, warnings: validation.warnings ?? [] };
   }

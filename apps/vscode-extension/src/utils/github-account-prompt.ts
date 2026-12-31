@@ -1,7 +1,12 @@
 import * as vscode from 'vscode';
 import {
+  GitHubSessionError,
   VsCodeSessionTokenProvider,
 } from '../adapters/vscode-session-token-provider';
+import {
+  claimGitHubSignInOffer,
+  rememberGitHubSignInDeclined,
+} from './github-sign-in-preference';
 import {
   Logger,
 } from './logger';
@@ -56,6 +61,9 @@ export async function offerGitHubAccountSelection(
     'Sign in'
   );
   if (choice !== 'Sign in') {
+    if (choice === 'Continue without GitHub') {
+      rememberGitHubSignInDeclined();
+    }
     return false;
   }
   try {
@@ -87,4 +95,38 @@ export async function ensureGitHubAccountSelection(
     throw new Error('GitHub sign-in is required to import this GitHub hub.');
   }
   await promptGitHubAccountSelection();
+}
+
+/**
+ * Offer sign-in once, in a notification, when background work found no GitHub
+ * credentials. Returns at once: the caller goes on without them.
+ */
+export function offerGitHubSignInForSources(): void {
+  if (!claimGitHubSignInOffer()) {
+    return;
+  }
+  const showOffer = async (): Promise<void> => {
+    const choice = await vscode.window.showInformationMessage(
+      'AI Primitives Hub is not signed in to GitHub. Private sources cannot be loaded, and public ones may reach the GitHub rate limit. '
+      + 'You can sign in later with the command "Force GitHub Authentication".',
+      'Sign in',
+      'Not now'
+    );
+    if (choice === 'Not now') {
+      rememberGitHubSignInDeclined();
+    }
+    if (choice !== 'Sign in') {
+      return;
+    }
+    try {
+      await promptGitHubAccountSelection();
+    } catch (error) {
+      if (!(error instanceof GitHubSessionError && error.code === 'CANCELLED')) {
+        await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    await vscode.commands.executeCommand('promptRegistry.syncAllSources');
+  };
+  void showOffer().catch((error) => Logger.getInstance().warn('[GitHubAuth] Could not offer GitHub sign-in', error as Error));
 }

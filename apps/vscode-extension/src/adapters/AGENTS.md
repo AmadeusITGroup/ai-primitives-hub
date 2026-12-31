@@ -50,7 +50,7 @@ Resolved in order, via a single `CompositeTokenProvider` built per source by `cr
 3. GitHub CLI (`gh auth token`, `@ai-primitives-hub/infra`'s `GhCliTokenProvider`, the second `fallbackTokenProviders` entry)
 4. No auth (public repos only)
 
-`infra-adapter-factory.ts` uses an interactive VS Code session lookup for `github`, `awesome-copilot`, and `apm` sources. Other source types use a silent lookup and do not prompt for GitHub sign-in. The GitHub CLI remains the next fallback for GitHub-backed sources.
+`infra-adapter-factory.ts` looks the VS Code session up silently for every source type, because adapters mostly run in the background. When a `github`, `awesome-copilot` or `apm` source finds no credentials, a notification offers sign-in once per window; the user's refusal is kept in `globalState`. Pass `{ interactive: true }` only for work the user asked for and is waiting on (`RegistryManager.validateSource`): it opens the sign-in dialog, once, after the GitHub CLI.
 
 ## Existing Adapters (live implementation: `packages/infra/src/adapters/`)
 
