@@ -1121,6 +1121,9 @@ export class RegistryManager {
     if (adapter && adapter instanceof InfraGitHubAdapter) {
       adapter.clearManifestCache();
       this.logger.debug(`Cleared manifest cache for source: ${sourceId}`);
+    } else {
+      // The next sync builds a new adapter, so a result cached before sign-in is not reused.
+      this.adapters.delete(sourceId);
     }
   }
 

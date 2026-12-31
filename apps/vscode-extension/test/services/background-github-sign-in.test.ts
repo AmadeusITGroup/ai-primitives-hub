@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   GhCliTokenProvider,
+  NodeProcessRunner,
 } from '@ai-primitives-hub/infra';
 import nock from 'nock';
 import * as sinon from 'sinon';
@@ -154,6 +155,26 @@ suite('GitHub sign-in during background work', () => {
     });
 
     assert.strictEqual(dialogs(), 1);
+  });
+
+  test('a manual sync after signing in reloads an APM source that failed without credentials', async () => {
+    sandbox.stub(NodeProcessRunner.prototype, 'exec').resolves({ stdout: '1.0.0', stderr: '' });
+    nock.cleanAll();
+    nock('https://api.github.com').persist().get('/repos/owner/private-apm/git/trees/main?recursive=1').reply(function () {
+      return this.req.headers.authorization ? [200, { tree: [{ path: 'apm.yml', type: 'blob' }] }] : [404];
+    });
+    nock('https://raw.githubusercontent.com').persist().get('/owner/private-apm/main/apm.yml').reply(200, 'name: private-package\nversion: 1.0.0\n');
+    await records.storage.addSource({ id: 'apm', name: 'APM', type: 'apm', url: 'https://github.com/owner/private-apm', enabled: true, priority: 0 });
+    const syncManually = async (): Promise<number> => {
+      records.manager.clearAdapterCache('apm');
+      await records.manager.syncSource('apm');
+      return (await records.storage.getCachedSourceBundles('apm')).length;
+    };
+    assert.strictEqual(await syncManually(), 0);
+
+    ghTokenStub.resolves('gho_signed_in');
+
+    assert.strictEqual(await syncManually(), 1);
   });
 
   test('does not offer sign-in when gh is signed in', async () => {
