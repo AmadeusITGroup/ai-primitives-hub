@@ -177,6 +177,9 @@ import {
   offerGitHubAccountSelection,
 } from './utils/github-account-prompt';
 import {
+  initializeGitHubSignInPreference,
+} from './utils/github-sign-in-preference';
+import {
   Logger,
 } from './utils/logger';
 import {
@@ -448,6 +451,7 @@ export class PromptRegistryExtension {
     this.logger = Logger.getInstance();
     this.statusBar = StatusBar.getInstance();
     this.notifications = ExtensionNotifications.getInstance();
+    initializeGitHubSignInPreference(context.globalState);
     this.registryManager = RegistryManager.getInstance(context);
     this.initialSourceSyncReady = new Promise<void>((resolve) => {
       this.resolveInitialSourceSyncReady = resolve;

@@ -21,6 +21,10 @@ import {
 } from '@ai-primitives-hub/infra';
 import * as vscode from 'vscode';
 import {
+  forgetGitHubSignInDeclined,
+  rememberGitHubSignInDeclined,
+} from '../utils/github-sign-in-preference';
+import {
   Logger,
 } from '../utils/logger';
 
@@ -116,6 +120,7 @@ export class VsCodeSessionTokenProvider implements TokenProvider {
         return undefined;
       }
       if (session) {
+        forgetGitHubSignInDeclined();
         this.logger.info(`[GitHubAuth] attempt=${attempt} mode=${mode} phase=session-ready durationMs=${Date.now() - startedAt}`);
         const entry = {
           token: session.accessToken,
@@ -139,6 +144,9 @@ export class VsCodeSessionTokenProvider implements TokenProvider {
         : (cancelled
           ? new GitHubSessionError('CANCELLED', 'GitHub sign-in was cancelled or access was declined.')
           : new GitHubSessionError('FAILED', 'VS Code could not obtain a GitHub session. Check GitHub Authentication output and your VPN/proxy connection.'));
+      if (failure.code === 'CANCELLED') {
+        rememberGitHubSignInDeclined();
+      }
       // Do not log provider error bodies: they can contain tokens or callback URLs.
       const nextStep = interactive ? 'interactive sign-in failed' : 'continuing configured fallback';
       this.logger.warn(`[GitHubAuth] attempt=${attempt} mode=${mode} outcome=${failure.code} durationMs=${Date.now() - startedAt}; ${nextStep}`);
