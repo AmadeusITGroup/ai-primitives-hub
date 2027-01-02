@@ -1208,7 +1208,7 @@
     "@ai-primitives-hub/infra": "workspace:*",
     "@elastic/elasticsearch": "^9.4.2",
     "@prompt-registry/collection-scripts": "workspace:^",
-    "adm-zip": "^0.6.0",
+    "adm-zip": "^0.7.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "archiver": "^7.0.1",
